@@ -1019,14 +1019,23 @@ async def admin_partner(request: web.Request) -> web.Response:
     if action == "assign_ambassador":
         user_id = payload.get("user_id")
         active = payload.get("active", True)
-        if not isinstance(user_id, int) or not isinstance(active, bool):
+        reason = payload.get("reason", "")
+        if (
+            type(user_id) is not int
+            or not isinstance(active, bool)
+            or not isinstance(reason, str)
+        ):
             raise web.HTTPBadRequest(text="Invalid ambassador payload")
-        result = await asyncio.to_thread(
-            database.assign_ambassador,
-            user_id,
-            admin["id"],
-            active,
-        )
+        try:
+            result = await asyncio.to_thread(
+                database.assign_ambassador,
+                user_id,
+                admin["id"],
+                active,
+                reason,
+            )
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
         return web.json_response({"saved": True, "ambassador": result})
     if action == "create_promo":
         ambassador_user_id = payload.get("ambassador_user_id")
@@ -1047,6 +1056,30 @@ async def admin_partner(request: web.Request) -> web.Response:
                 admin["id"],
             )
         except (ValueError, sqlite3.IntegrityError) as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        return web.json_response({"saved": True, "promo": result})
+    if action == "update_promo":
+        code = payload.get("code")
+        discount_percent = payload.get("discount_percent")
+        active = payload.get("active")
+        reason = payload.get("reason")
+        if (
+            not isinstance(code, str)
+            or type(discount_percent) is not int
+            or not isinstance(active, bool)
+            or not isinstance(reason, str)
+        ):
+            raise web.HTTPBadRequest(text="Invalid promo update payload")
+        try:
+            result = await asyncio.to_thread(
+                database.update_partner_promo_code,
+                code,
+                discount_percent,
+                active,
+                admin["id"],
+                reason,
+            )
+        except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc))
         return web.json_response({"saved": True, "promo": result})
     if action == "save_reward_rule":

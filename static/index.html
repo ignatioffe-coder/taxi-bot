@@ -329,6 +329,31 @@
         <div class="section-heading"><div><p class="eyebrow">УПРАВЛЕНИЕ MOVENTA</p><h3>Панель администратора</h3></div><button id="admin-refresh" class="text-button" type="button">Обновить</button></div>
         <div id="admin-metrics" class="admin-metrics"></div>
         <div id="admin-forecast-quality" class="admin-forecast-quality"></div>
+        <details id="admin-partner-management" class="admin-gamification-config">
+          <summary><strong>Управление партнёрами и промокодами</strong></summary>
+          <p class="admin-config-note">Отключение запрещает новые применения. Начатые оплаты сохраняют зафиксированные условия промокода.</p>
+          <form id="admin-ambassador-create" class="admin-config-form">
+            <label class="admin-config-field">Telegram ID партнёра
+              <input name="user_id" type="number" min="1" step="1" required>
+            </label>
+            <button class="text-button" type="submit">Добавить партнёра</button>
+          </form>
+          <div id="admin-ambassadors" class="admin-reports"></div>
+          <p class="eyebrow admin-reports-label">ПРОМОКОДЫ</p>
+          <form id="admin-promo-create" class="admin-config-form">
+            <label class="admin-config-field">Telegram ID партнёра
+              <input name="ambassador_user_id" type="number" min="1" step="1" required>
+            </label>
+            <label class="admin-config-field">Промокод
+              <input name="code" type="text" minlength="3" maxlength="40" required>
+            </label>
+            <label class="admin-config-field">Скидка, %
+              <input name="discount_percent" type="number" min="0" max="100" step="1" value="15" required>
+            </label>
+            <button class="text-button" type="submit">Создать промокод</button>
+          </form>
+          <div id="admin-partner-promos" class="admin-reports"></div>
+        </details>
         <details id="admin-partner-rule-config" class="admin-gamification-config">
           <summary><strong>Правила партнёрских начислений</strong></summary>
           <p class="admin-config-note">Правило применяется к новым платежам и начислениям, которые повторно проверяются вручную. Изменения сохраняются в журнале.</p>
