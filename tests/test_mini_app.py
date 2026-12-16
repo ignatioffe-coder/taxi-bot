@@ -687,6 +687,38 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "pending", "waiting_confirmation", "available",
         })
 
+    async def test_gamification_awards_once_and_tracks_streak(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        response = await self.client.post(
+            "/api/gamification/action",
+            headers=headers,
+            json={
+                "action": "training_complete",
+                "event_key": "training:first:123456",
+                "work_type": "taxi",
+            },
+        )
+        self.assertEqual(response.status, 200)
+        first = await response.json()
+        self.assertEqual(first["awarded"], 30)
+        self.assertGreaterEqual(first["xp"], 130)
+        self.assertGreaterEqual(first["current_streak"], 1)
+
+        duplicate = await self.client.post(
+            "/api/gamification/action",
+            headers=headers,
+            json={
+                "action": "training_complete",
+                "event_key": "training:first:123456",
+                "work_type": "taxi",
+            },
+        )
+        self.assertEqual(duplicate.status, 200)
+        second = await duplicate.json()
+        self.assertEqual(second["awarded"], 0)
+        self.assertEqual(second["xp"], first["xp"])
+
     async def test_active_work_profile_is_persisted_and_restored(self):
         import database
 

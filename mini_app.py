@@ -413,6 +413,57 @@ async def set_active_work_profile(request: web.Request) -> web.Response:
     return web.json_response({"saved": True, "work_type": payload["work_type"]})
 
 
+async def get_gamification(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    summary = await asyncio.to_thread(
+        database.get_gamification_summary,
+        user["id"],
+    )
+    return web.json_response(summary)
+
+
+async def record_gamification_action(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Request body must be a JSON object")
+    action = payload.get("action")
+    event_key = payload.get("event_key")
+    work_type = payload.get("work_type", "")
+    allowed = {
+        "training_complete",
+        "confirmed_map_mark",
+        "expense_added",
+        "shift_report",
+        "forecast_view",
+    }
+    if action not in allowed:
+        raise web.HTTPBadRequest(text="Unsupported gamification action")
+    if work_type and work_type not in WORK_TYPES:
+        raise web.HTTPBadRequest(text="Choose taxi or courier")
+    if not isinstance(event_key, str) or not 3 <= len(event_key) <= 200:
+        raise web.HTTPBadRequest(text="event_key must contain 3 to 200 characters")
+    result = await asyncio.to_thread(
+        database.award_gamification_xp,
+        user["id"],
+        action,
+        event_key,
+        work_type,
+    )
+    if action in {"expense_added", "forecast_view", "shift_report"}:
+        await asyncio.to_thread(
+            database.update_gamification_task,
+            user["id"],
+            action,
+            work_type or "taxi",
+            event_key,
+        )
+    return web.json_response(result)
+
+
 async def get_work_goals(request: web.Request) -> web.Response:
     user = await _onboarded_user(request)
     work_type = request.query.get("work_type", "")
@@ -1649,6 +1700,8 @@ def create_app() -> web.Application:
     app.router.add_get("/api/goals", get_work_goals)
     app.router.add_put("/api/goals", save_work_goal)
     app.router.add_post("/api/goals/deactivate", deactivate_work_goal)
+    app.router.add_get("/api/gamification", get_gamification)
+    app.router.add_post("/api/gamification/action", record_gamification_action)
     app.router.add_get("/api/reports", get_driver_reports)
     app.router.add_post("/api/reports", submit_driver_report)
     app.router.add_get("/api/news", get_news)
