@@ -1012,6 +1012,120 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dashboard["available_balance_kopeks"], 0)
         self.assertEqual(dashboard["paid_balance_kopeks"], 35000)
 
+    async def test_admin_can_correct_only_unpaid_unreserved_partner_accruals(self):
+        import database
+
+        admin_id = config.ADMIN_IDS[-1]
+        ambassador_id = 987654
+        database.assign_ambassador(ambassador_id, admin_id, True)
+        now = int(time.time())
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            with conn:
+                conn.executemany(
+                    """
+                    INSERT INTO partner_attributions (
+                        payment_ref, user_id, ambassador_user_id, promo_code,
+                        city, reward_kopeks, status, provider_payment_id,
+                        created_at, updated_at
+                    ) VALUES (?, 123456, ?, 'PARTNER', 'Москва', ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            "correctable-payment",
+                            ambassador_id,
+                            10000,
+                            "available",
+                            "provider-correctable",
+                            now,
+                            now,
+                        ),
+                        (
+                            "paid-payment",
+                            ambassador_id,
+                            8000,
+                            "paid",
+                            "provider-paid",
+                            now,
+                            now,
+                        ),
+                    ],
+                )
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": admin_id, "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        ordinary_headers = {"X-Telegram-Init-Data": self.init_data}
+        overview = await self.client.get(
+            "/api/admin/partners",
+            headers=admin_headers,
+        )
+        self.assertEqual(overview.status, 200)
+        correctable = (await overview.json())["correctable_accruals"]
+        self.assertEqual([item["payment_ref"] for item in correctable], [
+            "correctable-payment",
+        ])
+
+        payload = {
+            "action": "correct_accrual",
+            "payment_ref": "correctable-payment",
+            "reward_kopeks": 12500,
+            "reason": "Сверка начислений",
+        }
+        forbidden = await self.client.post(
+            "/api/admin/partners",
+            headers=ordinary_headers,
+            json=payload,
+        )
+        self.assertEqual(forbidden.status, 403)
+
+        corrected = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json=payload,
+        )
+        self.assertEqual(corrected.status, 200)
+        result = await corrected.json()
+        self.assertTrue(result["corrected"])
+        self.assertEqual(result["attribution"]["reward_kopeks"], 12500)
+        dashboard = database.get_partner_dashboard(ambassador_id)
+        self.assertEqual(dashboard["available_balance_kopeks"], 12500)
+
+        repeated = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json=payload,
+        )
+        self.assertEqual(repeated.status, 200)
+        self.assertFalse((await repeated.json())["corrected"])
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            audit_count = conn.execute(
+                """
+                SELECT COUNT(*) FROM partner_admin_actions
+                WHERE action = 'correct_accrual'
+                """
+            ).fetchone()[0]
+            old_value, new_value, reason = conn.execute(
+                """
+                SELECT old_value, new_value, reason
+                FROM partner_admin_actions
+                WHERE action = 'correct_accrual'
+                """
+            ).fetchone()
+        self.assertEqual(audit_count, 1)
+        self.assertEqual(json.loads(old_value)["reward_kopeks"], 10000)
+        self.assertEqual(json.loads(new_value)["reward_kopeks"], 12500)
+        self.assertEqual(reason, "Сверка начислений")
+
+        paid_correction = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json={**payload, "payment_ref": "paid-payment"},
+        )
+        self.assertEqual(paid_correction.status, 409)
+
     async def test_gamification_awards_once_and_tracks_streak(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)

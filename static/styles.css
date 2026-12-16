@@ -292,6 +292,9 @@ h3 { margin: 0; font-size: 15px; }
 .admin-report { padding: 9px; border: 1px solid var(--line); border-radius: 11px; }
 .admin-report-meta { margin: 4px 0 7px; color: var(--muted); font-size: 8px; line-height: 1.4; overflow-wrap: anywhere; }
 .admin-report .text-button { font-size: 9px; }
+.admin-accrual-correction { display: grid; gap: 7px; margin-top: 8px; }
+.admin-accrual-correction input { box-sizing: border-box; width: 100%; min-width: 0; height: 36px; padding: 0 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-raised); color: var(--text); font: inherit; font-size: 10px; }
+.admin-accrual-correction .text-button { justify-self: start; font-size: 9px; }
 .admin-gamification-config { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
 .admin-gamification-config summary { cursor: pointer; color: var(--text); font-size: 11px; }
 .admin-config-note { color: var(--muted); font-size: 9px; line-height: 1.45; }

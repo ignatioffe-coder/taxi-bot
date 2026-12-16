@@ -1071,6 +1071,29 @@ async def admin_partner(request: web.Request) -> web.Response:
         except (ValueError, sqlite3.IntegrityError) as exc:
             raise web.HTTPBadRequest(text=str(exc))
         return web.json_response({"saved": True, "reward_rule": result})
+    if action == "correct_accrual":
+        payment_ref = payload.get("payment_ref")
+        reward_kopeks = payload.get("reward_kopeks")
+        reason = payload.get("reason")
+        if (
+            not isinstance(payment_ref, str)
+            or type(reward_kopeks) is not int
+            or not isinstance(reason, str)
+        ):
+            raise web.HTTPBadRequest(text="Invalid accrual correction payload")
+        try:
+            result = await asyncio.to_thread(
+                database.correct_partner_accrual,
+                payment_ref,
+                reward_kopeks,
+                admin["id"],
+                reason,
+            )
+        except database.PartnerAccrualConflict as exc:
+            raise web.HTTPConflict(text=str(exc))
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        return web.json_response({"corrected": result["changed"], "attribution": result})
     if action == "resolve_payout":
         payout_id = payload.get("payout_id")
         status = payload.get("status")

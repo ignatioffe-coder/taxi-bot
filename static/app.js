@@ -584,6 +584,57 @@
       reportsContainer.appendChild(card);
     });
 
+    const accrualsContainer = $("admin-partner-accruals");
+    accrualsContainer.replaceChildren();
+    const accruals = partnerOverview.correctable_accruals || [];
+    if (!accruals.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-note";
+      empty.textContent = "Нет невыплаченных начислений для корректировки.";
+      accrualsContainer.appendChild(empty);
+    }
+    accruals.forEach((accrual) => {
+      const card = document.createElement("article");
+      card.className = "admin-report";
+      const heading = document.createElement("strong");
+      heading.textContent = `Начисление · ${accrual.payment_ref}`;
+      const meta = document.createElement("p");
+      meta.className = "admin-report-meta";
+      meta.textContent = `Партнёр Telegram ID ${accrual.ambassador_user_id} · клиент ${accrual.user_id} · ${accrual.city || "город не указан"} · ${currency.format(accrual.reward_kopeks / 100)} · ${new Date(accrual.created_at * 1000).toLocaleString("ru-RU")}`;
+      const form = document.createElement("form");
+      form.className = "admin-accrual-correction";
+      form.dataset.paymentRef = accrual.payment_ref;
+      form.dataset.oldReward = String(accrual.reward_kopeks);
+      const amountLabel = document.createElement("label");
+      amountLabel.className = "admin-config-field";
+      amountLabel.textContent = "Новое начисление, ₽";
+      const amount = document.createElement("input");
+      amount.type = "number";
+      amount.name = "reward_rubles";
+      amount.min = "0";
+      amount.max = "21474836.47";
+      amount.step = "0.01";
+      amount.required = true;
+      amount.value = (accrual.reward_kopeks / 100).toFixed(2);
+      amountLabel.appendChild(amount);
+      const reasonLabel = document.createElement("label");
+      reasonLabel.className = "admin-config-field";
+      reasonLabel.textContent = "Причина корректировки";
+      const reason = document.createElement("input");
+      reason.type = "text";
+      reason.name = "reason";
+      reason.maxLength = 500;
+      reason.required = true;
+      reasonLabel.appendChild(reason);
+      const save = document.createElement("button");
+      save.className = "text-button";
+      save.type = "submit";
+      save.textContent = "Сохранить корректировку";
+      form.append(amountLabel, reasonLabel, save);
+      card.append(heading, meta, form);
+      accrualsContainer.appendChild(card);
+    });
+
     const payoutsContainer = $("admin-partner-payouts");
     payoutsContainer.replaceChildren();
     const payouts = [...(partnerOverview.payouts || [])].sort((a, b) => {
@@ -2342,6 +2393,43 @@
     loadAdminPanel().catch((error) => {
       $("admin-message").textContent = error.message || "Не удалось обновить данные.";
     });
+  });
+  $("admin-partner-accruals").addEventListener("submit", async (event) => {
+    const form = event.target.closest("form[data-payment-ref]");
+    if (!form) return;
+    event.preventDefault();
+    const rewardRubles = Number(form.elements.reward_rubles.value);
+    const rewardKopeks = Math.round(rewardRubles * 100);
+    const oldReward = Number(form.dataset.oldReward);
+    if (!window.confirm(
+      `Изменить начисление с ${currency.format(oldReward / 100)} на ${currency.format(rewardKopeks / 100)}?`,
+    )) return;
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      const response = await fetch("/api/admin/partners", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "correct_accrual",
+          payment_ref: form.dataset.paymentRef,
+          reward_kopeks: rewardKopeks,
+          reason: form.elements.reason.value,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error((await response.text()) || "Не удалось исправить начисление.");
+      }
+      const result = await response.json();
+      $("admin-message").textContent = result.corrected
+        ? "Начисление скорректировано; изменение записано в журнал."
+        : "Сумма не изменилась.";
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось исправить начисление.";
+      button.disabled = false;
+    }
   });
   $("admin-gamification-config").addEventListener("submit", async (event) => {
     const form = event.target.closest("form[data-gamification-form]");
