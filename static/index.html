@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#11151b">
   <title>MOVENTA</title>
-  <link rel="stylesheet" href="/static/styles.css?v=48">
+  <link rel="stylesheet" href="/static/styles.css?v=49">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script src="/static/app.js?v=40" defer></script>
+  <script src="/static/app.js?v=41" defer></script>
 </head>
 <body>
   <main class="app-shell">
@@ -33,6 +33,7 @@
       <button class="nav-button active" data-view="overview"><span>◫</span>Обзор</button>
       <button class="nav-button" data-view="districts"><span>⌖</span>Карта</button>
       <button class="nav-button" data-view="diary"><span>▦</span>Дневник</button>
+      <button class="nav-button" data-view="news"><span>◫</span>Новости</button>
       <button class="nav-button" data-view="profile"><span>◉</span>Профиль</button>
     </nav>
 
@@ -164,6 +165,35 @@
         <p id="goal-message" class="form-message" role="status"></p>
       </form>
       <button class="primary-button" type="button" data-open-view="shifts">Открыть журнал смен <span>→</span></button>
+    </section>
+
+    <section class="view" id="view-news">
+      <div class="page-intro">
+        <p class="eyebrow">ИНФОРМАЦИЯ</p>
+        <h2>Новости и обновления</h2>
+      </div>
+      <div class="period-switch" role="group" aria-label="Раздел новостей">
+        <button type="button" class="period-button active" data-news-kind="news">Новости</button>
+        <button type="button" class="period-button" data-news-kind="update">Обновления</button>
+      </div>
+      <div id="news-category-filter" class="horizon-switch" role="group" aria-label="Категория новостей"></div>
+      <section class="section-block">
+        <div id="news-list" class="recent-list">
+          <p class="loading">Загружаем новости…</p>
+        </div>
+      </section>
+      <details class="form-card data-form">
+        <summary><strong>Предложить новость</strong></summary>
+        <form id="news-submit-form">
+          <div class="field"><label for="news-submit-title">Заголовок</label><input id="news-submit-title" name="title" type="text" minlength="5" maxlength="150" required></div>
+          <div class="field"><label for="news-submit-summary">Текст</label><textarea id="news-submit-summary" name="summary" minlength="10" maxlength="4000" required></textarea></div>
+          <div class="field"><label for="news-submit-category">Категория</label><select id="news-submit-category" name="category_slug" required></select></div>
+          <div class="field"><label for="news-submit-source">Ссылка на источник</label><input id="news-submit-source" name="source_url" type="url" maxlength="1000"></div>
+          <div class="field"><label for="news-submit-image">Ссылка на изображение</label><input id="news-submit-image" name="image_url" type="url" maxlength="1000"></div>
+          <button class="primary-button" type="submit">Отправить на модерацию <span>→</span></button>
+          <p id="news-submit-message" class="form-message" role="status"></p>
+        </form>
+      </details>
     </section>
 
     <section class="view" id="view-districts">

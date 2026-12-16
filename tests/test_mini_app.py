@@ -532,6 +532,117 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             later_access["trial_started_at"], access["trial_started_at"]
         )
 
+    async def test_news_feed_and_user_submission_require_moderation(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        response = await self.client.get(
+            "/api/news?kind=news&work_type=taxi",
+            headers=headers,
+        )
+        self.assertEqual(response.status, 200)
+        initial = await response.json()
+        self.assertIn("categories", initial)
+        self.assertIn("posts", initial)
+
+        await self.complete_onboarding(headers)
+        response = await self.client.post(
+            "/api/news/submissions",
+            headers=headers,
+            json={
+                "title": "Изменение работы аэропорта",
+                "summary": "Проверенная информация об изменении очереди в аэропорту.",
+                "category_slug": "taxi",
+                "source_url": "https://example.com/source",
+                "image_url": "",
+            },
+        )
+        self.assertEqual(response.status, 200)
+        submission = (await response.json())["submission"]
+        self.assertEqual(submission["status"], "pending")
+
+        response = await self.client.get(
+            "/api/news?kind=news&work_type=taxi",
+            headers=headers,
+        )
+        posts = (await response.json())["posts"]
+        self.assertFalse(
+            any(post["title"] == "Изменение работы аэропорта" for post in posts)
+        )
+
+    async def test_admin_can_publish_official_update(self):
+        admin_id = config.ADMIN_IDS[-1]
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": admin_id, "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        response = await self.client.post(
+            "/api/admin/news",
+            headers=admin_headers,
+            json={
+                "action": "create_post",
+                "kind": "update",
+                "title": "Добавлен раздел Дневник",
+                "summary": "В приложении появился личный дневник смен.",
+                "body": "Доступны цели и управление сменой.",
+                "category_slug": "general",
+                "source_name": "MOVENTA",
+                "source_url": "",
+                "image_url": "",
+                "relevant_profiles": ["taxi", "courier"],
+                "publish": True,
+            },
+        )
+        self.assertEqual(response.status, 200)
+        response = await self.client.get(
+            "/api/news?kind=update",
+        )
+        posts = (await response.json())["posts"]
+        self.assertTrue(
+            any(post["title"] == "Добавлен раздел Дневник" for post in posts)
+        )
+
+    async def test_admin_can_approve_news_submission(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        submission = database.submit_news(
+            123456,
+            "Новая зона ожидания",
+            "Установлена проверенная зона ожидания для курьеров.",
+            "courier",
+            "https://example.com/source",
+            "",
+        )
+        admin_id = config.ADMIN_IDS[-1]
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": admin_id, "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        response = await self.client.post(
+            "/api/admin/news",
+            headers=admin_headers,
+            json={
+                "submission_id": submission["id"],
+                "status": "approved",
+                "moderator_comment": "Источник проверен",
+            },
+        )
+        self.assertEqual(response.status, 200)
+
+        response = await self.client.get(
+            "/api/news?kind=news&work_type=courier",
+        )
+        posts = (await response.json())["posts"]
+        self.assertTrue(
+            any(post["title"] == "Новая зона ожидания" for post in posts)
+        )
+
     async def test_active_work_profile_is_persisted_and_restored(self):
         import database
 
