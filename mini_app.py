@@ -1094,6 +1094,25 @@ async def admin_partner(request: web.Request) -> web.Response:
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc))
         return web.json_response({"corrected": result["changed"], "attribution": result})
+    if action == "reprocess_accrual":
+        payment_ref = payload.get("payment_ref")
+        if not isinstance(payment_ref, str):
+            raise web.HTTPBadRequest(text="Invalid payment reference")
+        try:
+            result = await asyncio.to_thread(
+                database.reprocess_partner_accrual,
+                payment_ref,
+                admin["id"],
+            )
+        except database.PartnerAccrualConflict as exc:
+            raise web.HTTPConflict(text=str(exc))
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        return web.json_response({
+            "applied": result["applied"],
+            "message": result.get("message", ""),
+            "attribution": result,
+        })
     if action == "resolve_payout":
         payout_id = payload.get("payout_id")
         status = payload.get("status")

@@ -1126,6 +1126,111 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(paid_correction.status, 409)
 
+    async def test_admin_can_apply_a_later_matching_rule_to_manual_review(self):
+        import database
+
+        admin_id = config.ADMIN_IDS[-1]
+        ambassador_id = 987654
+        database.assign_ambassador(ambassador_id, admin_id, True)
+        now = int(time.time())
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO partner_attributions (
+                        payment_ref, user_id, ambassador_user_id, promo_code,
+                        city, tariff, discount_amount_kopeks, reward_kopeks,
+                        status, rules_snapshot, provider_payment_id,
+                        created_at, updated_at
+                    ) VALUES (
+                        'manual-review-payment', 123456, ?, 'PARTNER',
+                        'Москва', 'subscription_30', 7500, 0,
+                        'waiting_confirmation', ?, 'provider-manual-review',
+                        ?, ?
+                    )
+                    """,
+                    (
+                        ambassador_id,
+                        json.dumps({
+                            "missing_rule": True,
+                            "city": "Москва",
+                            "tariff": "subscription_30",
+                            "payment_kind": "initial",
+                        }),
+                        now,
+                        now,
+                    ),
+                )
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": admin_id, "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        request_payload = {
+            "action": "reprocess_accrual",
+            "payment_ref": "manual-review-payment",
+        }
+        no_rule = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json=request_payload,
+        )
+        self.assertEqual(no_rule.status, 200)
+        self.assertFalse((await no_rule.json())["applied"])
+        self.assertEqual(
+            database.get_partner_admin_overview()["manual_review"][0]["status"],
+            "waiting_confirmation",
+        )
+
+        database.save_partner_reward_rule(
+            None,
+            ambassador_id,
+            "Москва",
+            "subscription_30",
+            15,
+            4500,
+            True,
+            False,
+            None,
+            None,
+            True,
+            admin_id,
+            "Правило для ручной проверки",
+        )
+        applied = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json=request_payload,
+        )
+        self.assertEqual(applied.status, 200)
+        result = await applied.json()
+        self.assertTrue(result["applied"])
+        self.assertEqual(result["attribution"]["status"], "available")
+        self.assertEqual(result["attribution"]["reward_kopeks"], 4500)
+        self.assertEqual(result["attribution"]["discount_amount_kopeks"], 7500)
+        self.assertEqual(database.get_partner_dashboard(
+            ambassador_id
+        )["available_balance_kopeks"], 4500)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            old_value, new_value, reason = conn.execute(
+                """
+                SELECT old_value, new_value, reason
+                FROM partner_admin_actions
+                WHERE action = 'apply_rule'
+                """
+            ).fetchone()
+        self.assertEqual(
+            json.loads(old_value)["status"],
+            "waiting_confirmation",
+        )
+        self.assertEqual(
+            json.loads(new_value)["status"],
+            "available",
+        )
+        self.assertEqual(reason, "Applied configured reward rule 1")
+
     async def test_gamification_awards_once_and_tracks_streak(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)

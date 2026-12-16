@@ -1177,6 +1177,47 @@ def save_partner_reward_rule(
     return dict(row)
 
 
+def _find_partner_reward_rule(
+    conn: sqlite3.Connection,
+    ambassador_user_id: int,
+    city: str,
+    tariff: str,
+    payment_kind: str,
+    at_time: int,
+) -> sqlite3.Row | None:
+    return conn.execute(
+        """
+        SELECT * FROM partner_reward_rules
+        WHERE (ambassador_user_id = ? OR ambassador_user_id IS NULL)
+          AND tariff = ?
+          AND active = 1
+          AND (city = '' OR LOWER(TRIM(city)) = LOWER(TRIM(?)))
+          AND (valid_from IS NULL OR valid_from <= ?)
+          AND (valid_until IS NULL OR valid_until >= ?)
+          AND (
+                (? = 'renewal' AND renewal_reward = 1)
+                OR (? <> 'renewal' AND first_payment_only = 1)
+          )
+        ORDER BY
+            CASE WHEN ambassador_user_id = ? THEN 1 ELSE 0 END DESC,
+            CASE WHEN LOWER(TRIM(city)) = LOWER(TRIM(?)) THEN 1 ELSE 0 END DESC,
+            id DESC
+        LIMIT 1
+        """,
+        (
+            ambassador_user_id,
+            tariff,
+            city,
+            at_time,
+            at_time,
+            payment_kind,
+            payment_kind,
+            ambassador_user_id,
+            city,
+        ),
+    ).fetchone()
+
+
 def record_partner_accrual(
     payment_ref: str,
     provider_payment_id: str,
@@ -1241,36 +1282,14 @@ def record_partner_accrual(
         ).fetchone()
         if profile:
             city = profile["city"] or ""
-        rule = conn.execute(
-            """
-            SELECT * FROM partner_reward_rules
-            WHERE (ambassador_user_id = ? OR ambassador_user_id IS NULL)
-              AND tariff = 'subscription_30'
-              AND active = 1
-              AND (city = '' OR LOWER(TRIM(city)) = LOWER(TRIM(?)))
-              AND (valid_from IS NULL OR valid_from <= ?)
-              AND (valid_until IS NULL OR valid_until >= ?)
-              AND (
-                    (? = 'renewal' AND renewal_reward = 1)
-                    OR (? <> 'renewal' AND first_payment_only = 1)
-              )
-            ORDER BY
-                CASE WHEN ambassador_user_id = ? THEN 1 ELSE 0 END DESC,
-                CASE WHEN LOWER(TRIM(city)) = LOWER(TRIM(?)) THEN 1 ELSE 0 END DESC,
-                id DESC
-            LIMIT 1
-            """,
-            (
-                promo["ambassador_user_id"],
-                city,
-                current_time,
-                current_time,
-                kind,
-                kind,
-                promo["ambassador_user_id"],
-                city,
-            ),
-        ).fetchone()
+        rule = _find_partner_reward_rule(
+            conn,
+            int(promo["ambassador_user_id"]),
+            city,
+            "subscription_30",
+            kind,
+            current_time,
+        )
         if rule:
             reward_kopeks = int(rule["reward_kopeks"])
             discount_percent = int(rule["discount_percent"])
@@ -1466,6 +1485,107 @@ def correct_partner_accrual(
         conn.commit()
     result = dict(new)
     result["changed"] = True
+    return result
+
+
+def reprocess_partner_accrual(
+    payment_ref: str,
+    admin_user_id: int,
+) -> Dict:
+    if not isinstance(payment_ref, str) or not 1 <= len(payment_ref) <= 200:
+        raise ValueError("Invalid payment reference")
+    if type(admin_user_id) is not int or admin_user_id <= 0:
+        raise ValueError("Invalid administrator")
+
+    now = int(time.time())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute(
+            "SELECT * FROM partner_attributions WHERE payment_ref = ?",
+            (payment_ref,),
+        ).fetchone()
+        if not old:
+            conn.rollback()
+            raise PartnerAccrualConflict("Partner attribution not found")
+        if old["status"] not in {"pending", "waiting_confirmation"}:
+            conn.rollback()
+            raise PartnerAccrualConflict(
+                "Only partner accruals awaiting review can be reprocessed"
+            )
+
+        try:
+            snapshot = json.loads(old["rules_snapshot"] or "{}")
+        except json.JSONDecodeError as exc:
+            conn.rollback()
+            raise ValueError("Invalid stored reward rule snapshot") from exc
+        if not isinstance(snapshot, dict):
+            conn.rollback()
+            raise ValueError("Invalid stored reward rule snapshot")
+        payment = conn.execute(
+            "SELECT kind FROM yookassa_payments WHERE payment_ref = ?",
+            (payment_ref,),
+        ).fetchone()
+        payment_kind = payment["kind"] if payment else snapshot.get("payment_kind")
+        if not isinstance(payment_kind, str) or payment_kind not in {
+            "initial", "renewal",
+        }:
+            conn.rollback()
+            raise ValueError("Could not determine payment kind")
+        rule = _find_partner_reward_rule(
+            conn,
+            int(old["ambassador_user_id"]),
+            old["city"],
+            old["tariff"],
+            payment_kind,
+            int(old["created_at"]),
+        )
+        if not rule:
+            conn.commit()
+            result = dict(old)
+            result["applied"] = False
+            result["message"] = "No applicable reward rule"
+            return result
+
+        new_snapshot = dict(rule)
+        new_snapshot["payment_kind"] = payment_kind
+        conn.execute(
+            """
+            UPDATE partner_attributions
+            SET reward_kopeks = ?, status = 'available',
+                rules_snapshot = ?, updated_at = ?
+            WHERE payment_ref = ?
+            """,
+            (
+                int(rule["reward_kopeks"]),
+                json.dumps(new_snapshot, ensure_ascii=False),
+                now,
+                payment_ref,
+            ),
+        )
+        new = conn.execute(
+            "SELECT * FROM partner_attributions WHERE payment_ref = ?",
+            (payment_ref,),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO partner_admin_actions (
+                admin_user_id, action, entity_type, entity_id,
+                old_value, new_value, reason, created_at
+            ) VALUES (?, 'apply_rule', 'attribution', ?, ?, ?, ?, ?)
+            """,
+            (
+                admin_user_id,
+                payment_ref,
+                json.dumps(dict(old), ensure_ascii=False),
+                json.dumps(dict(new), ensure_ascii=False),
+                f"Applied configured reward rule {rule['id']}",
+                now,
+            ),
+        )
+        conn.commit()
+    result = dict(new)
+    result["applied"] = True
     return result
 
 
