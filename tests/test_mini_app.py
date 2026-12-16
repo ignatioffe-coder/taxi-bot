@@ -532,6 +532,131 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             later_access["trial_started_at"], access["trial_started_at"]
         )
 
+    async def test_active_work_profile_is_persisted_and_restored(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        response = await self.client.post(
+            "/api/profile/directions",
+            headers=headers,
+            json={"work_type": "courier"},
+        )
+        self.assertEqual(response.status, 200)
+        response = await self.client.put(
+            "/api/profile/active",
+            headers=headers,
+            json={"work_type": "courier"},
+        )
+        self.assertEqual(response.status, 200)
+        response = await self.client.get("/api/profile", headers=headers)
+        profile = await response.json()
+        self.assertEqual(profile["work_type"], "courier")
+        self.assertEqual(database.get_active_work_profile(123456), "courier")
+
+    async def test_work_goals_are_profile_separated_and_calculate_progress(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        response = await self.client.put(
+            "/api/goals",
+            headers=headers,
+            json={
+                "work_type": "taxi",
+                "period_type": "week",
+                "metric_type": "net_profit",
+                "target_value": 8000,
+            },
+        )
+        self.assertEqual(response.status, 200)
+        shift_id = database.add_work_shift(
+            123456,
+            "taxi",
+            "Арбат",
+            10000,
+            0,
+            1000,
+            0,
+            0,
+            0,
+            8,
+            tax_cost=200,
+        )
+        self.assertGreater(shift_id, 0)
+        response = await self.client.get(
+            "/api/goals?work_type=taxi",
+            headers=headers,
+        )
+        goals = (await response.json())["goals"]
+        taxi_goal = next(
+            goal for goal in goals
+            if goal["metric_type"] == "net_profit"
+        )
+        self.assertEqual(taxi_goal["current_value"], 8800)
+        self.assertEqual(taxi_goal["progress_percent"], 100)
+
+    async def test_active_shift_can_pause_resume_and_complete(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        response = await self.client.post(
+            "/api/shifts/start",
+            headers=headers,
+            json={"work_type": "taxi", "district": "Арбат"},
+        )
+        self.assertEqual(response.status, 200)
+        shift = (await response.json())["shift"]
+        self.assertEqual(shift["work_type"], "taxi")
+
+        response = await self.client.post(
+            f"/api/shifts/{shift['id']}/active",
+            headers=headers,
+            json={"action": "pause"},
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["shift"]["status"], "paused")
+
+        response = await self.client.post(
+            f"/api/shifts/{shift['id']}/active",
+            headers=headers,
+            json={"action": "resume"},
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["shift"]["status"], "active")
+
+        response = await self.client.post(
+            f"/api/shifts/{shift['id']}/complete",
+            headers=headers,
+            json={
+                "gross_income": 5000,
+                "tips": 500,
+                "fuel_cost": 600,
+                "commission_cost": 300,
+                "maintenance_cost": 0,
+                "other_cost": 0,
+                "rental_cost": 0,
+                "insurance_cost": 0,
+                "tax_cost": 0,
+                "depreciation_cost": 0,
+                "charging_cost": 0,
+                "connectivity_cost": 0,
+                "hours_worked": 4,
+                "distance_km": 50,
+                "orders_count": 8,
+                "orders_count_known": True,
+            },
+        )
+        self.assertEqual(response.status, 200)
+        completed = await response.json()
+        self.assertTrue(completed["saved"])
+        self.assertGreater(completed["completed_shift_id"], 0)
+
+        response = await self.client.get(
+            "/api/shifts/active?work_type=taxi",
+            headers=headers,
+        )
+        self.assertIsNone((await response.json())["shift"])
+
     async def test_configured_admin_has_access_without_subscription(self):
         import database
 

@@ -56,6 +56,7 @@
   let currentSubscription = null;
   let watchedDistricts = [];
   let paymentInProgress = false;
+  let activeShift = null;
 
   if (tg) {
     tg.ready();
@@ -439,6 +440,9 @@
         Promise.all([refreshMarketStats(), loadDriverReports()]).catch(showError);
       }
     }
+    if (view === "diary" && hasTelegramAuth) {
+      Promise.all([loadDiaryGoals(), loadActiveShift()]).catch(showError);
+    }
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -513,7 +517,17 @@
     workType = value;
     updateWorkTypeButtons();
     if (hasTelegramAuth) {
-      Promise.all([loadDashboard(), loadProfile(value)]).catch(showError);
+      api("/api/profile/active", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ work_type: value }),
+      }).catch(showError);
+      Promise.all([
+        loadDashboard(),
+        loadProfile(value),
+        loadDiaryGoals(),
+        loadActiveShift(),
+      ]).catch(showError);
     }
   }
 
@@ -1524,6 +1538,154 @@
     return profile;
   }
 
+  async function loadDiaryGoals() {
+    if (!hasTelegramAuth) return [];
+    const response = await api(`/api/goals?${new URLSearchParams({ work_type: workType })}`);
+    const data = await response.json();
+    const container = $("diary-goals");
+    container.replaceChildren();
+    const periodLabels = { day: "День", week: "Неделя", month: "Месяц" };
+    const metricLabels = {
+      net_profit: "Чистая прибыль",
+      gross_income: "Выручка",
+      orders: workType === "taxi" ? "Поездки" : "Доставки",
+      shifts: "Смены",
+    };
+    if (!data.goals.length) {
+      container.innerHTML = '<p class="empty-note">Цели пока не заданы.</p>';
+      return [];
+    }
+    data.goals.forEach((goal) => {
+      const row = document.createElement("article");
+      row.className = "shift-row";
+      const info = document.createElement("div");
+      info.className = "shift-info";
+      const title = document.createElement("strong");
+      title.className = "shift-title";
+      title.textContent = `${periodLabels[goal.period_type]} · ${metricLabels[goal.metric_type]}`;
+      const subtitle = document.createElement("span");
+      subtitle.className = "shift-subtitle";
+      const unit = ["net_profit", "gross_income"].includes(goal.metric_type) ? " ₽" : "";
+      subtitle.textContent = `${goal.current_value}${unit} из ${goal.target_value}${unit} · ${goal.progress_percent}%`;
+      info.append(title, subtitle);
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "text-button danger-button";
+      action.textContent = "Удалить";
+      action.addEventListener("click", async () => {
+        try {
+          await api("/api/goals/deactivate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              work_type: workType,
+              period_type: goal.period_type,
+              metric_type: goal.metric_type,
+            }),
+          });
+          await loadDiaryGoals();
+        } catch (error) {
+          showError(error);
+        }
+      });
+      row.append(info, action);
+      container.appendChild(row);
+    });
+    return data.goals;
+  }
+
+  async function loadActiveShift() {
+    if (!hasTelegramAuth) return null;
+    const response = await api(`/api/shifts/active?${new URLSearchParams({ work_type: workType })}`);
+    const data = await response.json();
+    activeShift = data.shift;
+    $("start-shift").hidden = Boolean(activeShift);
+    $("pause-shift").hidden = !activeShift || activeShift.status !== "active";
+    $("resume-shift").hidden = !activeShift || activeShift.status !== "paused";
+    $("complete-shift").hidden = !activeShift;
+    if (activeShift) {
+      const started = new Date(`${activeShift.started_at.replace(" ", "T")}+03:00`);
+      $("active-shift-title").textContent =
+        activeShift.status === "paused" ? "Смена на паузе" : "Смена идёт";
+      $("active-shift-status").textContent =
+        activeShift.status === "paused" ? "Пауза" : "В работе";
+      $("active-shift-caption").textContent =
+        `Начало: ${started.toLocaleString("ru-RU")}${activeShift.district ? ` · район ${activeShift.district}` : ""}`;
+    } else {
+      $("active-shift-title").textContent = "Смена не начата";
+      $("active-shift-status").textContent = "Только фактические данные";
+      $("active-shift-caption").textContent =
+        "Начало фиксируется сервером по московскому времени.";
+    }
+    return activeShift;
+  }
+
+  $("start-shift").addEventListener("click", async () => {
+    $("active-shift-message").textContent = "";
+    try {
+      await api("/api/shifts/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          work_type: workType,
+          district: $("shift-district").value || null,
+        }),
+      });
+      await loadActiveShift();
+      $("active-shift-message").textContent = "Смена начата.";
+    } catch (error) {
+      $("active-shift-message").textContent = error.message || "Не удалось начать смену.";
+    }
+  });
+
+  async function changeActiveShift(action) {
+    if (!activeShift) return;
+    try {
+      await api(`/api/shifts/${activeShift.id}/active`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      await loadActiveShift();
+    } catch (error) {
+      $("active-shift-message").textContent =
+        error.message || "Не удалось изменить статус смены.";
+    }
+  }
+
+  $("pause-shift").addEventListener("click", () => changeActiveShift("pause"));
+  $("resume-shift").addEventListener("click", () => changeActiveShift("resume"));
+  $("complete-shift").addEventListener("click", () => {
+    if (activeShift && activeShift.district) {
+      $("shift-district").value = activeShift.district;
+    }
+    setView("shifts");
+  });
+
+  $("goal-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const target = Number(form.elements.target_value.value);
+    $("goal-message").textContent = "";
+    try {
+      await api("/api/goals", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          work_type: workType,
+          period_type: form.elements.period_type.value,
+          metric_type: form.elements.metric_type.value,
+          target_value: target,
+        }),
+      });
+      form.reset();
+      $("goal-message").textContent = "Цель сохранена.";
+      await loadDiaryGoals();
+    } catch (error) {
+      $("goal-message").textContent = error.message || "Не удалось сохранить цель.";
+    }
+  });
+
   async function refreshAfterPayment() {
     for (let attempt = 0; attempt < 15; attempt += 1) {
       await new Promise((resolve) => window.setTimeout(resolve, 1000));
@@ -1948,6 +2110,7 @@
         return;
       }
       await loadDashboard();
+      await Promise.all([loadDiaryGoals(), loadActiveShift()]);
       $("onboarding-screen").hidden = true;
       if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
       loadAdminPanel().catch(showError);
@@ -1995,31 +2158,41 @@
     const form = event.currentTarget;
     const value = (name) => Number(form.elements[name].value || 0);
     try {
-      await api("/api/shifts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          work_type: workType,
-          district: $("shift-district").value || null,
-          gross_income: value("gross_income"),
-          tips: value("tips"),
-          fuel_cost: value("fuel_cost"),
-          commission_cost: value("commission_cost"),
-          maintenance_cost: value("maintenance_cost"),
-          other_cost: value("other_cost"),
-          rental_cost: value("rental_cost"),
-          insurance_cost: value("insurance_cost"),
-          tax_cost: value("tax_cost"),
-          depreciation_cost: value("depreciation_cost"),
-          charging_cost: value("charging_cost"),
-          connectivity_cost: value("connectivity_cost"),
-          hours_worked: value("hours_worked"),
-          started_at: form.elements.started_at.value || null,
-          distance_km: value("distance_km"),
-          orders_count: Number(form.elements.orders_count.value || 0),
-          orders_count_known: form.elements.orders_count.value !== "",
-        }),
-      });
+      const payload = {
+        work_type: workType,
+        district: $("shift-district").value || null,
+        gross_income: value("gross_income"),
+        tips: value("tips"),
+        fuel_cost: value("fuel_cost"),
+        commission_cost: value("commission_cost"),
+        maintenance_cost: value("maintenance_cost"),
+        other_cost: value("other_cost"),
+        rental_cost: value("rental_cost"),
+        insurance_cost: value("insurance_cost"),
+        tax_cost: value("tax_cost"),
+        depreciation_cost: value("depreciation_cost"),
+        charging_cost: value("charging_cost"),
+        connectivity_cost: value("connectivity_cost"),
+        hours_worked: value("hours_worked"),
+        started_at: form.elements.started_at.value || null,
+        distance_km: value("distance_km"),
+        orders_count: Number(form.elements.orders_count.value || 0),
+        orders_count_known: form.elements.orders_count.value !== "",
+      };
+      if (activeShift) {
+        await api(`/api/shifts/${activeShift.id}/complete`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        activeShift = null;
+      } else {
+        await api("/api/shifts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      }
       const selectedDistrict = $("shift-district").value;
       form.reset();
       $("shift-district").value = selectedDistrict;
@@ -2075,6 +2248,7 @@
           return;
         }
         await loadDashboard();
+        await Promise.all([loadDiaryGoals(), loadActiveShift()]);
         onboardingScreen.hidden = true;
         loadAdminPanel().catch(showError);
         loadCityWeather().catch(showError);
