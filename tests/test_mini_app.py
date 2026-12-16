@@ -319,6 +319,111 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(moderation_response.status, 200)
         self.assertEqual(len(database.get_active_driver_reports("taxi")), 1)
 
+    async def test_gamification_settings_are_admin_only_validated_and_audited(self):
+        import database
+
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": config.ADMIN_IDS[0], "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        config_response = await self.client.get(
+            "/api/admin/gamification",
+            headers=admin_headers,
+        )
+        self.assertEqual(config_response.status, 200)
+        config_data = await config_response.json()
+        self.assertTrue(config_data["xp_settings"])
+        self.assertTrue(config_data["levels"])
+        self.assertTrue(config_data["achievements"])
+        self.assertTrue(config_data["tasks"])
+
+        ordinary_headers = {"X-Telegram-Init-Data": self.init_data}
+        forbidden = await self.client.get(
+            "/api/admin/gamification",
+            headers=ordinary_headers,
+        )
+        self.assertEqual(forbidden.status, 403)
+        forbidden_save = await self.client.post(
+            "/api/admin/gamification",
+            headers=ordinary_headers,
+            json={"action": "save_level", "level": 1},
+        )
+        self.assertEqual(forbidden_save.status, 403)
+
+        xp_setting = config_data["xp_settings"][0]
+        updated_xp = xp_setting["xp"] + 1
+        save_response = await self.client.post(
+            "/api/admin/gamification",
+            headers=admin_headers,
+            json={
+                "action": "save_xp_setting",
+                "event_action": xp_setting["action"],
+                "xp": updated_xp,
+                "daily_limit": xp_setting["daily_limit"],
+                "active": bool(xp_setting["active"]),
+            },
+        )
+        self.assertEqual(save_response.status, 200)
+        saved = await save_response.json()
+        self.assertEqual(saved["item"]["xp"], updated_xp)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            audit_count = conn.execute(
+                "SELECT COUNT(*) FROM gamification_admin_actions"
+            ).fetchone()[0]
+        self.assertEqual(audit_count, 1)
+
+        achievement = config_data["achievements"][0]
+        invalid_work_type = await self.client.post(
+            "/api/admin/gamification",
+            headers=admin_headers,
+            json={
+                "action": "save_achievement",
+                "slug": achievement["slug"],
+                "title": achievement["title"],
+                "description": achievement["description"],
+                "work_type": [],
+                "target_count": achievement["target_count"],
+                "xp_reward": achievement["xp_reward"],
+                "hidden": bool(achievement["hidden"]),
+                "active": bool(achievement["active"]),
+            },
+        )
+        self.assertEqual(invalid_work_type.status, 400)
+
+        task = config_data["tasks"][0]
+        invalid_period = await self.client.post(
+            "/api/admin/gamification",
+            headers=admin_headers,
+            json={
+                "action": "save_task",
+                "task_id": task["id"],
+                "title": task["title"],
+                "description": task["description"],
+                "work_type": task["work_type"],
+                "period": [],
+                "event_action": task["action"],
+                "target_count": task["target_count"],
+                "xp_reward": task["xp_reward"],
+                "active": bool(task["active"]),
+            },
+        )
+        self.assertEqual(invalid_period.status, 400)
+
+        invalid_level = await self.client.post(
+            "/api/admin/gamification",
+            headers=admin_headers,
+            json={
+                "action": "save_level",
+                "level": 2,
+                "title": "Уровень 2",
+                "min_xp": 0,
+            },
+        )
+        self.assertEqual(invalid_level.status, 400)
+
     async def test_forecast_runs_are_deduplicated_and_evaluated_against_observations(self):
         import database
 

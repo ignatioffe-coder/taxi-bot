@@ -1095,6 +1095,83 @@ async def admin_partner(request: web.Request) -> web.Response:
     raise web.HTTPBadRequest(text="Unsupported partner action")
 
 
+async def admin_gamification(request: web.Request) -> web.Response:
+    admin = _admin_user(request)
+    if request.method == "GET":
+        settings = await asyncio.to_thread(database.get_gamification_admin_config)
+        return web.json_response(
+            settings,
+            headers={"Cache-Control": "no-store"},
+        )
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Request body must be a JSON object")
+    action = payload.get("action")
+    if not isinstance(action, str):
+        raise web.HTTPBadRequest(text="Unsupported gamification action")
+    save_functions = {
+        "save_xp_setting": (
+            database.save_gamification_xp_setting,
+            (
+                payload.get("event_action"),
+                payload.get("xp"),
+                payload.get("daily_limit"),
+                payload.get("active"),
+                admin["id"],
+            ),
+        ),
+        "save_level": (
+            database.save_gamification_level,
+            (
+                payload.get("level"),
+                payload.get("title"),
+                payload.get("min_xp"),
+                admin["id"],
+            ),
+        ),
+        "save_achievement": (
+            database.save_gamification_achievement,
+            (
+                payload.get("slug"),
+                payload.get("title"),
+                payload.get("description"),
+                payload.get("work_type"),
+                payload.get("target_count"),
+                payload.get("xp_reward"),
+                payload.get("hidden"),
+                payload.get("active"),
+                admin["id"],
+            ),
+        ),
+        "save_task": (
+            database.save_gamification_task,
+            (
+                payload.get("task_id"),
+                payload.get("title"),
+                payload.get("description"),
+                payload.get("work_type"),
+                payload.get("period"),
+                payload.get("event_action"),
+                payload.get("target_count"),
+                payload.get("xp_reward"),
+                payload.get("active"),
+                admin["id"],
+            ),
+        ),
+    }
+    save = save_functions.get(action)
+    if not save:
+        raise web.HTTPBadRequest(text="Unsupported gamification action")
+    try:
+        result = await asyncio.to_thread(save[0], *save[1])
+    except (ValueError, sqlite3.IntegrityError) as exc:
+        raise web.HTTPBadRequest(text=str(exc))
+    return web.json_response({"saved": True, "item": result})
+
+
 async def create_subscription_payment(request: web.Request) -> web.Response:
     user = _authenticated_user(request)
     if not await asyncio.to_thread(database.is_user_onboarded, user["id"]):
@@ -1739,6 +1816,8 @@ def create_app() -> web.Application:
     app.router.add_post("/api/partner/payout", request_partner_payout)
     app.router.add_get("/api/admin/partners", admin_partner)
     app.router.add_post("/api/admin/partners", admin_partner)
+    app.router.add_get("/api/admin/gamification", admin_gamification)
+    app.router.add_post("/api/admin/gamification", admin_gamification)
     app.router.add_post(
         "/api/subscription/cancel-renewal",
         cancel_subscription_renewal,

@@ -292,6 +292,17 @@ h3 { margin: 0; font-size: 15px; }
 .admin-report { padding: 9px; border: 1px solid var(--line); border-radius: 11px; }
 .admin-report-meta { margin: 4px 0 7px; color: var(--muted); font-size: 8px; line-height: 1.4; overflow-wrap: anywhere; }
 .admin-report .text-button { font-size: 9px; }
+.admin-gamification-config { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
+.admin-gamification-config summary { cursor: pointer; color: var(--text); font-size: 11px; }
+.admin-config-note { color: var(--muted); font-size: 9px; line-height: 1.45; }
+.admin-config-list { display: grid; gap: 7px; }
+.admin-config-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; min-width: 0; padding: 9px; border: 1px solid var(--line); border-radius: 11px; }
+.admin-config-title { grid-column: 1 / -1; overflow-wrap: anywhere; font-size: 10px; }
+.admin-config-field { display: grid; min-width: 0; gap: 4px; color: var(--muted); font-size: 8px; }
+.admin-config-field input, .admin-config-field select { box-sizing: border-box; width: 100%; min-width: 0; height: 34px; padding: 0 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-raised); color: var(--text); font: inherit; font-size: 10px; }
+.admin-config-toggle { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 6px; color: var(--muted); font-size: 8px; }
+.admin-config-toggle input { width: 17px; height: 17px; flex: 0 0 auto; margin: 0; accent-color: var(--mint); }
+.admin-config-form > .text-button { grid-column: 1 / -1; justify-self: start; font-size: 9px; }
 .profile-form { gap: 10px; }
 .notification-card > p:not(.form-message) { color: var(--muted); font-size: 9px; line-height: 1.5; }
 .notification-form { display: grid; width: 100%; min-width: 0; max-width: 100%; gap: 8px; }
