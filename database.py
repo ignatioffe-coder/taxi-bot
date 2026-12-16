@@ -410,6 +410,7 @@ def init_db():
             ("expense_added", 10, 3),
             ("shift_report", 20, 3),
             ("goal_set", 20, 1),
+            ("forecast_view", 10, 1),
             ("training_complete", 30, 3),
             ("confirmed_map_mark", 15, 5),
             ("first_goal", 50, 1),
@@ -1913,10 +1914,12 @@ def unlock_gamification_achievements(user_id: int) -> None:
             "SELECT COUNT(*) FROM work_shifts WHERE user_id = ?",
             (user_id,),
         ).fetchone()[0]
-        goal_count = conn.execute(
-            "SELECT COUNT(*) FROM work_goals WHERE user_id = ? AND active = 1",
-            (user_id,),
-        ).fetchone()[0]
+        goal_count = sum(
+            1
+            for work_type in ("taxi", "courier")
+            for goal in get_work_goals(user_id, work_type)
+            if goal["current_value"] >= goal["target_value"]
+        )
         with conn:
             achievements = {
                 "first_start": 1 if conn.execute(
@@ -1928,12 +1931,35 @@ def unlock_gamification_achievements(user_id: int) -> None:
                     SELECT COUNT(*) FROM work_shifts
                     WHERE user_id = ?
                       AND (fuel_cost > 0 OR commission_cost > 0
-                           OR maintenance_cost > 0 OR other_cost > 0)
+                           OR maintenance_cost > 0 OR other_cost > 0
+                           OR rental_cost > 0 OR insurance_cost > 0
+                           OR tax_cost > 0 OR depreciation_cost > 0
+                           OR charging_cost > 0 OR connectivity_cost > 0)
                     """,
                     (user_id,),
                 ).fetchone()[0],
                 "goal_seeker": goal_count,
                 "shift_master": shift_count,
+                "explorer": conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM driver_reports AS report
+                    WHERE report.user_id = ? AND report.status = 'active'
+                      AND EXISTS (
+                          SELECT 1
+                          FROM driver_reports AS other
+                          WHERE other.user_id != report.user_id
+                            AND other.work_type = report.work_type
+                            AND other.category = report.category
+                            AND other.district = report.district
+                            AND other.status = 'active'
+                            AND datetime(other.created_at) BETWEEN
+                                datetime(report.created_at, '-30 minutes')
+                                AND datetime(report.created_at, '+30 minutes')
+                      )
+                    """,
+                    (user_id,),
+                ).fetchone()[0],
             }
             for slug, progress in achievements.items():
                 row = conn.execute(
@@ -3054,12 +3080,6 @@ def complete_onboarding(user_id: int, preferred_name: str, work_type: str) -> bo
         f"profile_complete:{user_id}:{work_type}",
         work_type,
     )
-    update_gamification_task(
-        user_id,
-        "goal_set",
-        work_type,
-        f"profile_complete:{user_id}:{work_type}",
-    )
     return True
 
 
@@ -3111,10 +3131,29 @@ def upsert_work_goal(
         raise ValueError("Unsupported goal metric")
     if not isinstance(target_value, int) or target_value < 0:
         raise ValueError("Target value must be a non-negative integer")
-    now = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+    current_time = get_moscow_time()
+    now = current_time.strftime("%Y-%m-%d %H:%M:%S")
+    today = current_time.strftime("%Y-%m-%d")
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
         with conn:
+            existing = conn.execute(
+                """
+                SELECT target_value, active FROM work_goals
+                WHERE user_id = ? AND work_type = ?
+                  AND period_type = ? AND metric_type = ?
+                """,
+                (user_id, work_type, period_type, metric_type),
+            ).fetchone()
+            is_first_goal = not conn.execute(
+                "SELECT 1 FROM work_goals WHERE user_id = ? LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            changed = (
+                not existing
+                or int(existing["target_value"]) != target_value
+                or not existing["active"]
+            )
             conn.execute(
                 """
                 INSERT INTO work_goals (
@@ -3145,18 +3184,26 @@ def upsert_work_goal(
                 """,
                 (user_id, work_type, period_type, metric_type),
             ).fetchone()
-    award_gamification_xp(
-        user_id,
-        "goal_set",
-        f"goal_set:{user_id}:{work_type}:{period_type}:{metric_type}",
-        work_type,
-    )
-    update_gamification_task(
-        user_id,
-        "goal_set",
-        work_type,
-        f"goal_set_task:{user_id}:{work_type}:{period_type}:{metric_type}",
-    )
+    if changed:
+        award_gamification_xp(
+            user_id,
+            "goal_set",
+            f"goal_set:{user_id}:{work_type}:{period_type}:{metric_type}:{today}",
+            work_type,
+        )
+        update_gamification_task(
+            user_id,
+            "goal_set",
+            work_type,
+            f"goal_set_task:{user_id}:{work_type}:{period_type}:{metric_type}:{today}",
+        )
+    if is_first_goal and changed:
+        award_gamification_xp(
+            user_id,
+            "first_goal",
+            f"first_goal:{user_id}",
+            work_type,
+        )
     return dict(row)
 
 
@@ -3394,12 +3441,38 @@ def add_work_shift(
             f"first_shift:{user_id}:{work_type}",
             work_type,
         )
+    award_gamification_xp(
+        user_id,
+        "shift_report",
+        f"shift_report:{shift_id}",
+        work_type,
+    )
     update_gamification_task(
         user_id,
         "shift_report",
         work_type,
         f"shift_report:{shift_id}",
     )
+    total_expenses = sum(
+        (
+            fuel_cost, commission_cost, maintenance_cost, other_cost,
+            rental_cost, insurance_cost, tax_cost, depreciation_cost,
+            charging_cost, connectivity_cost,
+        )
+    )
+    if total_expenses > 0:
+        award_gamification_xp(
+            user_id,
+            "expense_added",
+            f"expense_added:{shift_id}",
+            work_type,
+        )
+        update_gamification_task(
+            user_id,
+            "expense_added",
+            work_type,
+            f"expense_added:{shift_id}",
+        )
     if work_type == "courier" and orders_count_known:
         update_gamification_task(
             user_id,
@@ -3640,6 +3713,14 @@ def update_work_shift(
     }
     if not changes:
         return old
+    old_expenses = sum(
+        float(old.get(field) or 0)
+        for field in (
+            "fuel_cost", "commission_cost", "maintenance_cost", "other_cost",
+            "rental_cost", "insurance_cost", "tax_cost", "depreciation_cost",
+            "charging_cost", "connectivity_cost",
+        )
+    )
     now = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
     set_clause = ", ".join(f"{field} = ?" for field in changes)
     values = list(changes.values())
@@ -3669,7 +3750,29 @@ def update_work_shift(
             ),
         )
         conn.commit()
-    return get_work_shift(user_id, shift_id)
+    updated = get_work_shift(user_id, shift_id)
+    new_expenses = sum(
+        float(updated.get(field) or 0)
+        for field in (
+            "fuel_cost", "commission_cost", "maintenance_cost", "other_cost",
+            "rental_cost", "insurance_cost", "tax_cost", "depreciation_cost",
+            "charging_cost", "connectivity_cost",
+        )
+    )
+    if old_expenses <= 0 < new_expenses:
+        award_gamification_xp(
+            user_id,
+            "expense_added",
+            f"expense_added:{shift_id}",
+            updated["work_type"],
+        )
+        update_gamification_task(
+            user_id,
+            "expense_added",
+            updated["work_type"],
+            f"expense_added:{shift_id}",
+        )
+    return updated
 
 
 def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
@@ -3956,7 +4059,50 @@ def add_driver_report(
                     created_at, expires_at,
                 ),
             )
-            return {"created": True, "report_id": cursor.lastrowid}
+            report_id = cursor.lastrowid
+
+    _award_corroborated_report_gamification(
+        work_type,
+        category,
+        district,
+        now,
+    )
+    return {"created": True, "report_id": report_id}
+
+
+def _award_corroborated_report_gamification(
+    work_type: str,
+    category: str,
+    district: str,
+    now: datetime,
+) -> None:
+    now_text = now.strftime("%Y-%m-%d %H:%M:%S")
+    since = (now - timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, user_id
+            FROM driver_reports
+            WHERE work_type = ? AND category = ? AND district = ?
+              AND status = 'active' AND created_at >= ? AND expires_at > ?
+            ORDER BY id
+            """,
+            (work_type, category, district, since, now_text),
+        ).fetchall()
+    reporters = {int(row[1]) for row in rows}
+    if len(reporters) < 2:
+        return
+
+    for report_id, user_id in rows:
+        award_gamification_xp(
+            int(user_id),
+            "confirmed_map_mark",
+            f"confirmed_report:{int(report_id)}",
+            work_type,
+            now=now,
+        )
+    for user_id in reporters:
+        unlock_gamification_achievements(user_id)
 
 
 def get_active_driver_reports(

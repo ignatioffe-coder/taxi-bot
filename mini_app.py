@@ -335,6 +335,24 @@ async def dashboard(request: web.Request) -> web.Response:
         forecast_inputs,
         factors=live_factors,
     )
+    forecast_event_key = (
+        f"forecast_view:{user['id']}:{work_type}:"
+        f"{config.get_moscow_time().strftime('%Y-%m-%d')}"
+    )
+    await asyncio.to_thread(
+        database.award_gamification_xp,
+        user["id"],
+        "forecast_view",
+        forecast_event_key,
+        work_type,
+    )
+    await asyncio.to_thread(
+        database.update_gamification_task,
+        user["id"],
+        "forecast_view",
+        work_type,
+        forecast_event_key,
+    )
     await asyncio.to_thread(
         database.record_forecast_snapshot,
         user["id"],
@@ -423,45 +441,10 @@ async def get_gamification(request: web.Request) -> web.Response:
 
 
 async def record_gamification_action(request: web.Request) -> web.Response:
-    user = await _onboarded_user(request)
-    try:
-        payload = await request.json()
-    except (json.JSONDecodeError, web.HTTPException):
-        raise web.HTTPBadRequest(text="Request body must be valid JSON")
-    if not isinstance(payload, dict):
-        raise web.HTTPBadRequest(text="Request body must be a JSON object")
-    action = payload.get("action")
-    event_key = payload.get("event_key")
-    work_type = payload.get("work_type", "")
-    allowed = {
-        "training_complete",
-        "confirmed_map_mark",
-        "expense_added",
-        "shift_report",
-        "forecast_view",
-    }
-    if action not in allowed:
-        raise web.HTTPBadRequest(text="Unsupported gamification action")
-    if work_type and work_type not in WORK_TYPES:
-        raise web.HTTPBadRequest(text="Choose taxi or courier")
-    if not isinstance(event_key, str) or not 3 <= len(event_key) <= 200:
-        raise web.HTTPBadRequest(text="event_key must contain 3 to 200 characters")
-    result = await asyncio.to_thread(
-        database.award_gamification_xp,
-        user["id"],
-        action,
-        event_key,
-        work_type,
+    await _onboarded_user(request)
+    raise web.HTTPBadRequest(
+        text="Gamification actions are recorded from verified app events"
     )
-    if action in {"expense_added", "forecast_view", "shift_report"}:
-        await asyncio.to_thread(
-            database.update_gamification_task,
-            user["id"],
-            action,
-            work_type or "taxi",
-            event_key,
-        )
-    return web.json_response(result)
 
 
 async def get_work_goals(request: web.Request) -> web.Response:
