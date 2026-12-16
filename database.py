@@ -350,6 +350,15 @@ def init_db():
         )
     """)
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS gamification_task_events (
+            user_id INTEGER NOT NULL,
+            task_slug TEXT NOT NULL,
+            event_key TEXT NOT NULL,
+            processed_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, task_slug, event_key)
+        )
+    """)
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS activity_streaks (
             user_id INTEGER PRIMARY KEY,
             current_days INTEGER NOT NULL DEFAULT 0,
@@ -1348,7 +1357,10 @@ def unlock_gamification_achievements(user_id: int) -> None:
             }
             for slug, progress in achievements.items():
                 row = conn.execute(
-                    "SELECT * FROM achievements WHERE slug = ?",
+                    """
+                    SELECT * FROM achievements
+                    WHERE slug = ? AND active = 1
+                    """,
                     (slug,),
                 ).fetchone()
                 if not row:
@@ -1382,6 +1394,21 @@ def unlock_gamification_achievements(user_id: int) -> None:
                     """,
                     (user_id, slug, progress, unlocked_at),
                 )
+                if unlocked_at and int(row["xp_reward"]) > 0:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO xp_events
+                            (user_id, event_key, work_type, action, xp, created_at)
+                        VALUES (?, ?, ?, 'achievement_reward', ?, ?)
+                        """,
+                        (
+                            user_id,
+                            f"achievement:{slug}",
+                            row["work_type"],
+                            int(row["xp_reward"]),
+                            unlocked_at,
+                        ),
+                    )
     return None
 
 
@@ -1521,6 +1548,21 @@ def update_gamification_task(
             progress = int(row["progress"]) if row else 0
             completed = bool(row and row["completed_at"])
             if completed:
+                continue
+            inserted = conn.execute(
+                """
+                INSERT OR IGNORE INTO gamification_task_events
+                    (user_id, task_slug, event_key, processed_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    task["slug"],
+                    event_key,
+                    current.strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            )
+            if not inserted.rowcount:
                 continue
             progress += 1
             completed_at = current.strftime("%Y-%m-%d %H:%M:%S")
