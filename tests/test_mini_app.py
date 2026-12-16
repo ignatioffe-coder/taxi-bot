@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 from contextlib import closing
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import patch
 from urllib.parse import urlencode
 
@@ -1035,6 +1035,75 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         dashboard = database.get_partner_dashboard(123456)
         self.assertEqual(dashboard["available_balance_kopeks"], 0)
         self.assertEqual(dashboard["paid_balance_kopeks"], 35000)
+
+    async def test_admin_partner_weekly_register_contains_only_msk_week_paid_payouts(self):
+        week_start = datetime(2024, 1, 1, tzinfo=config.MOSCOW_TZ)
+        next_week = datetime(2024, 1, 8, tzinfo=config.MOSCOW_TZ)
+        start_at = int(week_start.timestamp())
+        end_at = int(next_week.timestamp())
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            with conn:
+                conn.executemany(
+                    """
+                    INSERT INTO partner_payouts (
+                        id, ambassador_user_id, amount_kopeks, status, paid_at,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        (10, 123456, 1000, "paid", start_at, start_at, start_at),
+                        (11, 987654, 5000, "paid", end_at - 1, start_at, end_at),
+                        (12, 123456, 7000, "processing", start_at + 1, start_at, start_at),
+                        (13, 123456, 9000, "paid", end_at, end_at, end_at),
+                    ),
+                )
+                conn.executemany(
+                    """
+                    INSERT INTO partner_payout_items (
+                        payout_id, payment_ref, amount_kopeks
+                    ) VALUES (?, ?, ?)
+                    """,
+                    (
+                        (10, "register-payment-10", 1000),
+                        (11, "register-payment-11", 5000),
+                        (12, "register-payment-12", 7000),
+                        (13, "register-payment-13", 9000),
+                    ),
+                )
+
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": config.ADMIN_IDS[-1], "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        response = await self.client.get(
+            "/api/admin/partners/register?week_start=2024-01-01",
+            headers=admin_headers,
+        )
+        self.assertEqual(response.status, 200)
+        register = await response.json()
+        self.assertEqual(register["week_start"], "2024-01-01")
+        self.assertEqual(register["week_end"], "2024-01-07")
+        self.assertEqual(register["timezone"], "Europe/Moscow")
+        self.assertEqual(register["total_kopeks"], 6000)
+        self.assertEqual(register["payout_count"], 2)
+        self.assertEqual(register["partner_count"], 2)
+        self.assertEqual([item["id"] for item in register["payouts"]], [10, 11])
+        self.assertEqual(register["payouts"][0]["items"][0]["payment_ref"], "register-payment-10")
+
+        ordinary_headers = {"X-Telegram-Init-Data": self.init_data}
+        forbidden = await self.client.get(
+            "/api/admin/partners/register?week_start=2024-01-01",
+            headers=ordinary_headers,
+        )
+        self.assertEqual(forbidden.status, 403)
+        invalid_week = await self.client.get(
+            "/api/admin/partners/register?week_start=2024-01-02",
+            headers=admin_headers,
+        )
+        self.assertEqual(invalid_week.status, 400)
 
     async def test_admin_can_correct_only_unpaid_unreserved_partner_accruals(self):
         import database

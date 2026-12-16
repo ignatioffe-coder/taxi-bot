@@ -1805,6 +1805,99 @@ def get_partner_admin_overview() -> Dict:
     }
 
 
+def get_partner_weekly_register(week_start: str | None = None) -> Dict:
+    if week_start is None:
+        start_date = get_moscow_time().date()
+        start_date -= timedelta(days=start_date.weekday())
+    else:
+        if not isinstance(week_start, str):
+            raise ValueError("week_start must be an ISO date")
+        try:
+            start_date = date.fromisoformat(week_start)
+        except ValueError as exc:
+            raise ValueError("week_start must be an ISO date") from exc
+        if start_date.isoformat() != week_start:
+            raise ValueError("week_start must be an ISO date")
+        if start_date.weekday() != 0:
+            raise ValueError("week_start must be a Monday")
+
+    end_date = start_date + timedelta(days=7)
+    start_at = int(
+        datetime.combine(start_date, datetime.min.time())
+        .replace(tzinfo=config.MOSCOW_TZ)
+        .timestamp()
+    )
+    end_at = int(
+        datetime.combine(end_date, datetime.min.time())
+        .replace(tzinfo=config.MOSCOW_TZ)
+        .timestamp()
+    )
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        payout_rows = conn.execute(
+            """
+            SELECT payout.id, payout.ambassador_user_id, payout.amount_kopeks,
+                   payout.paid_at, COUNT(item.payment_ref) AS item_count
+            FROM partner_payouts AS payout
+            LEFT JOIN partner_payout_items AS item ON item.payout_id = payout.id
+            WHERE payout.status = 'paid'
+              AND payout.paid_at >= ? AND payout.paid_at < ?
+            GROUP BY payout.id
+            ORDER BY payout.paid_at, payout.id
+            """,
+            (start_at, end_at),
+        ).fetchall()
+        item_rows = conn.execute(
+            """
+            SELECT item.payout_id, item.payment_ref, item.amount_kopeks
+            FROM partner_payout_items AS item
+            JOIN partner_payouts AS payout ON payout.id = item.payout_id
+            WHERE payout.status = 'paid'
+              AND payout.paid_at >= ? AND payout.paid_at < ?
+            ORDER BY item.payout_id, item.payment_ref
+            """,
+            (start_at, end_at),
+        ).fetchall()
+
+    items_by_payout: Dict[int, list[Dict]] = {}
+    for item in item_rows:
+        items_by_payout.setdefault(int(item["payout_id"]), []).append({
+            "payment_ref": item["payment_ref"],
+            "amount_kopeks": int(item["amount_kopeks"]),
+        })
+
+    payouts = []
+    partner_totals: Dict[int, Dict] = {}
+    for row in payout_rows:
+        payout = dict(row)
+        payout["amount_kopeks"] = int(payout["amount_kopeks"])
+        payout["item_count"] = int(payout["item_count"])
+        payout["items"] = items_by_payout.get(int(payout["id"]), [])
+        payouts.append(payout)
+        partner_id = int(payout["ambassador_user_id"])
+        partner = partner_totals.setdefault(partner_id, {
+            "ambassador_user_id": partner_id,
+            "amount_kopeks": 0,
+            "payout_count": 0,
+        })
+        partner["amount_kopeks"] += payout["amount_kopeks"]
+        partner["payout_count"] += 1
+
+    return {
+        "week_start": start_date.isoformat(),
+        "week_end": (end_date - timedelta(days=1)).isoformat(),
+        "timezone": "Europe/Moscow",
+        "total_kopeks": sum(payout["amount_kopeks"] for payout in payouts),
+        "payout_count": len(payouts),
+        "partner_count": len(partner_totals),
+        "partners": sorted(
+            partner_totals.values(),
+            key=lambda partner: partner["ambassador_user_id"],
+        ),
+        "payouts": payouts,
+    }
+
+
 def award_gamification_xp(
     user_id: int,
     action: str,
