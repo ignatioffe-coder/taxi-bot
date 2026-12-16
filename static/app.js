@@ -304,12 +304,18 @@
       throw new Error("Не удалось загрузить настройки геймификации.");
     }
     const gamification = await gamificationResponse.json();
+    const newsResponse = await fetch("/api/admin/news", { headers });
+    if (!newsResponse.ok) {
+      throw new Error("Не удалось загрузить управление новостями.");
+    }
+    const news = await newsResponse.json();
     renderAdminPanel(
       summary,
       reports,
       partnerOverview,
       partnerRegister,
       gamification,
+      news,
     );
   }
 
@@ -321,6 +327,18 @@
     });
     if (!response.ok) {
       throw new Error((await response.text()) || "Не удалось сохранить партнёра.");
+    }
+    return response.json();
+  }
+
+  async function saveAdminNewsAction(payload) {
+    const response = await fetch("/api/admin/news", {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      throw new Error((await response.text()) || "Не удалось сохранить публикацию.");
     }
     return response.json();
   }
@@ -756,12 +774,109 @@
     });
   }
 
+  function renderAdminNews(news) {
+    const categories = news.categories || [];
+    const activeCategories = categories.filter((category) => category.active);
+    const postForm = $("admin-news-post-form");
+    const categorySelect = postForm.elements.category_slug;
+    categorySelect.replaceChildren();
+    activeCategories.forEach((category) => {
+      categorySelect.append(new Option(category.title, category.slug));
+    });
+    postForm.querySelector('button[type="submit"]').disabled =
+      activeCategories.length === 0;
+
+    const categoriesContainer = $("admin-news-categories");
+    categoriesContainer.replaceChildren();
+    categories.forEach((category) => {
+      const card = document.createElement("article");
+      card.className = "admin-report";
+      const title = document.createElement("strong");
+      title.textContent = category.title;
+      const meta = document.createElement("p");
+      meta.className = "admin-report-meta";
+      meta.textContent =
+        `${category.slug} · ${category.audience} · ${category.active ? "активна" : "отключена"}`;
+      const edit = document.createElement("button");
+      edit.className = "text-button";
+      edit.type = "button";
+      edit.dataset.editNewsCategory = category.slug;
+      edit.dataset.title = category.title;
+      edit.dataset.audience = category.audience;
+      edit.dataset.sortOrder = String(category.sort_order);
+      edit.dataset.active = String(Boolean(category.active));
+      edit.textContent = "Изменить";
+      card.append(title, meta, edit);
+      categoriesContainer.appendChild(card);
+    });
+
+    const container = $("admin-news-submissions");
+    container.replaceChildren();
+    const submissions = news.submissions || [];
+    if (!submissions.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-note";
+      empty.textContent = "Предложений на модерацию нет.";
+      container.appendChild(empty);
+      return;
+    }
+
+    submissions.forEach((submission) => {
+      const card = document.createElement("article");
+      card.className = "admin-report";
+      const title = document.createElement("strong");
+      title.textContent = submission.title;
+      const summary = document.createElement("p");
+      summary.className = "admin-report-meta";
+      summary.textContent = submission.summary;
+      const author = document.createElement("p");
+      author.className = "admin-report-meta";
+      author.textContent =
+        `${submission.preferred_name || "Пользователь"} · ${submission.category_slug}`;
+      card.append(title, summary, author);
+
+      const image = createNewsImage(submission.image_url, submission.title);
+      if (image) card.appendChild(image);
+      const sourceUrl = getSafeWebUrl(submission.source_url);
+      if (sourceUrl) {
+        const source = document.createElement("a");
+        source.className = "text-button";
+        source.href = sourceUrl;
+        source.target = "_blank";
+        source.rel = "noopener noreferrer";
+        source.textContent = "Открыть источник";
+        card.appendChild(source);
+      }
+
+      const comment = document.createElement("textarea");
+      comment.className = "admin-news-comment";
+      comment.maxLength = 1000;
+      comment.placeholder = "Комментарий автору (необязательно)";
+      card.appendChild(comment);
+      ["approved", "revision", "rejected"].forEach((status) => {
+        const action = document.createElement("button");
+        action.className = "text-button";
+        action.type = "button";
+        action.dataset.moderateNews = status;
+        action.dataset.submissionId = String(submission.id);
+        action.textContent = {
+          approved: "Одобрить и опубликовать",
+          revision: "Вернуть на доработку",
+          rejected: "Отклонить",
+        }[status];
+        card.appendChild(action);
+      });
+      container.appendChild(card);
+    });
+  }
+
   function renderAdminPanel(
     summary,
     reports,
     partnerOverview,
     partnerRegister,
     gamification,
+    news,
   ) {
     const metrics = [
       ["Пользователи", summary.total_users],
@@ -786,6 +901,7 @@
       metricsContainer.appendChild(card);
     });
     renderPartnerManagement(partnerOverview);
+    renderAdminNews(news);
 
     const quality = $("admin-forecast-quality");
     quality.replaceChildren();
@@ -2333,17 +2449,49 @@
         : "";
       meta.textContent = [date, post.source_name].filter(Boolean).join(" · ");
       card.append(heading, title, summary, meta);
+      const image = createNewsImage(post.image_url, post.title);
+      if (image) card.insertBefore(image, title);
+      if (post.body && post.body !== post.summary) {
+        const body = document.createElement("p");
+        body.className = "news-body";
+        body.textContent = post.body;
+        card.appendChild(body);
+      }
       if (post.source_url) {
-        const link = document.createElement("a");
-        link.className = "text-button";
-        link.href = post.source_url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = "Источник";
-        card.appendChild(link);
+        const safeSourceUrl = getSafeWebUrl(post.source_url);
+        if (safeSourceUrl) {
+          const link = document.createElement("a");
+          link.className = "text-button";
+          link.href = safeSourceUrl;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = "Источник";
+          card.appendChild(link);
+        }
       }
       list.appendChild(card);
     });
+  }
+
+  function getSafeWebUrl(value) {
+    try {
+      const url = new URL(value);
+      return ["http:", "https:"].includes(url.protocol) ? url.href : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function createNewsImage(imageUrl, alt) {
+    const safeImageUrl = getSafeWebUrl(imageUrl);
+    if (!safeImageUrl || !safeImageUrl.startsWith("https://")) return null;
+    const image = document.createElement("img");
+    image.className = "news-image";
+    image.src = safeImageUrl;
+    image.alt = alt;
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+    return image;
   }
 
   async function loadActiveShift() {
@@ -2733,6 +2881,93 @@
     loadAdminPanel().catch((error) => {
       $("admin-message").textContent = error.message || "Не удалось обновить данные.";
     });
+  });
+  $("admin-news-category-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      await saveAdminNewsAction({
+        action: "upsert_category",
+        slug: form.elements.slug.value.trim(),
+        title: form.elements.title.value.trim(),
+        audience: form.elements.audience.value,
+        sort_order: Number(form.elements.sort_order.value),
+        active: form.elements.active.checked,
+      });
+      form.reset();
+      $("admin-message").textContent = "Категория сохранена.";
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось сохранить категорию.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("admin-news-categories").addEventListener("click", (event) => {
+    const categoryButton = event.target.closest("button[data-edit-news-category]");
+    if (!categoryButton) return;
+    const form = $("admin-news-category-form");
+    form.elements.slug.value = categoryButton.dataset.editNewsCategory;
+    form.elements.title.value = categoryButton.dataset.title;
+    form.elements.audience.value = categoryButton.dataset.audience;
+    form.elements.sort_order.value = categoryButton.dataset.sortOrder;
+    form.elements.active.checked = categoryButton.dataset.active === "true";
+    form.scrollIntoView({ behavior: "smooth", block: "center" });
+    form.elements.title.focus();
+  });
+  $("admin-news-post-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      const relevantProfiles = ["taxi", "courier"].filter((profile) =>
+        form.elements[profile].checked
+      );
+      await saveAdminNewsAction({
+        action: "create_post",
+        kind: form.elements.kind.value,
+        title: form.elements.title.value.trim(),
+        summary: form.elements.summary.value.trim(),
+        body: form.elements.body.value.trim(),
+        category_slug: form.elements.category_slug.value,
+        source_name: form.elements.source_name.value.trim(),
+        source_url: form.elements.source_url.value.trim(),
+        image_url: form.elements.image_url.value.trim(),
+        relevant_profiles: relevantProfiles,
+        publish: form.elements.publish.checked,
+      });
+      form.reset();
+      $("admin-message").textContent = "Публикация сохранена.";
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось сохранить публикацию.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("admin-news-submissions").addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-moderate-news]");
+    if (!button) return;
+    const card = button.closest(".admin-report");
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      await saveAdminNewsAction({
+        submission_id: Number(button.dataset.submissionId),
+        status: button.dataset.moderateNews,
+        moderator_comment: card.querySelector("textarea").value.trim(),
+      });
+      $("admin-message").textContent = "Решение по предложению сохранено.";
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось обработать предложение.";
+      button.disabled = false;
+    }
   });
   $("admin-ambassador-create").addEventListener("submit", async (event) => {
     event.preventDefault();

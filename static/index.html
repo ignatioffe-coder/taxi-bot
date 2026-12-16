@@ -329,6 +329,76 @@
         <div class="section-heading"><div><p class="eyebrow">УПРАВЛЕНИЕ MOVENTA</p><h3>Панель администратора</h3></div><button id="admin-refresh" class="text-button" type="button">Обновить</button></div>
         <div id="admin-metrics" class="admin-metrics"></div>
         <div id="admin-forecast-quality" class="admin-forecast-quality"></div>
+        <details id="admin-news-management" class="admin-gamification-config">
+          <summary><strong>Новости, обновления и медиа</strong></summary>
+          <p class="admin-config-note">Публикуйте новости и обновления, добавляйте изображения по HTTPS-ссылке и проверяйте предложения пользователей.</p>
+          <form id="admin-news-category-form" class="admin-config-form">
+            <strong class="admin-config-title">Создать или изменить категорию</strong>
+            <label class="admin-config-field">Системный ключ
+              <input name="slug" type="text" maxlength="80" required>
+            </label>
+            <label class="admin-config-field">Название
+              <input name="title" type="text" maxlength="100" required>
+            </label>
+            <label class="admin-config-field">Аудитория
+              <select name="audience">
+                <option value="all">Все</option>
+                <option value="taxi">Такси</option>
+                <option value="courier">Курьеры</option>
+              </select>
+            </label>
+            <label class="admin-config-field">Порядок
+              <input name="sort_order" type="number" step="1" value="0" required>
+            </label>
+            <label class="admin-config-toggle">Категория активна
+              <input name="active" type="checkbox" checked>
+            </label>
+            <button class="text-button" type="submit">Сохранить категорию</button>
+          </form>
+          <div id="admin-news-categories" class="admin-reports"></div>
+          <form id="admin-news-post-form" class="admin-config-form">
+            <strong class="admin-config-title">Новая публикация</strong>
+            <label class="admin-config-field">Тип
+              <select name="kind">
+                <option value="news">Новость</option>
+                <option value="update">Обновление MOVENTA</option>
+              </select>
+            </label>
+            <label class="admin-config-field">Категория
+              <select name="category_slug" required></select>
+            </label>
+            <label class="admin-config-field">Заголовок
+              <input name="title" type="text" minlength="3" maxlength="150" required>
+            </label>
+            <label class="admin-config-field">Краткий текст
+              <textarea name="summary" maxlength="1000"></textarea>
+            </label>
+            <label class="admin-config-field">Полный текст
+              <textarea name="body" maxlength="10000"></textarea>
+            </label>
+            <label class="admin-config-field">Источник
+              <input name="source_name" type="text" maxlength="120">
+            </label>
+            <label class="admin-config-field">Ссылка на источник (HTTP/HTTPS)
+              <input name="source_url" type="url" maxlength="1000">
+            </label>
+            <label class="admin-config-field">Ссылка на изображение (HTTPS)
+              <input name="image_url" type="url" maxlength="1000">
+            </label>
+            <label class="admin-config-toggle">Для такси
+              <input name="taxi" type="checkbox">
+            </label>
+            <label class="admin-config-toggle">Для курьеров
+              <input name="courier" type="checkbox">
+            </label>
+            <label class="admin-config-toggle">Опубликовать сразу
+              <input name="publish" type="checkbox">
+            </label>
+            <button class="text-button" type="submit">Сохранить публикацию</button>
+          </form>
+          <p class="eyebrow admin-reports-label">ПРЕДЛОЖЕНИЯ ПОЛЬЗОВАТЕЛЕЙ</p>
+          <div id="admin-news-submissions" class="admin-reports"></div>
+        </details>
         <details id="admin-partner-management" class="admin-gamification-config">
           <summary><strong>Управление партнёрами и промокодами</strong></summary>
           <p class="admin-config-note">Отключение запрещает новые применения. Начатые оплаты сохраняют зафиксированные условия промокода.</p>
