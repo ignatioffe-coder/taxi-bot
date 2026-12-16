@@ -663,6 +663,72 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO driver_profiles
+                        (user_id, work_type, city, updated_at)
+                    VALUES (?, 'taxi', 'Москва', ?)
+                    ON CONFLICT(user_id, work_type) DO UPDATE SET
+                        city = excluded.city,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        123456,
+                        database.get_moscow_time().strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        ),
+                    ),
+                )
+        admin_id = config.ADMIN_IDS[-1]
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": admin_id, "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        response = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json={
+                "action": "save_reward_rule",
+                "ambassador_user_id": ambassador_id,
+                "city": "Москва",
+                "discount_percent": 15,
+                "reward_kopeks": 25000,
+                "first_payment_only": True,
+                "renewal_reward": False,
+                "reason": "Тестовое правило",
+            },
+        )
+        self.assertEqual(response.status, 200)
+        rule = (await response.json())["reward_rule"]
+        self.assertEqual(rule["city"], "Москва")
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            profile_city = conn.execute(
+                """
+                SELECT city FROM driver_profiles
+                WHERE user_id = ? AND TRIM(city) <> ''
+                ORDER BY updated_at DESC LIMIT 1
+                """,
+                (123456,),
+            ).fetchone()
+        self.assertEqual(profile_city, ("Москва",))
+        response = await self.client.get(
+            "/api/admin/partners",
+            headers=admin_headers,
+        )
+        self.assertEqual(response.status, 200)
+        overview = await response.json()
+        self.assertIn(rule["id"], [item["id"] for item in overview["reward_rules"]])
+        forbidden = await self.client.get(
+            "/api/admin/partners",
+            headers=headers,
+        )
+        self.assertEqual(forbidden.status, 403)
+
         database.save_yookassa_terms(123456)
         payment = database.start_yookassa_payment(
             123456,
@@ -683,9 +749,79 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         ))
         dashboard = database.get_partner_dashboard(ambassador_id)
         self.assertEqual(len(dashboard["attributions"]), 1)
-        self.assertIn(dashboard["attributions"][0]["status"], {
-            "pending", "waiting_confirmation", "available",
-        })
+        self.assertEqual(dashboard["attributions"][0]["status"], "available")
+        self.assertEqual(dashboard["attributions"][0]["reward_kopeks"], 25000)
+
+    async def test_partner_accrual_without_rule_waits_for_manual_review(self):
+        import database
+
+        ambassador_id = 987654
+        database.assign_ambassador(ambassador_id, config.ADMIN_IDS[0], True)
+        database.create_partner_promo_code(
+            ambassador_id,
+            "NO-RULE",
+            15,
+            config.ADMIN_IDS[0],
+        )
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO driver_profiles
+                        (user_id, work_type, city, updated_at)
+                    VALUES (?, 'taxi', 'Москва', ?)
+                    ON CONFLICT(user_id, work_type) DO UPDATE SET
+                        city = excluded.city,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        123456,
+                        database.get_moscow_time().strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        ),
+                    ),
+                )
+        database.save_yookassa_terms(123456)
+        payment = database.start_yookassa_payment(
+            123456,
+            promo_code="NO-RULE",
+        )
+        self.assertTrue(database.record_partner_accrual(
+            payment["payment_ref"],
+            "provider-payment-no-rule",
+            50000,
+            "initial",
+        ))
+
+        dashboard = database.get_partner_dashboard(ambassador_id)
+        attribution = dashboard["attributions"][0]
+        self.assertEqual(attribution["status"], "waiting_confirmation")
+        self.assertEqual(attribution["reward_kopeks"], 0)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            snapshot = conn.execute(
+                "SELECT rules_snapshot FROM partner_attributions WHERE payment_ref = ?",
+                (payment["payment_ref"],),
+            ).fetchone()[0]
+        self.assertTrue(json.loads(snapshot)["missing_rule"])
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": config.ADMIN_IDS[-1], "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        response = await self.client.get(
+            "/api/admin/partners",
+            headers=admin_headers,
+        )
+        self.assertEqual(response.status, 200)
+        overview = await response.json()
+        self.assertIn(
+            payment["payment_ref"],
+            [item["payment_ref"] for item in overview["manual_review"]],
+        )
 
     async def test_gamification_awards_once_and_tracks_streak(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
