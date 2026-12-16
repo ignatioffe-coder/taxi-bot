@@ -990,6 +990,18 @@ async def get_partner_dashboard(request: web.Request) -> web.Response:
     return web.json_response(dashboard)
 
 
+async def request_partner_payout(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    try:
+        payout = await asyncio.to_thread(
+            database.request_partner_payout,
+            user["id"],
+        )
+    except ValueError as exc:
+        raise web.HTTPConflict(text=str(exc))
+    return web.json_response({"requested": True, "payout": payout})
+
+
 async def admin_partner(request: web.Request) -> web.Response:
     admin = _admin_user(request)
     if request.method == "GET":
@@ -1059,6 +1071,27 @@ async def admin_partner(request: web.Request) -> web.Response:
         except (ValueError, sqlite3.IntegrityError) as exc:
             raise web.HTTPBadRequest(text=str(exc))
         return web.json_response({"saved": True, "reward_rule": result})
+    if action == "resolve_payout":
+        payout_id = payload.get("payout_id")
+        status = payload.get("status")
+        internal_comment = payload.get("internal_comment", "")
+        if (
+            type(payout_id) is not int
+            or not isinstance(status, str)
+            or not isinstance(internal_comment, str)
+        ):
+            raise web.HTTPBadRequest(text="Invalid payout resolution payload")
+        try:
+            result = await asyncio.to_thread(
+                database.resolve_partner_payout,
+                payout_id,
+                status,
+                admin["id"],
+                internal_comment,
+            )
+        except ValueError as exc:
+            raise web.HTTPConflict(text=str(exc))
+        return web.json_response({"resolved": True, "payout": result})
     raise web.HTTPBadRequest(text="Unsupported partner action")
 
 
@@ -1703,6 +1736,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/subscription/payment", create_subscription_payment)
     app.router.add_post("/api/subscription/promo-preview", preview_partner_promo)
     app.router.add_get("/api/partner/dashboard", get_partner_dashboard)
+    app.router.add_post("/api/partner/payout", request_partner_payout)
     app.router.add_get("/api/admin/partners", admin_partner)
     app.router.add_post("/api/admin/partners", admin_partner)
     app.router.add_post(

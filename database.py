@@ -1287,6 +1287,175 @@ def record_partner_accrual(
     return True
 
 
+def request_partner_payout(ambassador_user_id: int) -> Dict:
+    now = int(time.time())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        ambassador = conn.execute(
+            "SELECT active FROM ambassadors WHERE user_id = ?",
+            (ambassador_user_id,),
+        ).fetchone()
+        if not ambassador or not ambassador["active"]:
+            conn.rollback()
+            raise ValueError("Ambassador role is not active")
+        existing = conn.execute(
+            """
+            SELECT * FROM partner_payouts
+            WHERE ambassador_user_id = ? AND status = 'processing'
+            ORDER BY id DESC LIMIT 1
+            """,
+            (ambassador_user_id,),
+        ).fetchone()
+        if existing:
+            conn.commit()
+            return dict(existing)
+        attributions = conn.execute(
+            """
+            SELECT payment_ref, reward_kopeks FROM partner_attributions
+            WHERE ambassador_user_id = ? AND status = 'available'
+              AND reward_kopeks > 0
+            ORDER BY created_at, payment_ref
+            """,
+            (ambassador_user_id,),
+        ).fetchall()
+        if not attributions:
+            conn.rollback()
+            raise ValueError("No available partner balance")
+        amount_kopeks = sum(int(row["reward_kopeks"]) for row in attributions)
+        cursor = conn.execute(
+            """
+            INSERT INTO partner_payouts (
+                ambassador_user_id, amount_kopeks, status, created_at, updated_at
+            ) VALUES (?, ?, 'processing', ?, ?)
+            """,
+            (ambassador_user_id, amount_kopeks, now, now),
+        )
+        payout_id = cursor.lastrowid
+        conn.executemany(
+            """
+            INSERT INTO partner_payout_items (payout_id, payment_ref, amount_kopeks)
+            VALUES (?, ?, ?)
+            """,
+            [
+                (payout_id, row["payment_ref"], int(row["reward_kopeks"]))
+                for row in attributions
+            ],
+        )
+        updated = conn.execute(
+            """
+            UPDATE partner_attributions SET status = 'payout_requested', updated_at = ?
+            WHERE ambassador_user_id = ? AND status = 'available'
+              AND payment_ref IN (
+                  SELECT payment_ref FROM partner_payout_items WHERE payout_id = ?
+              )
+            """,
+            (now, ambassador_user_id, payout_id),
+        )
+        if updated.rowcount != len(attributions):
+            conn.rollback()
+            raise RuntimeError("Could not reserve all partner payout items")
+        payout = conn.execute(
+            "SELECT * FROM partner_payouts WHERE id = ?",
+            (payout_id,),
+        ).fetchone()
+        conn.commit()
+    return dict(payout)
+
+
+def resolve_partner_payout(
+    payout_id: int,
+    status: str,
+    admin_user_id: int,
+    internal_comment: str = "",
+) -> Dict:
+    if type(payout_id) is not int or payout_id <= 0:
+        raise ValueError("payout_id must be a positive integer")
+    if status not in {"paid", "rejected"}:
+        raise ValueError("Payout status must be paid or rejected")
+    if not isinstance(internal_comment, str) or len(internal_comment) > 1000:
+        raise ValueError("internal_comment must contain at most 1000 characters")
+
+    now = int(time.time())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        payout = conn.execute(
+            "SELECT * FROM partner_payouts WHERE id = ?",
+            (payout_id,),
+        ).fetchone()
+        if not payout:
+            conn.rollback()
+            raise ValueError("Partner payout not found")
+        if payout["status"] != "processing":
+            if payout["status"] == status:
+                conn.commit()
+                return dict(payout)
+            conn.rollback()
+            raise ValueError("Partner payout has already been resolved")
+        items = conn.execute(
+            """
+            SELECT payment_ref FROM partner_payout_items WHERE payout_id = ?
+            """,
+            (payout_id,),
+        ).fetchall()
+        if not items:
+            conn.rollback()
+            raise ValueError("Partner payout has no items")
+        attribution_status = "paid" if status == "paid" else "available"
+        updated = conn.execute(
+            """
+            UPDATE partner_attributions
+            SET status = ?, updated_at = ?
+            WHERE status = 'payout_requested'
+              AND payment_ref IN (
+                  SELECT payment_ref FROM partner_payout_items WHERE payout_id = ?
+              )
+            """,
+            (attribution_status, now, payout_id),
+        )
+        if updated.rowcount != len(items):
+            conn.rollback()
+            raise ValueError("Partner payout items are no longer reserved")
+        conn.execute(
+            """
+            UPDATE partner_payouts
+            SET status = ?, paid_at = ?, internal_comment = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                status,
+                now if status == "paid" else None,
+                internal_comment.strip(),
+                now,
+                payout_id,
+            ),
+        )
+        updated_payout = conn.execute(
+            "SELECT * FROM partner_payouts WHERE id = ?",
+            (payout_id,),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO partner_admin_actions (
+                admin_user_id, action, entity_type, entity_id,
+                old_value, new_value, reason, created_at
+            ) VALUES (?, ?, 'payout', ?, ?, ?, ?, ?)
+            """,
+            (
+                admin_user_id,
+                status,
+                str(payout_id),
+                json.dumps(dict(payout), ensure_ascii=False),
+                json.dumps(dict(updated_payout), ensure_ascii=False),
+                internal_comment.strip(),
+                now,
+            ),
+        )
+        conn.commit()
+    return dict(updated_payout)
+
+
 def get_partner_dashboard(ambassador_user_id: int) -> Dict:
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
@@ -1309,6 +1478,16 @@ def get_partner_dashboard(ambassador_user_id: int) -> Dict:
             """,
             (ambassador_user_id,),
         ).fetchall()
+        payouts = conn.execute(
+            """
+            SELECT id, amount_kopeks, status, paid_at, created_at, updated_at
+            FROM partner_payouts
+            WHERE ambassador_user_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 10
+            """,
+            (ambassador_user_id,),
+        ).fetchall()
     available = sum(
         int(row["reward_kopeks"])
         for row in rows
@@ -1318,6 +1497,11 @@ def get_partner_dashboard(ambassador_user_id: int) -> Dict:
         int(row["reward_kopeks"])
         for row in rows
         if row["status"] in {"pending", "waiting_confirmation"}
+    )
+    processing = sum(
+        int(row["reward_kopeks"])
+        for row in rows
+        if row["status"] in {"payout_requested", "processing"}
     )
     paid = sum(
         int(row["reward_kopeks"])
@@ -1329,7 +1513,9 @@ def get_partner_dashboard(ambassador_user_id: int) -> Dict:
         "promo_codes": [dict(row) for row in codes],
         "available_balance_kopeks": available,
         "pending_balance_kopeks": pending,
+        "processing_balance_kopeks": processing,
         "paid_balance_kopeks": paid,
+        "payout_requests": [dict(row) for row in payouts],
         "attributions": [
             {
                 "payment_ref": row["payment_ref"],
@@ -1364,9 +1550,19 @@ def get_partner_admin_overview() -> Dict:
             ORDER BY created_at ASC
             """
         ).fetchall()
+        payouts = conn.execute(
+            """
+            SELECT id, ambassador_user_id, amount_kopeks, status, paid_at,
+                   internal_comment, created_at, updated_at
+            FROM partner_payouts
+            ORDER BY created_at DESC, id DESC
+            LIMIT 100
+            """
+        ).fetchall()
     return {
         "reward_rules": [dict(row) for row in rules],
         "manual_review": [dict(row) for row in manual_review],
+        "payouts": [dict(row) for row in payouts],
     }
 
 

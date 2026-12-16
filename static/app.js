@@ -288,10 +288,15 @@
       throw new Error("Не удалось загрузить сообщения для модерации.");
     }
     const reports = (await reportsResponse.json()).reports || [];
-    renderAdminPanel(summary, reports);
+    const partnerResponse = await fetch("/api/admin/partners", { headers });
+    if (!partnerResponse.ok) {
+      throw new Error("Не удалось загрузить запросы партнёров.");
+    }
+    const partnerOverview = await partnerResponse.json();
+    renderAdminPanel(summary, reports, partnerOverview);
   }
 
-  function renderAdminPanel(summary, reports) {
+  function renderAdminPanel(summary, reports, partnerOverview) {
     const metrics = [
       ["Пользователи", summary.total_users],
       ["Активны за 30 дней", summary.active_30d],
@@ -416,6 +421,50 @@
       action.textContent = report.status === "active" ? "Скрыть сообщение" : "Восстановить";
       card.append(heading, meta, details, action);
       reportsContainer.appendChild(card);
+    });
+
+    const payoutsContainer = $("admin-partner-payouts");
+    payoutsContainer.replaceChildren();
+    const payouts = [...(partnerOverview.payouts || [])].sort((a, b) => {
+      const activeDifference = Number(b.status === "processing")
+        - Number(a.status === "processing");
+      return activeDifference || b.created_at - a.created_at;
+    });
+    const payoutStatuses = {
+      processing: "ожидает решения",
+      paid: "оплачено вручную",
+      rejected: "отклонено",
+    };
+    if (!payouts.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-note";
+      empty.textContent = "Пока нет запросов на выплату.";
+      payoutsContainer.appendChild(empty);
+    }
+    payouts.forEach((payout) => {
+      const card = document.createElement("article");
+      card.className = "admin-report";
+      const heading = document.createElement("strong");
+      heading.textContent = `Запрос №${payout.id} · ${currency.format(payout.amount_kopeks / 100)}`;
+      const meta = document.createElement("p");
+      meta.className = "admin-report-meta";
+      meta.textContent = `Партнёр Telegram ID ${payout.ambassador_user_id} · ${new Date(payout.created_at * 1000).toLocaleString("ru-RU")} · ${payoutStatuses[payout.status] || payout.status}`;
+      card.append(heading, meta);
+      if (payout.status === "processing") {
+        ["paid", "rejected"].forEach((status) => {
+          const action = document.createElement("button");
+          action.className = "text-button";
+          action.type = "button";
+          action.dataset.resolvePayout = "true";
+          action.dataset.payoutId = String(payout.id);
+          action.dataset.status = status;
+          action.textContent = status === "paid"
+            ? "Подтвердить оплату"
+            : "Отклонить и вернуть баланс";
+          card.appendChild(action);
+        });
+      }
+      payoutsContainer.appendChild(card);
     });
     $("admin-panel").hidden = false;
   }
@@ -1539,7 +1588,22 @@
       const dashboard = await response.json();
       $("partner-profile-card").hidden = false;
       $("partner-profile-info").textContent =
-        `Доступно: ${(dashboard.available_balance_kopeks / 100).toLocaleString("ru-RU")} ₽ · В обработке: ${(dashboard.pending_balance_kopeks / 100).toLocaleString("ru-RU")} ₽`;
+        `Доступно: ${currency.format(dashboard.available_balance_kopeks / 100)} · На проверке: ${currency.format(dashboard.pending_balance_kopeks / 100)} · Запрошено: ${currency.format(dashboard.processing_balance_kopeks / 100)}`;
+      const activePayout = dashboard.payout_requests.find(
+        (payout) => payout.status === "processing",
+      );
+      const lastPayout = dashboard.payout_requests[0];
+      let payoutStatus = "";
+      if (activePayout) {
+        payoutStatus = `Запрос №${activePayout.id} на ${currency.format(activePayout.amount_kopeks / 100)} ожидает решения администратора.`;
+      } else if (lastPayout && lastPayout.status === "paid") {
+        payoutStatus = "Последний запрос отмечен как оплаченный.";
+      } else if (lastPayout && lastPayout.status === "rejected") {
+        payoutStatus = "Последний запрос отклонён; сумма снова доступна для заявки.";
+      }
+      $("partner-payout-status").textContent = payoutStatus;
+      $("partner-payout-request").disabled =
+        dashboard.available_balance_kopeks <= 0 || Boolean(activePayout);
       const container = $("partner-profile-codes");
       container.replaceChildren();
       dashboard.promo_codes.forEach((promo) => {
@@ -1960,6 +2024,21 @@
   $("profile-subscription-button").addEventListener("click", () => {
     showSubscriptionScreen(currentSubscription);
   });
+  $("partner-payout-request").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (!window.confirm(
+      "Запросить выплату всего доступного партнёрского баланса? Сумма будет зарезервирована до решения администратора.",
+    )) return;
+    button.disabled = true;
+    try {
+      await api("/api/partner/payout", { method: "POST" });
+      await loadPartnerProfile();
+      showToast("Запрос на выплату отправлен администратору.");
+    } catch (error) {
+      showError(error);
+      button.disabled = false;
+    }
+  });
 
   async function loadDashboard() {
     const query = new URLSearchParams({ work_type: workType, period });
@@ -2101,6 +2180,35 @@
     loadAdminPanel().catch((error) => {
       $("admin-message").textContent = error.message || "Не удалось обновить данные.";
     });
+  });
+  $("admin-partner-payouts").addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-resolve-payout]");
+    if (!button) return;
+    const paid = button.dataset.status === "paid";
+    const message = paid
+      ? "Подтвердить, что выплата партнёру уже переведена вручную?"
+      : "Отклонить запрос и вернуть сумму в доступный баланс партнёра?";
+    if (!window.confirm(message)) return;
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      await api("/api/admin/partners", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "resolve_payout",
+          payout_id: Number(button.dataset.payoutId),
+          status: button.dataset.status,
+        }),
+      });
+      $("admin-message").textContent = paid
+        ? "Выплата отмечена как оплаченная."
+        : "Запрос отклонён; баланс партнёра восстановлен.";
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось обработать выплату.";
+      button.disabled = false;
+    }
   });
   $("admin-reports").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-moderate-report]");
