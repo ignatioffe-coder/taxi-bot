@@ -310,11 +310,30 @@ def init_db():
             title TEXT NOT NULL,
             description TEXT NOT NULL,
             work_type TEXT NOT NULL DEFAULT 'all',
+            target_count INTEGER NOT NULL DEFAULT 1,
             xp_reward INTEGER NOT NULL DEFAULT 0,
             hidden INTEGER NOT NULL DEFAULT 0,
             active INTEGER NOT NULL DEFAULT 1
         )
     """)
+    achievement_columns = {
+        row[1] for row in cursor.execute("PRAGMA table_info(achievements)")
+    }
+    if "target_count" not in achievement_columns:
+        cursor.execute(
+            "ALTER TABLE achievements ADD COLUMN target_count INTEGER NOT NULL DEFAULT 1"
+        )
+        cursor.execute(
+            """
+            UPDATE achievements SET target_count = CASE slug
+                WHEN 'financier' THEN 5
+                WHEN 'goal_seeker' THEN 3
+                WHEN 'explorer' THEN 5
+                WHEN 'shift_master' THEN 10
+                ELSE 1
+            END
+            """
+        )
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS user_achievements (
             user_id INTEGER NOT NULL,
@@ -366,6 +385,18 @@ def init_db():
             last_activity_date TEXT NOT NULL DEFAULT ''
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS gamification_admin_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            admin_user_id INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            old_value TEXT NOT NULL,
+            new_value TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )
+    """)
     cursor.executemany(
         """
         INSERT OR IGNORE INTO xp_settings
@@ -400,15 +431,15 @@ def init_db():
     cursor.executemany(
         """
         INSERT OR IGNORE INTO achievements
-            (slug, title, description, work_type, xp_reward, hidden, active)
-        VALUES (?, ?, ?, ?, ?, ?, 1)
+            (slug, title, description, work_type, target_count, xp_reward, hidden, active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1)
         """,
         (
-            ("first_start", "Первый старт", "Заполнить рабочий профиль", "all", 50, 0),
-            ("financier", "Финансист", "Заполнить расходы в пяти сменах", "all", 100, 0),
-            ("goal_seeker", "Целеустремлённый", "Выполнить три рабочие цели", "all", 150, 0),
-            ("explorer", "Разведчик", "Добавить пять подтверждённых отметок", "all", 100, 0),
-            ("shift_master", "Мастер эффективности", "Завершить десять смен со статистикой", "all", 200, 0),
+            ("first_start", "Первый старт", "Заполнить рабочий профиль", "all", 1, 50, 0),
+            ("financier", "Финансист", "Заполнить расходы в пяти сменах", "all", 5, 100, 0),
+            ("goal_seeker", "Целеустремлённый", "Выполнить три рабочие цели", "all", 3, 150, 0),
+            ("explorer", "Разведчик", "Добавить пять подтверждённых отметок", "all", 5, 100, 0),
+            ("shift_master", "Мастер эффективности", "Завершить десять смен со статистикой", "all", 10, 200, 0),
         ),
     )
     cursor.executemany(
@@ -1681,11 +1712,11 @@ def unlock_gamification_achievements(user_id: int) -> None:
         ).fetchone()[0]
         with conn:
             achievements = {
-                "first_start": min(1, 1 if conn.execute(
+                "first_start": 1 if conn.execute(
                     "SELECT 1 FROM driver_profiles WHERE user_id = ? LIMIT 1",
                     (user_id,),
-                ).fetchone() else 0),
-                "financier": min(5, conn.execute(
+                ).fetchone() else 0,
+                "financier": conn.execute(
                     """
                     SELECT COUNT(*) FROM work_shifts
                     WHERE user_id = ?
@@ -1693,9 +1724,9 @@ def unlock_gamification_achievements(user_id: int) -> None:
                            OR maintenance_cost > 0 OR other_cost > 0)
                     """,
                     (user_id,),
-                ).fetchone()[0]),
-                "goal_seeker": min(3, goal_count),
-                "shift_master": min(10, shift_count),
+                ).fetchone()[0],
+                "goal_seeker": goal_count,
+                "shift_master": shift_count,
             }
             for slug, progress in achievements.items():
                 row = conn.execute(
@@ -1711,14 +1742,8 @@ def unlock_gamification_achievements(user_id: int) -> None:
                     "SELECT * FROM user_achievements WHERE user_id = ? AND slug = ?",
                     (user_id, slug),
                 ).fetchone()
-                threshold = {
-                    "first_start": 1,
-                    "financier": 5,
-                    "goal_seeker": 3,
-                    "shift_master": 10,
-                }[slug]
                 unlocked_at = existing["unlocked_at"] if existing else None
-                if progress >= threshold:
+                if progress >= int(row["target_count"]):
                     unlocked_at = unlocked_at or get_moscow_time().strftime(
                         "%Y-%m-%d %H:%M:%S"
                     )
@@ -1803,6 +1828,7 @@ def get_gamification_summary(user_id: int) -> Dict:
             "title": achievement["title"],
             "description": achievement["description"],
             "work_type": achievement["work_type"],
+            "target_count": achievement["target_count"],
             "xp_reward": achievement["xp_reward"],
             "hidden": bool(achievement["hidden"]),
             "unlocked": bool(state and state["unlocked_at"]),
@@ -1854,6 +1880,329 @@ def get_gamification_summary(user_id: int) -> Dict:
         "tasks": task_items,
         "awarded": 0,
     }
+
+
+def get_gamification_admin_config() -> Dict:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        xp_settings = conn.execute(
+            "SELECT * FROM xp_settings ORDER BY action"
+        ).fetchall()
+        levels = conn.execute(
+            "SELECT * FROM xp_level_settings ORDER BY level"
+        ).fetchall()
+        achievements = conn.execute(
+            "SELECT * FROM achievements ORDER BY slug"
+        ).fetchall()
+        tasks = conn.execute(
+            "SELECT * FROM gamification_tasks ORDER BY id"
+        ).fetchall()
+    return {
+        "xp_settings": [dict(row) for row in xp_settings],
+        "levels": [dict(row) for row in levels],
+        "achievements": [dict(row) for row in achievements],
+        "tasks": [dict(row) for row in tasks],
+    }
+
+
+def _write_gamification_admin_audit(
+    conn: sqlite3.Connection,
+    admin_user_id: int,
+    action: str,
+    entity_type: str,
+    entity_id: str,
+    old_value: sqlite3.Row,
+    new_value: sqlite3.Row,
+    now: int,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO gamification_admin_actions (
+            admin_user_id, action, entity_type, entity_id,
+            old_value, new_value, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            admin_user_id,
+            action,
+            entity_type,
+            entity_id,
+            json.dumps(dict(old_value), ensure_ascii=False),
+            json.dumps(dict(new_value), ensure_ascii=False),
+            now,
+        ),
+    )
+
+
+def save_gamification_xp_setting(
+    action: str,
+    xp: int,
+    daily_limit: int,
+    active: bool,
+    admin_user_id: int,
+) -> Dict:
+    if not isinstance(action, str) or not action:
+        raise ValueError("action is required")
+    if type(xp) is not int or not 0 <= xp <= 2**31 - 1:
+        raise ValueError("xp must be a non-negative integer")
+    if type(daily_limit) is not int or not 0 <= daily_limit <= 2**31 - 1:
+        raise ValueError("daily_limit must be a non-negative integer")
+    if type(active) is not bool:
+        raise ValueError("active must be a boolean")
+    now = int(time.time())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute(
+            "SELECT * FROM xp_settings WHERE action = ?",
+            (action,),
+        ).fetchone()
+        if not old:
+            conn.rollback()
+            raise ValueError("Unknown XP action")
+        conn.execute(
+            """
+            UPDATE xp_settings SET xp = ?, daily_limit = ?, active = ?
+            WHERE action = ?
+            """,
+            (xp, daily_limit, int(active), action),
+        )
+        new = conn.execute(
+            "SELECT * FROM xp_settings WHERE action = ?",
+            (action,),
+        ).fetchone()
+        _write_gamification_admin_audit(
+            conn,
+            admin_user_id,
+            "update",
+            "xp_setting",
+            action,
+            old,
+            new,
+            now,
+        )
+        conn.commit()
+    return dict(new)
+
+
+def save_gamification_level(
+    level: int,
+    title: str,
+    min_xp: int,
+    admin_user_id: int,
+) -> Dict:
+    if type(level) is not int or level <= 0:
+        raise ValueError("level must be a positive integer")
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 50:
+        raise ValueError("title must contain 1 to 50 characters")
+    if type(min_xp) is not int or not 0 <= min_xp <= 2**31 - 1:
+        raise ValueError("min_xp must be a non-negative integer")
+    now = int(time.time())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute(
+            "SELECT * FROM xp_level_settings WHERE level = ?",
+            (level,),
+        ).fetchone()
+        if not old:
+            conn.rollback()
+            raise ValueError("Unknown XP level")
+        if level == 1 and min_xp != 0:
+            conn.rollback()
+            raise ValueError("Level 1 must start at 0 XP")
+        lower = conn.execute(
+            "SELECT MAX(min_xp) FROM xp_level_settings WHERE level < ?",
+            (level,),
+        ).fetchone()[0]
+        higher = conn.execute(
+            "SELECT MIN(min_xp) FROM xp_level_settings WHERE level > ?",
+            (level,),
+        ).fetchone()[0]
+        if (lower is not None and min_xp <= lower) or (
+            higher is not None and min_xp >= higher
+        ):
+            conn.rollback()
+            raise ValueError("Level XP thresholds must increase with level")
+        conn.execute(
+            "UPDATE xp_level_settings SET title = ?, min_xp = ? WHERE level = ?",
+            (title.strip(), min_xp, level),
+        )
+        new = conn.execute(
+            "SELECT * FROM xp_level_settings WHERE level = ?",
+            (level,),
+        ).fetchone()
+        _write_gamification_admin_audit(
+            conn,
+            admin_user_id,
+            "update",
+            "xp_level",
+            str(level),
+            old,
+            new,
+            now,
+        )
+        conn.commit()
+    return dict(new)
+
+
+def save_gamification_achievement(
+    slug: str,
+    title: str,
+    description: str,
+    work_type: str,
+    target_count: int,
+    xp_reward: int,
+    hidden: bool,
+    active: bool,
+    admin_user_id: int,
+) -> Dict:
+    if not isinstance(slug, str) or not slug:
+        raise ValueError("slug is required")
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 100:
+        raise ValueError("title must contain 1 to 100 characters")
+    if not isinstance(description, str) or len(description.strip()) > 500:
+        raise ValueError("description must contain at most 500 characters")
+    if not isinstance(work_type, str) or work_type not in {
+        "all", "taxi", "courier",
+    }:
+        raise ValueError("Unsupported work type")
+    if type(target_count) is not int or not 1 <= target_count <= 1_000_000:
+        raise ValueError("target_count must be a positive integer")
+    if type(xp_reward) is not int or not 0 <= xp_reward <= 2**31 - 1:
+        raise ValueError("xp_reward must be a non-negative integer")
+    if type(hidden) is not bool or type(active) is not bool:
+        raise ValueError("hidden and active must be booleans")
+    now = int(time.time())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute(
+            "SELECT * FROM achievements WHERE slug = ?",
+            (slug,),
+        ).fetchone()
+        if not old:
+            conn.rollback()
+            raise ValueError("Unknown achievement")
+        conn.execute(
+            """
+            UPDATE achievements SET title = ?, description = ?, work_type = ?,
+                target_count = ?, xp_reward = ?, hidden = ?, active = ?
+            WHERE slug = ?
+            """,
+            (
+                title.strip(),
+                description.strip(),
+                work_type,
+                target_count,
+                xp_reward,
+                int(hidden),
+                int(active),
+                slug,
+            ),
+        )
+        new = conn.execute(
+            "SELECT * FROM achievements WHERE slug = ?",
+            (slug,),
+        ).fetchone()
+        _write_gamification_admin_audit(
+            conn,
+            admin_user_id,
+            "update",
+            "achievement",
+            slug,
+            old,
+            new,
+            now,
+        )
+        conn.commit()
+    return dict(new)
+
+
+def save_gamification_task(
+    task_id: int,
+    title: str,
+    description: str,
+    work_type: str,
+    period: str,
+    action: str,
+    target_count: int,
+    xp_reward: int,
+    active: bool,
+    admin_user_id: int,
+) -> Dict:
+    if type(task_id) is not int or task_id <= 0:
+        raise ValueError("task_id must be a positive integer")
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 100:
+        raise ValueError("title must contain 1 to 100 characters")
+    if not isinstance(description, str) or len(description.strip()) > 500:
+        raise ValueError("description must contain at most 500 characters")
+    if not isinstance(work_type, str) or work_type not in {
+        "all", "taxi", "courier",
+    }:
+        raise ValueError("Unsupported work type")
+    if not isinstance(period, str) or period not in {"daily", "weekly"}:
+        raise ValueError("Unsupported task period")
+    if not isinstance(action, str) or action not in {
+        "expense_added",
+        "forecast_view",
+        "shift_report",
+        "goal_set",
+        "courier_shift_report",
+    }:
+        raise ValueError("Unsupported task action")
+    if type(target_count) is not int or not 1 <= target_count <= 1_000_000:
+        raise ValueError("target_count must be a positive integer")
+    if type(xp_reward) is not int or not 0 <= xp_reward <= 2**31 - 1:
+        raise ValueError("xp_reward must be a non-negative integer")
+    if type(active) is not bool:
+        raise ValueError("active must be a boolean")
+    now = int(time.time())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute(
+            "SELECT * FROM gamification_tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+        if not old:
+            conn.rollback()
+            raise ValueError("Unknown gamification task")
+        conn.execute(
+            """
+            UPDATE gamification_tasks SET title = ?, description = ?,
+                work_type = ?, period = ?, action = ?, target_count = ?,
+                xp_reward = ?, active = ?
+            WHERE id = ?
+            """,
+            (
+                title.strip(),
+                description.strip(),
+                work_type,
+                period,
+                action,
+                target_count,
+                xp_reward,
+                int(active),
+                task_id,
+            ),
+        )
+        new = conn.execute(
+            "SELECT * FROM gamification_tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+        _write_gamification_admin_audit(
+            conn,
+            admin_user_id,
+            "update",
+            "gamification_task",
+            str(task_id),
+            old,
+            new,
+            now,
+        )
+        conn.commit()
+    return dict(new)
 
 
 def update_gamification_task(

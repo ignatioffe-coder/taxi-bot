@@ -293,10 +293,171 @@
       throw new Error("Не удалось загрузить запросы партнёров.");
     }
     const partnerOverview = await partnerResponse.json();
-    renderAdminPanel(summary, reports, partnerOverview);
+    const gamificationResponse = await fetch("/api/admin/gamification", { headers });
+    if (!gamificationResponse.ok) {
+      throw new Error("Не удалось загрузить настройки геймификации.");
+    }
+    const gamification = await gamificationResponse.json();
+    renderAdminPanel(summary, reports, partnerOverview, gamification);
   }
 
-  function renderAdminPanel(summary, reports, partnerOverview) {
+  function createGamificationForm(kind, title, keyName, keyValue, fields) {
+    const form = document.createElement("form");
+    form.className = "admin-config-form";
+    form.dataset.gamificationForm = kind;
+    const heading = document.createElement("strong");
+    heading.className = "admin-config-title";
+    heading.textContent = title;
+    form.appendChild(heading);
+
+    const key = document.createElement("input");
+    key.type = "hidden";
+    key.name = keyName;
+    key.value = String(keyValue);
+    form.appendChild(key);
+
+    fields.forEach((field) => {
+      const label = document.createElement("label");
+      label.className = field.type === "checkbox"
+        ? "admin-config-toggle"
+        : "admin-config-field";
+      const caption = document.createElement("span");
+      caption.textContent = field.label;
+      const input = field.options
+        ? document.createElement("select")
+        : document.createElement("input");
+      input.name = field.name;
+      if (field.options) {
+        field.options.forEach(([value, optionLabel]) => {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = optionLabel;
+          option.selected = String(field.value) === value;
+          input.appendChild(option);
+        });
+      } else {
+        input.type = field.type || "text";
+        if (input.type === "checkbox") {
+          input.checked = Boolean(field.value);
+        } else {
+          input.value = String(field.value ?? "");
+          if (field.min !== undefined) input.min = String(field.min);
+          if (field.max !== undefined) input.max = String(field.max);
+          if (field.maxLength !== undefined) input.maxLength = field.maxLength;
+          input.required = field.required !== false;
+        }
+      }
+      label.append(caption, input);
+      form.appendChild(label);
+    });
+
+    const save = document.createElement("button");
+    save.className = "text-button";
+    save.type = "submit";
+    save.textContent = "Сохранить";
+    form.appendChild(save);
+    return form;
+  }
+
+  function renderAdminGamification(config) {
+    const actions = {
+      expense_added: "Добавлен расход",
+      forecast_view: "Просмотр прогноза",
+      shift_report: "Отчёт о смене",
+      goal_set: "Установлена цель",
+      courier_shift_report: "Отчёт о доставке",
+    };
+    const workTypes = [
+      ["all", "Все направления"],
+      ["taxi", "Такси"],
+      ["courier", "Доставка"],
+    ];
+    const setForms = (containerId, items, renderForm) => {
+      const container = $(containerId);
+      container.replaceChildren();
+      if (!items.length) {
+        const empty = document.createElement("p");
+        empty.className = "empty-note";
+        empty.textContent = "Настроек пока нет.";
+        container.appendChild(empty);
+        return;
+      }
+      items.forEach((item) => container.appendChild(renderForm(item)));
+    };
+
+    setForms("admin-xp-settings", config.xp_settings || [], (item) =>
+      createGamificationForm(
+        "save_xp_setting",
+        actions[item.action] || item.action,
+        "event_action",
+        item.action,
+        [
+          { name: "xp", label: "XP за действие", type: "number", min: 0, max: 2147483647, value: item.xp },
+          { name: "daily_limit", label: "Лимит в день", type: "number", min: 0, max: 2147483647, value: item.daily_limit },
+          { name: "active", label: "Начислять XP", type: "checkbox", value: item.active },
+        ],
+      ),
+    );
+    setForms("admin-xp-levels", config.levels || [], (item) =>
+      createGamificationForm(
+        "save_level",
+        `Уровень ${item.level}`,
+        "level",
+        item.level,
+        [
+          { name: "title", label: "Название", value: item.title, maxLength: 50, required: true },
+          { name: "min_xp", label: "XP для уровня", type: "number", min: 0, max: 2147483647, value: item.min_xp },
+        ],
+      ),
+    );
+    setForms("admin-achievements", config.achievements || [], (item) =>
+      createGamificationForm(
+        "save_achievement",
+        item.title,
+        "slug",
+        item.slug,
+        [
+          { name: "title", label: "Название", value: item.title, maxLength: 100, required: true },
+          { name: "description", label: "Описание", value: item.description, maxLength: 500, required: false },
+          { name: "work_type", label: "Направление", options: workTypes, value: item.work_type },
+          { name: "target_count", label: "Цель", type: "number", min: 1, max: 1000000, value: item.target_count },
+          { name: "xp_reward", label: "Награда XP", type: "number", min: 0, max: 2147483647, value: item.xp_reward },
+          { name: "hidden", label: "Скрыто до открытия", type: "checkbox", value: item.hidden },
+          { name: "active", label: "Активно", type: "checkbox", value: item.active },
+        ],
+      ),
+    );
+    setForms("admin-gamification-tasks", config.tasks || [], (item) =>
+      createGamificationForm(
+        "save_task",
+        item.title,
+        "task_id",
+        item.id,
+        [
+          { name: "title", label: "Название", value: item.title, maxLength: 100, required: true },
+          { name: "description", label: "Описание", value: item.description, maxLength: 500, required: false },
+          { name: "work_type", label: "Направление", options: workTypes, value: item.work_type },
+          {
+            name: "period",
+            label: "Период",
+            options: [["daily", "Ежедневно"], ["weekly", "Еженедельно"]],
+            value: item.period,
+          },
+          {
+            name: "event_action",
+            label: "Действие",
+            options: Object.entries(actions).map(([value, label]) => [value, label]),
+            value: item.action,
+          },
+          { name: "target_count", label: "Цель", type: "number", min: 1, max: 1000000, value: item.target_count },
+          { name: "xp_reward", label: "Награда XP", type: "number", min: 0, max: 2147483647, value: item.xp_reward },
+          { name: "active", label: "Активно", type: "checkbox", value: item.active },
+        ],
+      ),
+    );
+  }
+
+  function renderAdminPanel(summary, reports, partnerOverview, gamification) {
     const metrics = [
       ["Пользователи", summary.total_users],
       ["Активны за 30 дней", summary.active_30d],
@@ -466,6 +627,7 @@
       }
       payoutsContainer.appendChild(card);
     });
+    renderAdminGamification(gamification);
     $("admin-panel").hidden = false;
   }
 
@@ -1564,7 +1726,7 @@
         row.className = "small-label";
         row.textContent = item.unlocked
           ? `✓ ${item.title} · +${item.xp_reward} XP`
-          : `${item.title} · прогресс ${item.progress}`;
+          : `${item.title} · прогресс ${item.progress}/${item.target_count}`;
         achievements.appendChild(row);
       });
     const tasks = $("gamification-tasks");
@@ -2180,6 +2342,41 @@
     loadAdminPanel().catch((error) => {
       $("admin-message").textContent = error.message || "Не удалось обновить данные.";
     });
+  });
+  $("admin-gamification-config").addEventListener("submit", async (event) => {
+    const form = event.target.closest("form[data-gamification-form]");
+    if (!form) return;
+    event.preventDefault();
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    const payload = Object.fromEntries(new FormData(form).entries());
+    form.querySelectorAll('input[type="number"]').forEach((input) => {
+      payload[input.name] = Number(input.value);
+    });
+    form.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+      payload[input.name] = input.checked;
+    });
+    if (payload.level !== undefined) payload.level = Number(payload.level);
+    if (payload.task_id !== undefined) payload.task_id = Number(payload.task_id);
+    try {
+      const response = await fetch("/api/admin/gamification", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: form.dataset.gamificationForm,
+          ...payload,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error((await response.text()) || "Не удалось сохранить настройки.");
+      }
+      $("admin-message").textContent = "Настройки сохранены.";
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось сохранить настройки.";
+      button.disabled = false;
+    }
   });
   $("admin-partner-payouts").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-resolve-payout]");
