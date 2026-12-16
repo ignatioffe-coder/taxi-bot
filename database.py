@@ -82,6 +82,7 @@ def init_db():
             first_name TEXT,
             last_name TEXT,
             preferred_name TEXT NOT NULL DEFAULT '',
+            active_work_type TEXT NOT NULL DEFAULT '',
             onboarding_complete INTEGER NOT NULL DEFAULT 1,
             joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             last_seen_at DATETIME,
@@ -101,6 +102,10 @@ def init_db():
         )
     if "last_seen_at" not in user_columns:
         cursor.execute("ALTER TABLE users ADD COLUMN last_seen_at DATETIME")
+    if "active_work_type" not in user_columns:
+        cursor.execute(
+            "ALTER TABLE users ADD COLUMN active_work_type TEXT NOT NULL DEFAULT ''"
+        )
     cursor.execute("""
         UPDATE users
         SET onboarding_complete = 0
@@ -175,6 +180,53 @@ def init_db():
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_work_shifts_user_start
         ON work_shifts (user_id, work_type, started_at)
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS active_work_shifts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            work_type TEXT NOT NULL CHECK (work_type IN ('taxi', 'courier')),
+            district TEXT,
+            status TEXT NOT NULL DEFAULT 'active'
+                CHECK (status IN ('active', 'paused')),
+            started_at TEXT NOT NULL,
+            paused_at TEXT,
+            paused_seconds INTEGER NOT NULL DEFAULT 0,
+            vehicle_type TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_active_work_shifts_user
+        ON active_work_shifts (user_id, work_type, status)
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS work_goals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            work_type TEXT NOT NULL CHECK (work_type IN ('taxi', 'courier')),
+            period_type TEXT NOT NULL CHECK (period_type IN ('day', 'week', 'month')),
+            metric_type TEXT NOT NULL CHECK (
+                metric_type IN ('net_profit', 'gross_income', 'orders', 'shifts')
+            ),
+            target_value INTEGER NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (user_id, work_type, period_type, metric_type)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS work_shift_edit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shift_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            old_values TEXT NOT NULL,
+            new_values TEXT NOT NULL,
+            changed_at TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT ''
+        )
     """)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS api_rate_limits (
@@ -1013,11 +1065,12 @@ def complete_onboarding(user_id: int, preferred_name: str, work_type: str) -> bo
             updated = conn.execute(
                 """
                 UPDATE users
-                SET preferred_name = ?, onboarding_complete = 1
+                SET preferred_name = ?, onboarding_complete = 1,
+                    active_work_type = ?
                 WHERE user_id = ?
                   AND (onboarding_complete = 0 OR trim(preferred_name) = '')
                 """,
-                (preferred_name, user_id),
+                (preferred_name, work_type, user_id),
             )
             if updated.rowcount != 1:
                 return False
@@ -1033,6 +1086,198 @@ def complete_onboarding(user_id: int, preferred_name: str, work_type: str) -> bo
                 (user_id, work_type, now),
             )
     return True
+
+
+def set_active_work_profile(user_id: int, work_type: str) -> bool:
+    if work_type not in {"taxi", "courier"}:
+        raise ValueError("Unsupported work type")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        with conn:
+            updated = conn.execute(
+                """
+                UPDATE users
+                SET active_work_type = ?, last_seen_at = ?
+                WHERE user_id = ?
+                """,
+                (
+                    work_type,
+                    get_moscow_time().strftime("%Y-%m-%d %H:%M:%S"),
+                    user_id,
+                ),
+            )
+    return updated.rowcount == 1
+
+
+def get_active_work_profile(user_id: int) -> str:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        row = conn.execute(
+            "SELECT active_work_type FROM users WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+    active = row[0] if row else ""
+    if active in {"taxi", "courier"}:
+        return active
+    directions = get_driver_directions(user_id)
+    return directions[0] if directions else "taxi"
+
+
+def upsert_work_goal(
+    user_id: int,
+    work_type: str,
+    period_type: str,
+    metric_type: str,
+    target_value: int,
+) -> Dict:
+    if work_type not in {"taxi", "courier"}:
+        raise ValueError("Unsupported work type")
+    if period_type not in {"day", "week", "month"}:
+        raise ValueError("Unsupported period type")
+    if metric_type not in {"net_profit", "gross_income", "orders", "shifts"}:
+        raise ValueError("Unsupported goal metric")
+    if not isinstance(target_value, int) or target_value < 0:
+        raise ValueError("Target value must be a non-negative integer")
+    now = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO work_goals (
+                    user_id, work_type, period_type, metric_type,
+                    target_value, active, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(user_id, work_type, period_type, metric_type)
+                DO UPDATE SET target_value = excluded.target_value,
+                              active = 1,
+                              updated_at = excluded.updated_at
+                """,
+                (
+                    user_id,
+                    work_type,
+                    period_type,
+                    metric_type,
+                    target_value,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT * FROM work_goals
+                WHERE user_id = ? AND work_type = ?
+                  AND period_type = ? AND metric_type = ?
+                """,
+                (user_id, work_type, period_type, metric_type),
+            ).fetchone()
+    return dict(row)
+
+
+def deactivate_work_goal(
+    user_id: int,
+    work_type: str,
+    period_type: str,
+    metric_type: str,
+) -> bool:
+    now = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        with conn:
+            updated = conn.execute(
+                """
+                UPDATE work_goals
+                SET active = 0, updated_at = ?
+                WHERE user_id = ? AND work_type = ? AND period_type = ?
+                  AND metric_type = ?
+                """,
+                (now, user_id, work_type, period_type, metric_type),
+            )
+    return updated.rowcount == 1
+
+
+def get_work_goals(
+    user_id: int,
+    work_type: str,
+    now: datetime | None = None,
+) -> List[Dict]:
+    current_time = now or get_moscow_time()
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        goals = conn.execute(
+            """
+            SELECT * FROM work_goals
+            WHERE user_id = ? AND work_type = ? AND active = 1
+            ORDER BY period_type, metric_type
+            """,
+            (user_id, work_type),
+        ).fetchall()
+
+    results = []
+    for goal_row in goals:
+        goal = dict(goal_row)
+        period_type = goal["period_type"]
+        if period_type == "day":
+            start = current_time.replace(hour=0, minute=0, second=0, microsecond=0)
+        elif period_type == "week":
+            start = current_time.replace(hour=0, minute=0, second=0, microsecond=0)
+            start -= timedelta(days=start.weekday())
+        else:
+            start = current_time.replace(
+                day=1, hour=0, minute=0, second=0, microsecond=0
+            )
+        since_text = start.strftime("%Y-%m-%d %H:%M:%S")
+        with closing(sqlite3.connect(config.DB_PATH)) as conn:
+            conn.row_factory = sqlite3.Row
+            shifts = conn.execute(
+                """
+                SELECT gross_income, tips, fuel_cost, commission_cost,
+                       maintenance_cost, other_cost, rental_cost,
+                       insurance_cost, tax_cost, depreciation_cost,
+                       charging_cost, connectivity_cost, orders_count,
+                       orders_count_known
+                FROM work_shifts
+                WHERE user_id = ? AND work_type = ? AND timestamp >= ?
+                """,
+                (user_id, work_type, since_text),
+            ).fetchall()
+
+        if goal["metric_type"] == "shifts":
+            current = len(shifts)
+        elif goal["metric_type"] == "orders":
+            current = sum(
+                int(row["orders_count"])
+                for row in shifts
+                if int(row["orders_count_known"]) == 1
+            )
+        else:
+            current = 0
+            for row in shifts:
+                gross = Decimal(str(row["gross_income"])) + Decimal(str(row["tips"]))
+                expenses = sum(
+                    Decimal(str(row[field]))
+                    for field in (
+                        "fuel_cost", "commission_cost", "maintenance_cost",
+                        "other_cost", "rental_cost", "insurance_cost",
+                        "tax_cost", "depreciation_cost", "charging_cost",
+                        "connectivity_cost",
+                    )
+                )
+                net = gross - expenses
+                if goal["metric_type"] == "net_profit":
+                    current += int(net * 100)
+                else:
+                    current += int(gross * 100)
+            if goal["metric_type"] in {"net_profit", "gross_income"}:
+                current = round(current / 100)
+
+        target = int(goal["target_value"])
+        goal["current_value"] = max(0, current)
+        goal["progress_percent"] = (
+            min(100, int(round(current * 100 / target))) if target > 0
+            else 100
+        )
+        goal["remaining_value"] = max(0, target - goal["current_value"])
+        results.append(goal)
+    return results
 
 
 def get_stats_by_district(district: str, limit: int = 50) -> List[Dict]:
@@ -1151,6 +1396,268 @@ def add_work_shift(
             )
             shift_id = cursor.lastrowid
     return shift_id
+
+
+def start_active_work_shift(
+    user_id: int,
+    work_type: str,
+    district: str | None = None,
+) -> Dict:
+    if work_type not in {"taxi", "courier"}:
+        raise ValueError("Unsupported work type")
+    now = get_moscow_time()
+    now_text = now.strftime("%Y-%m-%d %H:%M:%S")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            """
+            SELECT * FROM active_work_shifts
+            WHERE user_id = ? AND work_type = ? AND status IN ('active', 'paused')
+            """,
+            (user_id, work_type),
+        ).fetchone()
+        if existing:
+            conn.rollback()
+            return dict(existing)
+        profile = conn.execute(
+            """
+            SELECT vehicle_type FROM driver_profiles
+            WHERE user_id = ? AND work_type = ?
+            """,
+            (user_id, work_type),
+        ).fetchone()
+        cursor = conn.execute(
+            """
+            INSERT INTO active_work_shifts (
+                user_id, work_type, district, status, started_at,
+                paused_at, paused_seconds, vehicle_type, created_at, updated_at
+            )
+            VALUES (?, ?, ?, 'active', ?, NULL, 0, ?, ?, ?)
+            """,
+            (
+                user_id,
+                work_type,
+                district,
+                now_text,
+                profile["vehicle_type"] if profile else "",
+                now_text,
+                now_text,
+            ),
+        )
+        shift_id = cursor.lastrowid
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM active_work_shifts WHERE id = ?",
+            (shift_id,),
+        ).fetchone()
+    return dict(row)
+
+
+def get_active_work_shift(user_id: int, work_type: str) -> Dict | None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            """
+            SELECT * FROM active_work_shifts
+            WHERE user_id = ? AND work_type = ? AND status IN ('active', 'paused')
+            """,
+            (user_id, work_type),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def set_active_work_shift_status(
+    user_id: int,
+    shift_id: int,
+    status: str,
+) -> Dict | None:
+    if status not in {"paused", "active"}:
+        raise ValueError("Unsupported active shift status")
+    now = get_moscow_time()
+    now_text = now.strftime("%Y-%m-%d %H:%M:%S")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        shift = conn.execute(
+            """
+            SELECT * FROM active_work_shifts
+            WHERE id = ? AND user_id = ? AND status IN ('active', 'paused')
+            """,
+            (shift_id, user_id),
+        ).fetchone()
+        if not shift:
+            conn.rollback()
+            return None
+        paused_seconds = int(shift["paused_seconds"])
+        paused_at = shift["paused_at"]
+        if status == "paused":
+            if shift["status"] == "paused":
+                conn.commit()
+                return dict(shift)
+            conn.execute(
+                """
+                UPDATE active_work_shifts
+                SET status = 'paused', paused_at = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (now_text, now_text, shift_id, user_id),
+            )
+        else:
+            if shift["status"] == "active":
+                conn.commit()
+                return dict(shift)
+            if paused_at:
+                paused_seconds += max(
+                    0,
+                    int((now - datetime.strptime(paused_at, "%Y-%m-%d %H:%M:%S")).total_seconds()),
+                )
+            conn.execute(
+                """
+                UPDATE active_work_shifts
+                SET status = 'active', paused_at = NULL,
+                    paused_seconds = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (paused_seconds, now_text, shift_id, user_id),
+            )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM active_work_shifts WHERE id = ?",
+            (shift_id,),
+        ).fetchone()
+    return dict(row)
+
+
+def complete_active_work_shift(
+    user_id: int,
+    shift_id: int,
+    payload: Dict,
+) -> Dict | None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        shift = conn.execute(
+            """
+            SELECT * FROM active_work_shifts
+            WHERE id = ? AND user_id = ?
+            """,
+            (shift_id, user_id),
+        ).fetchone()
+    if not shift:
+        return None
+    if shift["status"] == "paused":
+        resumed = set_active_work_shift_status(user_id, shift_id, "active")
+        if not resumed:
+            return None
+    shift = get_active_work_shift(user_id, shift["work_type"])
+    if not shift:
+        return None
+    started = datetime.strptime(shift["started_at"], "%Y-%m-%d %H:%M:%S")
+    now = get_moscow_time()
+    elapsed_seconds = max(0, int((now - started).total_seconds()) - int(shift["paused_seconds"]))
+    computed_hours = round(elapsed_seconds / 3600, 2)
+    final_hours = float(payload.get("hours_worked") or computed_hours)
+    shift_id_completed = add_work_shift(
+        user_id,
+        shift["work_type"],
+        shift["district"],
+        float(payload.get("gross_income", 0)),
+        float(payload.get("tips", 0)),
+        float(payload.get("fuel_cost", 0)),
+        float(payload.get("commission_cost", 0)),
+        float(payload.get("maintenance_cost", 0)),
+        float(payload.get("other_cost", 0)),
+        final_hours,
+        rental_cost=float(payload.get("rental_cost", 0)),
+        insurance_cost=float(payload.get("insurance_cost", 0)),
+        tax_cost=float(payload.get("tax_cost", 0)),
+        depreciation_cost=float(payload.get("depreciation_cost", 0)),
+        charging_cost=float(payload.get("charging_cost", 0)),
+        connectivity_cost=float(payload.get("connectivity_cost", 0)),
+        distance_km=float(payload.get("distance_km", 0)),
+        orders_count=int(payload.get("orders_count", 0)),
+        orders_count_known=bool(payload.get("orders_count_known", False)),
+        started_at=shift["started_at"],
+        vehicle_type=shift["vehicle_type"],
+    )
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        with conn:
+            conn.execute(
+                "DELETE FROM active_work_shifts WHERE id = ? AND user_id = ?",
+                (shift_id, user_id),
+            )
+    return {
+        "completed_shift_id": shift_id_completed,
+        "work_type": shift["work_type"],
+        "started_at": shift["started_at"],
+        "ended_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "hours_worked": final_hours,
+    }
+
+
+def get_work_shift(user_id: int, shift_id: int) -> Dict | None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT * FROM work_shifts WHERE id = ? AND user_id = ?",
+            (shift_id, user_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def update_work_shift(
+    user_id: int,
+    shift_id: int,
+    payload: Dict,
+    reason: str = "",
+) -> Dict | None:
+    allowed_fields = {
+        "district", "gross_income", "tips", "fuel_cost", "commission_cost",
+        "maintenance_cost", "other_cost", "rental_cost", "insurance_cost",
+        "tax_cost", "depreciation_cost", "charging_cost", "connectivity_cost",
+        "hours_worked", "distance_km", "orders_count", "orders_count_known",
+        "started_at", "vehicle_type",
+    }
+    old = get_work_shift(user_id, shift_id)
+    if not old:
+        return None
+    changes = {
+        field: payload[field]
+        for field in allowed_fields
+        if field in payload and payload[field] != old.get(field)
+    }
+    if not changes:
+        return old
+    now = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+    set_clause = ", ".join(f"{field} = ?" for field in changes)
+    values = list(changes.values())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            f"UPDATE work_shifts SET {set_clause} WHERE id = ? AND user_id = ?",
+            (*values, shift_id, user_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO work_shift_edit_log (
+                shift_id, user_id, old_values, new_values, changed_at, reason
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                shift_id,
+                user_id,
+                json.dumps(
+                    {field: old.get(field) for field in changes},
+                    ensure_ascii=False,
+                ),
+                json.dumps(changes, ensure_ascii=False),
+                now,
+                reason,
+            ),
+        )
+        conn.commit()
+    return get_work_shift(user_id, shift_id)
 
 
 def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:

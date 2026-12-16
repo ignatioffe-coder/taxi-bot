@@ -389,6 +389,226 @@ def _validated_amount(payload: dict, field: str, maximum: float = 1_000_000) -> 
     return round(float(value), 2)
 
 
+async def set_active_work_profile(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"work_type"}
+        or payload.get("work_type") not in WORK_TYPES
+    ):
+        raise web.HTTPBadRequest(text="Choose taxi or courier")
+    directions = await asyncio.to_thread(database.get_driver_directions, user["id"])
+    if payload["work_type"] not in directions:
+        raise web.HTTPNotFound(text="This work direction is not set up")
+    await asyncio.to_thread(
+        database.set_active_work_profile,
+        user["id"],
+        payload["work_type"],
+    )
+    return web.json_response({"saved": True, "work_type": payload["work_type"]})
+
+
+async def get_work_goals(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    work_type = request.query.get("work_type", "")
+    if work_type not in WORK_TYPES:
+        raise web.HTTPBadRequest(text="Choose taxi or courier")
+    goals = await asyncio.to_thread(database.get_work_goals, user["id"], work_type)
+    return web.json_response({"goals": goals})
+
+
+async def save_work_goal(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Request body must be a JSON object")
+    required = {"work_type", "period_type", "metric_type", "target_value"}
+    if set(payload) != required:
+        raise web.HTTPBadRequest(text="Goal fields are incomplete or unsupported")
+    work_type = payload["work_type"]
+    period_type = payload["period_type"]
+    metric_type = payload["metric_type"]
+    target_value = payload["target_value"]
+    if work_type not in WORK_TYPES:
+        raise web.HTTPBadRequest(text="Choose taxi or courier")
+    if period_type not in {"day", "week", "month"}:
+        raise web.HTTPBadRequest(text="Choose day, week or month")
+    if metric_type not in {"net_profit", "gross_income", "orders", "shifts"}:
+        raise web.HTTPBadRequest(text="Unsupported goal metric")
+    if (
+        isinstance(target_value, bool)
+        or not isinstance(target_value, int)
+        or not 0 <= target_value <= 1_000_000
+    ):
+        raise web.HTTPBadRequest(text="target_value must be an integer from 0 to 1000000")
+    try:
+        goal = await asyncio.to_thread(
+            database.upsert_work_goal,
+            user["id"],
+            work_type,
+            period_type,
+            metric_type,
+            target_value,
+        )
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc))
+    return web.json_response({"saved": True, "goal": goal})
+
+
+async def deactivate_work_goal(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Request body must be a JSON object")
+    work_type = payload.get("work_type")
+    period_type = payload.get("period_type")
+    metric_type = payload.get("metric_type")
+    if work_type not in WORK_TYPES:
+        raise web.HTTPBadRequest(text="Choose taxi or courier")
+    if period_type not in {"day", "week", "month"}:
+        raise web.HTTPBadRequest(text="Choose day, week or month")
+    if metric_type not in {"net_profit", "gross_income", "orders", "shifts"}:
+        raise web.HTTPBadRequest(text="Unsupported goal metric")
+    deleted = await asyncio.to_thread(
+        database.deactivate_work_goal,
+        user["id"],
+        work_type,
+        period_type,
+        metric_type,
+    )
+    if not deleted:
+        raise web.HTTPNotFound(text="Goal not found")
+    return web.json_response({"saved": True})
+
+
+async def get_active_shift(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    work_type = request.query.get("work_type", "")
+    if work_type not in WORK_TYPES:
+        raise web.HTTPBadRequest(text="Choose taxi or courier")
+    shift = await asyncio.to_thread(
+        database.get_active_work_shift,
+        user["id"],
+        work_type,
+    )
+    return web.json_response({"shift": shift})
+
+
+async def start_active_shift(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    work_type = payload.get("work_type") if isinstance(payload, dict) else None
+    district = payload.get("district") if isinstance(payload, dict) else None
+    if work_type not in WORK_TYPES:
+        raise web.HTTPBadRequest(text="Choose taxi or courier")
+    if district is not None and district not in config.MOSCOW_DISTRICTS:
+        raise web.HTTPBadRequest(text="Choose a district from the list")
+    shift = await asyncio.to_thread(
+        database.start_active_work_shift,
+        user["id"],
+        work_type,
+        district,
+    )
+    return web.json_response({"saved": True, "shift": shift})
+
+
+async def update_active_shift(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    shift_id = int(request.match_info["shift_id"])
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    action = payload.get("action") if isinstance(payload, dict) else None
+    if action not in {"pause", "resume"}:
+        raise web.HTTPBadRequest(text="Action must be pause or resume")
+    status = "paused" if action == "pause" else "active"
+    shift = await asyncio.to_thread(
+        database.set_active_work_shift_status,
+        user["id"],
+        shift_id,
+        status,
+    )
+    if not shift:
+        raise web.HTTPNotFound(text="Active shift not found")
+    return web.json_response({"saved": True, "shift": shift})
+
+
+async def complete_active_shift(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    shift_id = int(request.match_info["shift_id"])
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Request body must be a JSON object")
+    for field in AMOUNT_FIELDS:
+        payload[field] = _validated_amount(payload, field)
+    payload["hours_worked"] = _validated_amount(
+        payload,
+        "hours_worked",
+        maximum=24,
+    )
+    payload["distance_km"] = _validated_amount(payload, "distance_km", maximum=2000)
+    orders_count = payload.get("orders_count", 0)
+    if (
+        isinstance(orders_count, bool)
+        or not isinstance(orders_count, int)
+        or not 0 <= orders_count <= 1000
+    ):
+        raise web.HTTPBadRequest(text="orders_count must be an integer from 0 to 1000")
+    orders_count_known = payload.get("orders_count_known", False)
+    if not isinstance(orders_count_known, bool):
+        raise web.HTTPBadRequest(text="orders_count_known must be true or false")
+    result = await asyncio.to_thread(
+        database.complete_active_work_shift,
+        user["id"],
+        shift_id,
+        payload,
+    )
+    if not result:
+        raise web.HTTPNotFound(text="Active shift not found")
+    return web.json_response({"saved": True, **result})
+
+
+async def edit_completed_shift(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    shift_id = int(request.match_info["shift_id"])
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Request body must be a JSON object")
+    reason = payload.pop("reason", "")
+    if not isinstance(reason, str) or len(reason.strip()) > 500:
+        raise web.HTTPBadRequest(text="reason must be a string up to 500 characters")
+    updated = await asyncio.to_thread(
+        database.update_work_shift,
+        user["id"],
+        shift_id,
+        payload,
+        reason.strip(),
+    )
+    if not updated:
+        raise web.HTTPNotFound(text="Shift not found")
+    return web.json_response({"saved": True, "shift": updated})
+
+
 async def submit_shift(request: web.Request) -> web.Response:
     user = await _onboarded_user(request)
     try:
@@ -519,11 +739,17 @@ async def get_profile(request: web.Request) -> web.Response:
         user.get("first_name", ""),
         user.get("last_name", ""),
     )
-    work_type = request.query.get("work_type")
+    requested_work_type = request.query.get("work_type")
+    work_type = requested_work_type
+    if work_type is None:
+        work_type = await asyncio.to_thread(
+            database.get_active_work_profile,
+            user["id"],
+        )
     if work_type is not None and work_type not in WORK_TYPES:
         raise web.HTTPBadRequest(text="Choose taxi or courier")
     directions = await asyncio.to_thread(database.get_driver_directions, user["id"])
-    if work_type is not None and work_type not in directions:
+    if requested_work_type is not None and work_type not in directions:
         raise web.HTTPNotFound(text="This work direction is not set up")
     profile = await asyncio.to_thread(
         database.get_driver_profile,
@@ -1146,6 +1372,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/yookassa/webhook", yookassa_webhook)
     app.router.add_post("/api/onboarding", complete_onboarding)
     app.router.add_put("/api/profile", save_profile)
+    app.router.add_put("/api/profile/active", set_active_work_profile)
     app.router.add_post("/api/profile/directions", add_profile_direction)
     app.router.add_put(
         "/api/notifications/preferences",
@@ -1153,6 +1380,14 @@ def create_app() -> web.Application:
     )
     app.router.add_post("/api/coefficients", submit_coefficient)
     app.router.add_post("/api/shifts", submit_shift)
+    app.router.add_get("/api/shifts/active", get_active_shift)
+    app.router.add_post("/api/shifts/start", start_active_shift)
+    app.router.add_post("/api/shifts/{shift_id}/active", update_active_shift)
+    app.router.add_post("/api/shifts/{shift_id}/complete", complete_active_shift)
+    app.router.add_patch("/api/shifts/{shift_id}", edit_completed_shift)
+    app.router.add_get("/api/goals", get_work_goals)
+    app.router.add_put("/api/goals", save_work_goal)
+    app.router.add_post("/api/goals/deactivate", deactivate_work_goal)
     app.router.add_get("/api/reports", get_driver_reports)
     app.router.add_post("/api/reports", submit_driver_report)
     app.router.add_get("/api/admin/summary", admin_summary)
