@@ -992,6 +992,12 @@ async def get_partner_dashboard(request: web.Request) -> web.Response:
 
 async def admin_partner(request: web.Request) -> web.Response:
     admin = _admin_user(request)
+    if request.method == "GET":
+        overview = await asyncio.to_thread(database.get_partner_admin_overview)
+        return web.json_response(
+            overview,
+            headers={"Cache-Control": "no-store"},
+        )
     try:
         payload = await request.json()
     except (json.JSONDecodeError, web.HTTPException):
@@ -1032,6 +1038,27 @@ async def admin_partner(request: web.Request) -> web.Response:
         except (ValueError, sqlite3.IntegrityError) as exc:
             raise web.HTTPBadRequest(text=str(exc))
         return web.json_response({"saved": True, "promo": result})
+    if action == "save_reward_rule":
+        try:
+            result = await asyncio.to_thread(
+                database.save_partner_reward_rule,
+                payload.get("rule_id"),
+                payload.get("ambassador_user_id"),
+                payload.get("city", ""),
+                payload.get("tariff", "subscription_30"),
+                payload.get("discount_percent", 15),
+                payload.get("reward_kopeks", 0),
+                payload.get("first_payment_only", True),
+                payload.get("renewal_reward", False),
+                payload.get("valid_from"),
+                payload.get("valid_until"),
+                payload.get("active", True),
+                admin["id"],
+                payload.get("reason", ""),
+            )
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        return web.json_response({"saved": True, "reward_rule": result})
     raise web.HTTPBadRequest(text="Unsupported partner action")
 
 
@@ -1676,6 +1703,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/subscription/payment", create_subscription_payment)
     app.router.add_post("/api/subscription/promo-preview", preview_partner_promo)
     app.router.add_get("/api/partner/dashboard", get_partner_dashboard)
+    app.router.add_get("/api/admin/partners", admin_partner)
     app.router.add_post("/api/admin/partners", admin_partner)
     app.router.add_post(
         "/api/subscription/cancel-renewal",

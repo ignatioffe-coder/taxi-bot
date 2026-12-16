@@ -1003,6 +1003,149 @@ def create_partner_promo_code(
     return dict(row)
 
 
+def save_partner_reward_rule(
+    rule_id: int | None,
+    ambassador_user_id: int | None,
+    city: str,
+    tariff: str,
+    discount_percent: int,
+    reward_kopeks: int,
+    first_payment_only: bool,
+    renewal_reward: bool,
+    valid_from: int | None,
+    valid_until: int | None,
+    active: bool,
+    admin_user_id: int,
+    reason: str = "",
+) -> Dict:
+    if rule_id is not None and (type(rule_id) is not int or rule_id <= 0):
+        raise ValueError("rule_id must be a positive integer")
+    if ambassador_user_id is not None and (
+        type(ambassador_user_id) is not int or ambassador_user_id <= 0
+    ):
+        raise ValueError("ambassador_user_id must be a positive integer")
+    if not isinstance(city, str) or len(city.strip()) > 100:
+        raise ValueError("city must contain at most 100 characters")
+    if tariff != "subscription_30":
+        raise ValueError("Unsupported partner tariff")
+    if type(discount_percent) is not int or not 0 <= discount_percent <= 100:
+        raise ValueError("discount_percent must be from 0 to 100")
+    if type(reward_kopeks) is not int or not 0 <= reward_kopeks <= 2**63 - 1:
+        raise ValueError("reward_kopeks must be a non-negative integer")
+    if type(first_payment_only) is not bool or type(renewal_reward) is not bool:
+        raise ValueError("Payment rule flags must be booleans")
+    if type(active) is not bool:
+        raise ValueError("active must be a boolean")
+    for label, value in (("valid_from", valid_from), ("valid_until", valid_until)):
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError(f"{label} must be a non-negative timestamp")
+    if valid_from is not None and valid_until is not None and valid_from > valid_until:
+        raise ValueError("valid_from must not be after valid_until")
+    if not isinstance(reason, str) or len(reason) > 1000:
+        raise ValueError("reason must contain at most 1000 characters")
+
+    now = int(time.time())
+    values = {
+        "ambassador_user_id": ambassador_user_id,
+        "city": city.strip(),
+        "tariff": tariff,
+        "discount_percent": discount_percent,
+        "reward_kopeks": reward_kopeks,
+        "first_payment_only": int(first_payment_only),
+        "renewal_reward": int(renewal_reward),
+        "valid_from": valid_from,
+        "valid_until": valid_until,
+        "active": int(active),
+    }
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        old = None
+        if rule_id is not None:
+            old = conn.execute(
+                "SELECT * FROM partner_reward_rules WHERE id = ?",
+                (rule_id,),
+            ).fetchone()
+            if not old:
+                conn.rollback()
+                raise ValueError("Partner reward rule not found")
+        if old:
+            conn.execute(
+                """
+                UPDATE partner_reward_rules SET
+                    ambassador_user_id = ?, city = ?, tariff = ?,
+                    discount_percent = ?, reward_kopeks = ?,
+                    first_payment_only = ?, renewal_reward = ?,
+                    valid_from = ?, valid_until = ?, active = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    values["ambassador_user_id"],
+                    values["city"],
+                    values["tariff"],
+                    values["discount_percent"],
+                    values["reward_kopeks"],
+                    values["first_payment_only"],
+                    values["renewal_reward"],
+                    values["valid_from"],
+                    values["valid_until"],
+                    values["active"],
+                    now,
+                    rule_id,
+                ),
+            )
+            action = "update"
+        else:
+            cursor = conn.execute(
+                """
+                INSERT INTO partner_reward_rules (
+                    ambassador_user_id, city, tariff, discount_percent,
+                    reward_kopeks, first_payment_only, renewal_reward,
+                    valid_from, valid_until, active, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    values["ambassador_user_id"],
+                    values["city"],
+                    values["tariff"],
+                    values["discount_percent"],
+                    values["reward_kopeks"],
+                    values["first_payment_only"],
+                    values["renewal_reward"],
+                    values["valid_from"],
+                    values["valid_until"],
+                    values["active"],
+                    now,
+                    now,
+                ),
+            )
+            rule_id = cursor.lastrowid
+            action = "create"
+        row = conn.execute(
+            "SELECT * FROM partner_reward_rules WHERE id = ?",
+            (rule_id,),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO partner_admin_actions (
+                admin_user_id, action, entity_type, entity_id,
+                old_value, new_value, reason, created_at
+            ) VALUES (?, ?, 'reward_rule', ?, ?, ?, ?, ?)
+            """,
+            (
+                admin_user_id,
+                action,
+                str(rule_id),
+                json.dumps(dict(old) if old else {}, ensure_ascii=False),
+                json.dumps(dict(row), ensure_ascii=False),
+                reason.strip(),
+                now,
+            ),
+        )
+        conn.commit()
+    return dict(row)
+
+
 def record_partner_accrual(
     payment_ref: str,
     provider_payment_id: str,
@@ -1043,29 +1186,7 @@ def record_partner_accrual(
         if int(promo["ambassador_user_id"]) == int(payment["user_id"]):
             conn.commit()
             return False
-        if kind == "renewal":
-            rule = conn.execute(
-                """
-                SELECT * FROM partner_reward_rules
-                WHERE (ambassador_user_id = ? OR ambassador_user_id IS NULL)
-                  AND tariff = 'subscription_30'
-                  AND active = 1
-                  AND renewal_reward = 1
-                  AND (valid_from IS NULL OR valid_from <= ?)
-                  AND (valid_until IS NULL OR valid_until >= ?)
-                ORDER BY ambassador_user_id DESC
-                LIMIT 1
-                """,
-                (
-                    promo["ambassador_user_id"],
-                    current_time,
-                    current_time,
-                ),
-            ).fetchone()
-            if not rule:
-                conn.commit()
-                return False
-        else:
+        if kind != "renewal":
             prior_paid = conn.execute(
                 """
                 SELECT 1 FROM yookassa_payments
@@ -1077,68 +1198,67 @@ def record_partner_accrual(
             if prior_paid:
                 conn.commit()
                 return False
-            rule = conn.execute(
-                """
-                SELECT * FROM partner_reward_rules
-                WHERE (ambassador_user_id = ? OR ambassador_user_id IS NULL)
-                  AND tariff = 'subscription_30'
-                  AND active = 1
-                  AND first_payment_only = 1
-                  AND (valid_from IS NULL OR valid_from <= ?)
-                  AND (valid_until IS NULL OR valid_until >= ?)
-                ORDER BY ambassador_user_id DESC
-                LIMIT 1
-                """,
-                (
-                    promo["ambassador_user_id"],
-                    current_time,
-                    current_time,
-                ),
-            ).fetchone()
         city = ""
         profile = conn.execute(
             """
             SELECT city FROM driver_profiles
             WHERE user_id = ? AND work_type IN ('taxi', 'courier')
+              AND TRIM(city) <> ''
             ORDER BY updated_at DESC LIMIT 1
             """,
             (payment["user_id"],),
         ).fetchone()
         if profile:
             city = profile["city"] or ""
+        rule = conn.execute(
+            """
+            SELECT * FROM partner_reward_rules
+            WHERE (ambassador_user_id = ? OR ambassador_user_id IS NULL)
+              AND tariff = 'subscription_30'
+              AND active = 1
+              AND (city = '' OR LOWER(TRIM(city)) = LOWER(TRIM(?)))
+              AND (valid_from IS NULL OR valid_from <= ?)
+              AND (valid_until IS NULL OR valid_until >= ?)
+              AND (
+                    (? = 'renewal' AND renewal_reward = 1)
+                    OR (? <> 'renewal' AND first_payment_only = 1)
+              )
+            ORDER BY
+                CASE WHEN ambassador_user_id = ? THEN 1 ELSE 0 END DESC,
+                CASE WHEN LOWER(TRIM(city)) = LOWER(TRIM(?)) THEN 1 ELSE 0 END DESC,
+                id DESC
+            LIMIT 1
+            """,
+            (
+                promo["ambassador_user_id"],
+                city,
+                current_time,
+                current_time,
+                kind,
+                kind,
+                promo["ambassador_user_id"],
+                city,
+            ),
+        ).fetchone()
         if rule:
             reward_kopeks = int(rule["reward_kopeks"])
             discount_percent = int(rule["discount_percent"])
             rules_snapshot = json.dumps(dict(rule), ensure_ascii=False)
         else:
-            reward_rule = conn.execute(
-                """
-                SELECT reward_kopeks, discount_percent
-                FROM partner_reward_rules
-                WHERE (ambassador_user_id = ? OR ambassador_user_id IS NULL)
-                  AND city = ? AND active = 1
-                ORDER BY ambassador_user_id DESC
-                LIMIT 1
-                """,
-                (promo["ambassador_user_id"], city),
-            ).fetchone()
-            if not reward_rule:
-                reward_kopeks = 20000 if city.strip().lower() == "вологда" else (
-                    25000 if city.strip().lower() == "москва" else 0
-                )
-                discount_percent = int(promo["discount_percent"])
-                rules_snapshot = json.dumps({
-                    "fallback": True,
-                    "city": city,
-                }, ensure_ascii=False)
-            else:
-                reward_kopeks = int(reward_rule["reward_kopeks"])
-                discount_percent = int(reward_rule["discount_percent"])
-                rules_snapshot = json.dumps(dict(reward_rule), ensure_ascii=False)
+            reward_kopeks = 0
+            discount_percent = int(promo["discount_percent"])
+            rules_snapshot = json.dumps({
+                "missing_rule": True,
+                "city": city,
+                "tariff": "subscription_30",
+                "payment_kind": kind,
+            }, ensure_ascii=False)
         discount_amount_kopeks = (
             payment_amount_kopeks * discount_percent // 100
         )
-        status = "waiting_confirmation" if not city else "available"
+        status = (
+            "available" if city and rule else "waiting_confirmation"
+        )
         conn.execute(
             """
             INSERT INTO partner_attributions (
@@ -1221,6 +1341,32 @@ def get_partner_dashboard(ambassador_user_id: int) -> Dict:
             }
             for row in rows
         ],
+    }
+
+
+def get_partner_admin_overview() -> Dict:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        rules = conn.execute(
+            """
+            SELECT * FROM partner_reward_rules
+            ORDER BY active DESC, city COLLATE NOCASE, ambassador_user_id, id
+            """
+        ).fetchall()
+        manual_review = conn.execute(
+            """
+            SELECT payment_ref, user_id, ambassador_user_id, promo_code,
+                   city, tariff, discount_amount_kopeks, reward_kopeks,
+                   status, rules_snapshot, provider_payment_id, created_at,
+                   updated_at
+            FROM partner_attributions
+            WHERE status IN ('pending', 'waiting_confirmation')
+            ORDER BY created_at ASC
+            """
+        ).fetchall()
+    return {
+        "reward_rules": [dict(row) for row in rules],
+        "manual_review": [dict(row) for row in manual_review],
     }
 
 
