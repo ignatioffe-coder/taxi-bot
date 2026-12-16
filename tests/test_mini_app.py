@@ -719,6 +719,107 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["awarded"], 0)
         self.assertEqual(second["xp"], first["xp"])
 
+    async def test_gamification_task_progress_ignores_duplicate_events(self):
+        import database
+
+        current = database.get_moscow_time()
+        week_key = (current - timedelta(days=current.weekday())).strftime("%Y-%m-%d")
+        for event_key in ("shift:one", "shift:one", "shift:two"):
+            database.update_gamification_task(
+                123456,
+                "shift_report",
+                "taxi",
+                event_key,
+                now=current,
+            )
+
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            row = conn.execute(
+                """
+                SELECT progress, completed_at FROM gamification_task_progress
+                WHERE user_id = ? AND task_slug = 'weekly-shifts' AND period_key = ?
+                """,
+                (123456, week_key),
+            ).fetchone()
+        self.assertEqual(row, (2, None))
+
+        database.update_gamification_task(
+            123456,
+            "shift_report",
+            "taxi",
+            "shift:three",
+            now=current,
+        )
+        database.update_gamification_task(
+            123456,
+            "shift_report",
+            "taxi",
+            "shift:three",
+            now=current,
+        )
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            row = conn.execute(
+                """
+                SELECT progress, completed_at FROM gamification_task_progress
+                WHERE user_id = ? AND task_slug = 'weekly-shifts' AND period_key = ?
+                """,
+                (123456, week_key),
+            ).fetchone()
+            reward_count = conn.execute(
+                """
+                SELECT COUNT(*) FROM xp_events
+                WHERE user_id = ? AND event_key = ?
+                """,
+                (123456, f"task:weekly-shifts:{week_key}"),
+            ).fetchone()[0]
+        self.assertEqual(row[0], 3)
+        self.assertIsNotNone(row[1])
+        self.assertEqual(reward_count, 1)
+
+    async def test_unlocked_achievement_awards_xp_only_once(self):
+        import database
+
+        await self.complete_onboarding()
+        unlocked_at = database.get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            conn.execute(
+                """
+                INSERT INTO user_achievements (user_id, slug, progress, unlocked_at)
+                VALUES (?, 'first_start', 1, ?)
+                ON CONFLICT(user_id, slug) DO UPDATE SET
+                    progress = excluded.progress,
+                    unlocked_at = excluded.unlocked_at
+                """,
+                (123456, unlocked_at),
+            )
+            conn.execute(
+                """
+                DELETE FROM xp_events
+                WHERE user_id = ? AND event_key = 'achievement:first_start'
+                """,
+                (123456,),
+            )
+        database.unlock_gamification_achievements(123456)
+        database.unlock_gamification_achievements(123456)
+
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            reward = conn.execute(
+                """
+                SELECT xp FROM xp_events
+                WHERE user_id = ? AND event_key = 'achievement:first_start'
+                """,
+                (123456,),
+            ).fetchone()
+            reward_count = conn.execute(
+                """
+                SELECT COUNT(*) FROM xp_events
+                WHERE user_id = ? AND action = 'achievement_reward'
+                """,
+                (123456,),
+            ).fetchone()[0]
+        self.assertEqual(reward, (50,))
+        self.assertEqual(reward_count, 1)
+
     async def test_active_work_profile_is_persisted_and_restored(self):
         import database
 
