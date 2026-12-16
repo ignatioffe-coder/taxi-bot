@@ -1497,6 +1497,41 @@
     });
   }
 
+  async function loadGamification() {
+    if (!hasTelegramAuth) return;
+    const response = await api("/api/gamification");
+    const data = await response.json();
+    $("gamification-level").textContent = data.level_title;
+    $("gamification-xp").textContent = `${data.xp} XP`;
+    $("gamification-progress").style.width = `${data.progress_to_next}%`;
+    $("gamification-streak").textContent =
+      `Серия активности: ${data.current_streak} дн. · рекорд ${data.longest_streak}`;
+    const achievements = $("gamification-achievements");
+    achievements.replaceChildren();
+    data.achievements
+      .filter((item) => item.unlocked || !item.hidden)
+      .forEach((item) => {
+        const row = document.createElement("p");
+        row.className = "small-label";
+        row.textContent = item.unlocked
+          ? `✓ ${item.title} · +${item.xp_reward} XP`
+          : `${item.title} · прогресс ${item.progress}`;
+        achievements.appendChild(row);
+      });
+    const tasks = $("gamification-tasks");
+    tasks.replaceChildren();
+    data.tasks
+      .filter((item) => item.work_type === "all" || item.work_type === workType)
+      .forEach((item) => {
+        const row = document.createElement("p");
+        row.className = "small-label";
+        row.textContent = item.completed
+          ? `✓ ${item.title}`
+          : `${item.title} · ${item.progress}/${item.target_count} · +${item.xp_reward} XP`;
+        tasks.appendChild(row);
+      });
+  }
+
   async function loadPartnerProfile() {
     if (!hasTelegramAuth) return;
     try {
@@ -1563,6 +1598,7 @@
     $("profile-avatar").textContent = Array.from(fullName.trim())[0] || "В";
     renderDocumentStatuses(profile);
     loadPartnerProfile().catch(showError);
+    loadGamification().catch(showError);
     return profile;
   }
 

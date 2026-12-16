@@ -278,6 +278,146 @@ def init_db():
         ON active_work_shifts (user_id, work_type, status)
     """)
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS xp_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            event_key TEXT NOT NULL,
+            work_type TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL,
+            xp INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (user_id, event_key)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS xp_settings (
+            action TEXT PRIMARY KEY,
+            xp INTEGER NOT NULL,
+            daily_limit INTEGER NOT NULL DEFAULT 0,
+            active INTEGER NOT NULL DEFAULT 1
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS xp_level_settings (
+            level INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            min_xp INTEGER NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS achievements (
+            slug TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            work_type TEXT NOT NULL DEFAULT 'all',
+            xp_reward INTEGER NOT NULL DEFAULT 0,
+            hidden INTEGER NOT NULL DEFAULT 0,
+            active INTEGER NOT NULL DEFAULT 1
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_achievements (
+            user_id INTEGER NOT NULL,
+            slug TEXT NOT NULL,
+            progress INTEGER NOT NULL DEFAULT 0,
+            unlocked_at TEXT,
+            PRIMARY KEY (user_id, slug)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS gamification_tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            slug TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            work_type TEXT NOT NULL DEFAULT 'all',
+            period TEXT NOT NULL DEFAULT 'daily'
+                CHECK (period IN ('daily', 'weekly')),
+            action TEXT NOT NULL,
+            target_count INTEGER NOT NULL DEFAULT 1,
+            xp_reward INTEGER NOT NULL DEFAULT 0,
+            active INTEGER NOT NULL DEFAULT 1
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS gamification_task_progress (
+            user_id INTEGER NOT NULL,
+            task_slug TEXT NOT NULL,
+            period_key TEXT NOT NULL,
+            progress INTEGER NOT NULL DEFAULT 0,
+            completed_at TEXT,
+            PRIMARY KEY (user_id, task_slug, period_key)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS activity_streaks (
+            user_id INTEGER PRIMARY KEY,
+            current_days INTEGER NOT NULL DEFAULT 0,
+            longest_days INTEGER NOT NULL DEFAULT 0,
+            last_activity_date TEXT NOT NULL DEFAULT ''
+        )
+    """)
+    cursor.executemany(
+        """
+        INSERT OR IGNORE INTO xp_settings
+            (action, xp, daily_limit, active)
+        VALUES (?, ?, ?, 1)
+        """,
+        (
+            ("profile_complete", 100, 1),
+            ("transport_added", 50, 1),
+            ("first_shift", 50, 1),
+            ("expense_added", 10, 3),
+            ("shift_report", 20, 3),
+            ("goal_set", 20, 1),
+            ("training_complete", 30, 3),
+            ("confirmed_map_mark", 15, 5),
+            ("first_goal", 50, 1),
+        ),
+    )
+    cursor.executemany(
+        """
+        INSERT OR IGNORE INTO xp_level_settings (level, title, min_xp)
+        VALUES (?, ?, ?)
+        """,
+        (
+            (1, "Новичок", 0),
+            (2, "Активный", 200),
+            (3, "Профессионал", 600),
+            (4, "Эксперт", 1200),
+            (5, "Легенда MOVENTA", 2500),
+        ),
+    )
+    cursor.executemany(
+        """
+        INSERT OR IGNORE INTO achievements
+            (slug, title, description, work_type, xp_reward, hidden, active)
+        VALUES (?, ?, ?, ?, ?, ?, 1)
+        """,
+        (
+            ("first_start", "Первый старт", "Заполнить рабочий профиль", "all", 50, 0),
+            ("financier", "Финансист", "Заполнить расходы в пяти сменах", "all", 100, 0),
+            ("goal_seeker", "Целеустремлённый", "Выполнить три рабочие цели", "all", 150, 0),
+            ("explorer", "Разведчик", "Добавить пять подтверждённых отметок", "all", 100, 0),
+            ("shift_master", "Мастер эффективности", "Завершить десять смен со статистикой", "all", 200, 0),
+        ),
+    )
+    cursor.executemany(
+        """
+        INSERT OR IGNORE INTO gamification_tasks
+            (slug, title, description, work_type, period, action,
+             target_count, xp_reward, active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+        """,
+        (
+            ("daily-expenses", "Заполнить расходы смены", "Добавить расходы к фактической смене", "all", "daily", "expense_added", 1, 10),
+            ("daily-analysis", "Проверить прогноз", "Оценить полезность прогнозной зоны", "all", "daily", "forecast_view", 1, 10),
+            ("weekly-shifts", "Заполнить журнал смен", "Завершить три смены со статистикой", "all", "weekly", "shift_report", 3, 60),
+            ("taxi-goal", "Поставить цель на прибыль", "Добавить цель TAXI", "taxi", "weekly", "goal_set", 1, 20),
+            ("courier-stats", "Заполнить статистику доставок", "Завершить смену с числом доставок", "courier", "daily", "courier_shift_report", 1, 20),
+        ),
+    )
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS work_goals (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
@@ -1075,6 +1215,354 @@ def get_partner_dashboard(ambassador_user_id: int) -> Dict:
     }
 
 
+def award_gamification_xp(
+    user_id: int,
+    action: str,
+    event_key: str,
+    work_type: str = "",
+    now: datetime | None = None,
+) -> Dict:
+    current = now or get_moscow_time()
+    now_text = current.strftime("%Y-%m-%d %H:%M:%S")
+    today = current.strftime("%Y-%m-%d")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        setting = conn.execute(
+            "SELECT * FROM xp_settings WHERE action = ? AND active = 1",
+            (action,),
+        ).fetchone()
+        if not setting:
+            conn.rollback()
+            return {"awarded": 0, "reason": "Action is not configured"}
+        existing = conn.execute(
+            "SELECT 1 FROM xp_events WHERE user_id = ? AND event_key = ?",
+            (user_id, event_key),
+        ).fetchone()
+        if existing:
+            conn.rollback()
+            summary = get_gamification_summary(user_id)
+            summary["awarded"] = 0
+            summary["reason"] = "Event already processed"
+            return summary
+        if int(setting["daily_limit"]) > 0:
+            count = conn.execute(
+                """
+                SELECT COUNT(*) FROM xp_events
+                WHERE user_id = ? AND action = ? AND substr(created_at, 1, 10) = ?
+                """,
+                (user_id, action, today),
+            ).fetchone()[0]
+            if count >= int(setting["daily_limit"]):
+                conn.rollback()
+                summary = get_gamification_summary(user_id)
+                summary["awarded"] = 0
+                summary["reason"] = "Daily limit reached"
+                return summary
+        amount = int(setting["xp"])
+        conn.execute(
+            """
+            INSERT INTO xp_events
+                (user_id, event_key, work_type, action, xp, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (user_id, event_key, work_type, action, amount, now_text),
+        )
+        streak = conn.execute(
+            "SELECT * FROM activity_streaks WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        if not streak:
+            streak_days = 1
+            longest = 1
+            conn.execute(
+                """
+                INSERT INTO activity_streaks
+                    (user_id, current_days, longest_days, last_activity_date)
+                VALUES (?, 1, 1, ?)
+                """,
+                (user_id, today),
+            )
+        else:
+            previous = streak["last_activity_date"]
+            if previous == today:
+                streak_days = int(streak["current_days"])
+                longest = int(streak["longest_days"])
+            else:
+                try:
+                    previous_date = datetime.strptime(previous, "%Y-%m-%d").date()
+                    gap = (current.date() - previous_date).days
+                except (TypeError, ValueError):
+                    gap = 0
+                if gap == 1:
+                    streak_days = int(streak["current_days"]) + 1
+                elif gap > 1:
+                    streak_days = 1
+                else:
+                    streak_days = int(streak["current_days"])
+                longest = max(int(streak["longest_days"]), streak_days)
+                conn.execute(
+                    """
+                    UPDATE activity_streaks
+                    SET current_days = ?, longest_days = ?, last_activity_date = ?
+                    WHERE user_id = ?
+                    """,
+                    (streak_days, longest, today, user_id),
+                )
+        conn.commit()
+    unlock_gamification_achievements(user_id)
+    summary = get_gamification_summary(user_id)
+    summary["awarded"] = amount
+    summary["streak_days"] = streak_days
+    return summary
+
+
+def unlock_gamification_achievements(user_id: int) -> None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        shift_count = conn.execute(
+            "SELECT COUNT(*) FROM work_shifts WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()[0]
+        goal_count = conn.execute(
+            "SELECT COUNT(*) FROM work_goals WHERE user_id = ? AND active = 1",
+            (user_id,),
+        ).fetchone()[0]
+        with conn:
+            achievements = {
+                "first_start": min(1, 1 if conn.execute(
+                    "SELECT 1 FROM driver_profiles WHERE user_id = ? LIMIT 1",
+                    (user_id,),
+                ).fetchone() else 0),
+                "financier": min(5, conn.execute(
+                    """
+                    SELECT COUNT(*) FROM work_shifts
+                    WHERE user_id = ?
+                      AND (fuel_cost > 0 OR commission_cost > 0
+                           OR maintenance_cost > 0 OR other_cost > 0)
+                    """,
+                    (user_id,),
+                ).fetchone()[0]),
+                "goal_seeker": min(3, goal_count),
+                "shift_master": min(10, shift_count),
+            }
+            for slug, progress in achievements.items():
+                row = conn.execute(
+                    "SELECT * FROM achievements WHERE slug = ?",
+                    (slug,),
+                ).fetchone()
+                if not row:
+                    continue
+                existing = conn.execute(
+                    "SELECT * FROM user_achievements WHERE user_id = ? AND slug = ?",
+                    (user_id, slug),
+                ).fetchone()
+                threshold = {
+                    "first_start": 1,
+                    "financier": 5,
+                    "goal_seeker": 3,
+                    "shift_master": 10,
+                }[slug]
+                unlocked_at = existing["unlocked_at"] if existing else None
+                if progress >= threshold:
+                    unlocked_at = unlocked_at or get_moscow_time().strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    )
+                conn.execute(
+                    """
+                    INSERT INTO user_achievements
+                        (user_id, slug, progress, unlocked_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(user_id, slug) DO UPDATE SET
+                        progress = excluded.progress,
+                        unlocked_at = COALESCE(
+                            user_achievements.unlocked_at,
+                            excluded.unlocked_at
+                        )
+                    """,
+                    (user_id, slug, progress, unlocked_at),
+                )
+    return None
+
+
+def get_gamification_summary(user_id: int) -> Dict:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        total = conn.execute(
+            "SELECT COALESCE(SUM(xp), 0) FROM xp_events WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()[0]
+        levels = conn.execute(
+            "SELECT * FROM xp_level_settings ORDER BY min_xp DESC",
+        ).fetchall()
+        streak = conn.execute(
+            "SELECT * FROM activity_streaks WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        achievements = conn.execute(
+            "SELECT * FROM achievements WHERE active = 1",
+        ).fetchall()
+        unlocked = {
+            row["slug"]: row
+            for row in conn.execute(
+                "SELECT * FROM user_achievements WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+        }
+        tasks = conn.execute(
+            "SELECT * FROM gamification_tasks WHERE active = 1",
+        ).fetchall()
+
+    xp = int(total)
+    level = levels[-1]
+    for candidate in levels:
+        if xp >= int(candidate["min_xp"]):
+            level = candidate
+            break
+    next_level = next(
+        (
+            candidate for candidate in reversed(levels)
+            if int(candidate["level"]) == int(level["level"]) + 1
+        ),
+        None,
+    )
+    achievement_items = []
+    for achievement in achievements:
+        state = unlocked.get(achievement["slug"])
+        achievement_items.append({
+            "slug": achievement["slug"],
+            "title": achievement["title"],
+            "description": achievement["description"],
+            "work_type": achievement["work_type"],
+            "xp_reward": achievement["xp_reward"],
+            "hidden": bool(achievement["hidden"]),
+            "unlocked": bool(state and state["unlocked_at"]),
+            "progress": int(state["progress"]) if state else 0,
+        })
+    task_items = []
+    current = get_moscow_time()
+    today_key = current.strftime("%Y-%m-%d")
+    week_key = (current - timedelta(days=current.weekday())).strftime("%Y-%m-%d")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        for task in tasks:
+            period_key = today_key if task["period"] == "daily" else week_key
+            progress = conn.execute(
+                """
+                SELECT progress, completed_at
+                FROM gamification_task_progress
+                WHERE user_id = ? AND task_slug = ? AND period_key = ?
+                """,
+                (user_id, task["slug"], period_key),
+            ).fetchone()
+            task_items.append({
+                "slug": task["slug"],
+                "title": task["title"],
+                "description": task["description"],
+                "work_type": task["work_type"],
+                "period": task["period"],
+                "target_count": task["target_count"],
+                "xp_reward": task["xp_reward"],
+                "progress": int(progress["progress"]) if progress else 0,
+                "completed": bool(progress and progress["completed_at"]),
+            })
+    return {
+        "xp": xp,
+        "level": int(level["level"]),
+        "level_title": level["title"],
+        "next_level_xp": int(next_level["min_xp"]) if next_level else None,
+        "progress_to_next": (
+            min(100, int(round(
+                (xp - int(level["min_xp"]))
+                * 100
+                / max(1, int(next_level["min_xp"]) - int(level["min_xp"]))
+            )))
+            if next_level else 100
+        ),
+        "current_streak": int(streak["current_days"]) if streak else 0,
+        "longest_streak": int(streak["longest_days"]) if streak else 0,
+        "achievements": achievement_items,
+        "tasks": task_items,
+        "awarded": 0,
+    }
+
+
+def update_gamification_task(
+    user_id: int,
+    action: str,
+    work_type: str,
+    event_key: str,
+    now: datetime | None = None,
+) -> bool:
+    current = now or get_moscow_time()
+    today_key = current.strftime("%Y-%m-%d")
+    week_key = (current - timedelta(days=current.weekday())).strftime("%Y-%m-%d")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        tasks = conn.execute(
+            """
+            SELECT * FROM gamification_tasks
+            WHERE active = 1 AND action = ?
+              AND (work_type = 'all' OR work_type = ?)
+            """,
+            (action, work_type),
+        ).fetchall()
+        updated = False
+        for task in tasks:
+            period_key = today_key if task["period"] == "daily" else week_key
+            row = conn.execute(
+                """
+                SELECT * FROM gamification_task_progress
+                WHERE user_id = ? AND task_slug = ? AND period_key = ?
+                """,
+                (user_id, task["slug"], period_key),
+            ).fetchone()
+            progress = int(row["progress"]) if row else 0
+            completed = bool(row and row["completed_at"])
+            if completed:
+                continue
+            progress += 1
+            completed_at = current.strftime("%Y-%m-%d %H:%M:%S")
+            if progress < int(task["target_count"]):
+                completed_at = None
+            conn.execute(
+                """
+                INSERT INTO gamification_task_progress
+                    (user_id, task_slug, period_key, progress, completed_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, task_slug, period_key)
+                DO UPDATE SET progress = excluded.progress,
+                              completed_at = excluded.completed_at
+                """,
+                (
+                    user_id,
+                    task["slug"],
+                    period_key,
+                    progress,
+                    completed_at,
+                ),
+            )
+            if completed_at:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO xp_events
+                        (user_id, event_key, work_type, action, xp, created_at)
+                    VALUES (?, ?, ?, 'task_reward', ?, ?)
+                    """,
+                    (
+                        user_id,
+                        f"task:{task['slug']}:{period_key}",
+                        work_type,
+                        int(task["xp_reward"]),
+                        completed_at,
+                    ),
+                )
+                updated = True
+        conn.commit()
+    return updated
+
+
 def get_subscription_access(user_id: int, now: int | None = None) -> Dict:
     """Return admin access or create the one-time trial for regular users."""
     current_time = int(time.time()) if now is None else now
@@ -1620,6 +2108,18 @@ def complete_onboarding(user_id: int, preferred_name: str, work_type: str) -> bo
                 """,
                 (user_id, work_type, now),
             )
+    award_gamification_xp(
+        user_id,
+        "profile_complete",
+        f"profile_complete:{user_id}:{work_type}",
+        work_type,
+    )
+    update_gamification_task(
+        user_id,
+        "goal_set",
+        work_type,
+        f"profile_complete:{user_id}:{work_type}",
+    )
     return True
 
 
@@ -1705,6 +2205,18 @@ def upsert_work_goal(
                 """,
                 (user_id, work_type, period_type, metric_type),
             ).fetchone()
+    award_gamification_xp(
+        user_id,
+        "goal_set",
+        f"goal_set:{user_id}:{work_type}:{period_type}:{metric_type}",
+        work_type,
+    )
+    update_gamification_task(
+        user_id,
+        "goal_set",
+        work_type,
+        f"goal_set_task:{user_id}:{work_type}:{period_type}:{metric_type}",
+    )
     return dict(row)
 
 
@@ -1930,6 +2442,31 @@ def add_work_shift(
                 ),
             )
             shift_id = cursor.lastrowid
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM work_shifts WHERE user_id = ? AND work_type = ?",
+            (user_id, work_type),
+        ).fetchone()[0]
+    if count == 1:
+        award_gamification_xp(
+            user_id,
+            "first_shift",
+            f"first_shift:{user_id}:{work_type}",
+            work_type,
+        )
+    update_gamification_task(
+        user_id,
+        "shift_report",
+        work_type,
+        f"shift_report:{shift_id}",
+    )
+    if work_type == "courier" and orders_count_known:
+        update_gamification_task(
+            user_id,
+            "courier_shift_report",
+            work_type,
+            f"courier_shift_report:{shift_id}",
+        )
     return shift_id
 
 
@@ -3813,6 +4350,13 @@ def save_driver_profile(user_id: int, profile: Dict) -> None:
                 """,
                 (user_id, *values, get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")),
             )
+    work_type = profile["work_type"]
+    award_gamification_xp(
+        user_id,
+        "transport_added",
+        f"transport_added:{user_id}:{work_type}",
+        work_type,
+    )
 
 
 def get_due_document_reminders(today: date) -> List[Dict]:
