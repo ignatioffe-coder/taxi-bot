@@ -329,6 +329,14 @@
         <div class="section-heading"><div><p class="eyebrow">УПРАВЛЕНИЕ MOVENTA</p><h3>Панель администратора</h3></div><button id="admin-refresh" class="text-button" type="button">Обновить</button></div>
         <div id="admin-metrics" class="admin-metrics"></div>
         <div id="admin-forecast-quality" class="admin-forecast-quality"></div>
+        <details id="admin-partner-rule-config" class="admin-gamification-config">
+          <summary><strong>Правила партнёрских начислений</strong></summary>
+          <p class="admin-config-note">Правило применяется к новым платежам и начислениям, которые повторно проверяются вручную. Изменения сохраняются в журнале.</p>
+          <div id="admin-partner-rules" class="admin-config-list"></div>
+        </details>
+        <p class="eyebrow admin-reports-label">ПРОВЕРКА НАЧИСЛЕНИЙ БЕЗ ПРАВИЛА</p>
+        <p class="admin-config-note">После настройки подходящего правила проверьте начисление повторно. Без действующего правила оно останется в очереди.</p>
+        <div id="admin-partner-review" class="admin-reports"></div>
         <p class="eyebrow admin-reports-label">КОРРЕКТИРОВКА НЕВЫПЛАЧЕННЫХ НАЧИСЛЕНИЙ</p>
         <p class="admin-config-note">Можно изменить начисление со статусом «доступно», пока оно не зарезервировано для выплаты. Каждое изменение требует причины и записывается в журнал.</p>
         <div id="admin-partner-accruals" class="admin-reports"></div>

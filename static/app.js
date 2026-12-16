@@ -359,6 +359,128 @@
     return form;
   }
 
+  function createPartnerRewardRuleForm(rule) {
+    const form = document.createElement("form");
+    form.className = "admin-config-form admin-partner-rule-form";
+    form.dataset.ruleId = rule ? String(rule.id) : "";
+    const heading = document.createElement("strong");
+    heading.className = "admin-config-title";
+    heading.textContent = rule
+      ? `Правило #${rule.id} · ${rule.city || "все города"}`
+      : "Новое правило";
+    form.appendChild(heading);
+    const dateField = (timestamp) => {
+      if (timestamp === null || timestamp === undefined) return "";
+      const date = new Date(Number(timestamp) * 1000);
+      return [
+        date.getUTCFullYear(),
+        String(date.getUTCMonth() + 1).padStart(2, "0"),
+        String(date.getUTCDate()).padStart(2, "0"),
+      ].join("-");
+    };
+    const fields = [
+      {
+        name: "ambassador_user_id",
+        label: "Telegram ID партнёра (пусто — все)",
+        type: "number",
+        min: 1,
+        value: rule ? rule.ambassador_user_id : "",
+        required: false,
+      },
+      {
+        name: "city",
+        label: "Город (пусто — все города)",
+        value: rule ? rule.city : "",
+        maxLength: 100,
+        required: false,
+      },
+      {
+        name: "discount_percent",
+        label: "Скидка, %",
+        type: "number",
+        min: 0,
+        max: 100,
+        value: rule ? rule.discount_percent : 15,
+      },
+      {
+        name: "reward_rubles",
+        label: "Вознаграждение, ₽",
+        type: "number",
+        min: 0,
+        max: 21474836.47,
+        step: "0.01",
+        value: rule ? (rule.reward_kopeks / 100).toFixed(2) : "0.00",
+      },
+      {
+        name: "valid_from",
+        label: "Действует с (необязательно)",
+        type: "date",
+        value: rule ? dateField(rule.valid_from) : "",
+        required: false,
+      },
+      {
+        name: "valid_until",
+        label: "Действует до (необязательно)",
+        type: "date",
+        value: rule ? dateField(rule.valid_until) : "",
+        required: false,
+      },
+      {
+        name: "first_payment_only",
+        label: "Применять к первому платежу",
+        type: "checkbox",
+        value: rule ? rule.first_payment_only : true,
+      },
+      {
+        name: "renewal_reward",
+        label: "Применять к продлению",
+        type: "checkbox",
+        value: rule ? rule.renewal_reward : false,
+      },
+      {
+        name: "active",
+        label: "Правило активно",
+        type: "checkbox",
+        value: rule ? rule.active : true,
+      },
+      {
+        name: "reason",
+        label: "Причина изменения",
+        value: "",
+        maxLength: 1000,
+      },
+    ];
+    fields.forEach((field) => {
+      const label = document.createElement("label");
+      label.className = field.type === "checkbox"
+        ? "admin-config-toggle"
+        : "admin-config-field";
+      const caption = document.createElement("span");
+      caption.textContent = field.label;
+      const input = document.createElement("input");
+      input.name = field.name;
+      input.type = field.type || "text";
+      if (input.type === "checkbox") {
+        input.checked = Boolean(field.value);
+      } else {
+        input.value = String(field.value ?? "");
+        if (field.min !== undefined) input.min = String(field.min);
+        if (field.max !== undefined) input.max = String(field.max);
+        if (field.step !== undefined) input.step = field.step;
+        if (field.maxLength !== undefined) input.maxLength = field.maxLength;
+        input.required = field.required !== false;
+      }
+      label.append(caption, input);
+      form.appendChild(label);
+    });
+    const save = document.createElement("button");
+    save.className = "text-button";
+    save.type = "submit";
+    save.textContent = rule ? "Сохранить правило" : "Создать правило";
+    form.appendChild(save);
+    return form;
+  }
+
   function renderAdminGamification(config) {
     const actions = {
       expense_added: "Добавлен расход",
@@ -582,6 +704,39 @@
       action.textContent = report.status === "active" ? "Скрыть сообщение" : "Восстановить";
       card.append(heading, meta, details, action);
       reportsContainer.appendChild(card);
+    });
+
+    const rulesContainer = $("admin-partner-rules");
+    rulesContainer.replaceChildren(
+      createPartnerRewardRuleForm(null),
+      ...(partnerOverview.reward_rules || []).map(createPartnerRewardRuleForm),
+    );
+
+    const reviewContainer = $("admin-partner-review");
+    reviewContainer.replaceChildren();
+    const reviewItems = partnerOverview.manual_review || [];
+    if (!reviewItems.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-note";
+      empty.textContent = "Нет начислений в очереди проверки.";
+      reviewContainer.appendChild(empty);
+    }
+    reviewItems.forEach((item) => {
+      const card = document.createElement("article");
+      card.className = "admin-report";
+      const heading = document.createElement("strong");
+      heading.textContent = `Начисление · ${item.payment_ref}`;
+      const meta = document.createElement("p");
+      meta.className = "admin-report-meta";
+      meta.textContent = `Партнёр Telegram ID ${item.ambassador_user_id} · клиент ${item.user_id} · ${item.city || "город не указан"} · ${item.status} · ${new Date(item.created_at * 1000).toLocaleString("ru-RU")}`;
+      const apply = document.createElement("button");
+      apply.className = "text-button";
+      apply.type = "button";
+      apply.dataset.reprocessAccrual = "true";
+      apply.dataset.paymentRef = item.payment_ref;
+      apply.textContent = "Применить активное правило";
+      card.append(heading, meta, apply);
+      reviewContainer.appendChild(card);
     });
 
     const accrualsContainer = $("admin-partner-accruals");
@@ -2393,6 +2548,83 @@
     loadAdminPanel().catch((error) => {
       $("admin-message").textContent = error.message || "Не удалось обновить данные.";
     });
+  });
+  $("admin-partner-rules").addEventListener("submit", async (event) => {
+    const form = event.target.closest("form[data-rule-id]");
+    if (!form) return;
+    event.preventDefault();
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    const dateToTimestamp = (value) => value
+      ? Math.floor(Date.parse(`${value}T00:00:00Z`) / 1000)
+      : null;
+    const value = (name) => form.elements[name].value;
+    const checked = (name) => form.elements[name].checked;
+    try {
+      const response = await fetch("/api/admin/partners", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save_reward_rule",
+          rule_id: form.dataset.ruleId ? Number(form.dataset.ruleId) : null,
+          ambassador_user_id: value("ambassador_user_id")
+            ? Number(value("ambassador_user_id"))
+            : null,
+          city: value("city"),
+          tariff: "subscription_30",
+          discount_percent: Number(value("discount_percent")),
+          reward_kopeks: Math.round(Number(value("reward_rubles")) * 100),
+          first_payment_only: checked("first_payment_only"),
+          renewal_reward: checked("renewal_reward"),
+          valid_from: dateToTimestamp(value("valid_from")),
+          valid_until: dateToTimestamp(value("valid_until")),
+          active: checked("active"),
+          reason: value("reason"),
+        }),
+      });
+      if (!response.ok) {
+        throw new Error((await response.text()) || "Не удалось сохранить правило.");
+      }
+      const result = await response.json();
+      $("admin-message").textContent = form.dataset.ruleId
+        ? `Правило №${result.reward_rule.id} обновлено.`
+        : `Правило №${result.reward_rule.id} создано.`;
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось сохранить правило.";
+      button.disabled = false;
+    }
+  });
+  $("admin-partner-review").addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-reprocess-accrual]");
+    if (!button) return;
+    if (!window.confirm(
+      "Применить к этому платежу подходящее активное правило? Если правила нет, начисление останется в очереди.",
+    )) return;
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      const response = await fetch("/api/admin/partners", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "reprocess_accrual",
+          payment_ref: button.dataset.paymentRef,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error((await response.text()) || "Не удалось проверить начисление.");
+      }
+      const result = await response.json();
+      $("admin-message").textContent = result.applied
+        ? "Правило применено; начисление доступно для выплаты."
+        : "Подходящее правило не найдено; начисление осталось в очереди.";
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось проверить начисление.";
+      button.disabled = false;
+    }
   });
   $("admin-partner-accruals").addEventListener("submit", async (event) => {
     const form = event.target.closest("form[data-payment-ref]");
