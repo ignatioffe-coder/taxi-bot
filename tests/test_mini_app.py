@@ -823,6 +823,90 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             [item["payment_ref"] for item in overview["manual_review"]],
         )
 
+    async def test_partner_payout_request_can_be_rejected_or_paid_once(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        database.assign_ambassador(123456, config.ADMIN_IDS[-1], True)
+        now = int(time.time())
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO partner_attributions (
+                        payment_ref, user_id, ambassador_user_id, promo_code,
+                        city, tariff, reward_kopeks, status, provider_payment_id,
+                        created_at, updated_at
+                    ) VALUES (
+                        'partner-payout-payment', 123456, 123456, 'PARTNER',
+                        'Москва', 'subscription_30', 35000, 'available',
+                        'provider-payout-payment', ?, ?
+                    )
+                    """,
+                    (now, now),
+                )
+
+        response = await self.client.post(
+            "/api/partner/payout",
+            headers=headers,
+        )
+        self.assertEqual(response.status, 200)
+        first_request = (await response.json())["payout"]
+        response = await self.client.post(
+            "/api/partner/payout",
+            headers=headers,
+        )
+        duplicate_request = (await response.json())["payout"]
+        self.assertEqual(duplicate_request["id"], first_request["id"])
+        dashboard = database.get_partner_dashboard(123456)
+        self.assertEqual(dashboard["available_balance_kopeks"], 0)
+        self.assertEqual(dashboard["processing_balance_kopeks"], 35000)
+
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": config.ADMIN_IDS[-1], "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        response = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json={
+                "action": "resolve_payout",
+                "payout_id": first_request["id"],
+                "status": "rejected",
+            },
+        )
+        self.assertEqual(response.status, 200)
+        dashboard = database.get_partner_dashboard(123456)
+        self.assertEqual(dashboard["available_balance_kopeks"], 35000)
+        self.assertEqual(dashboard["processing_balance_kopeks"], 0)
+
+        second_request = database.request_partner_payout(123456)
+        response = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json={
+                "action": "resolve_payout",
+                "payout_id": second_request["id"],
+                "status": "paid",
+            },
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual(
+            database.resolve_partner_payout(
+                second_request["id"],
+                "paid",
+                config.ADMIN_IDS[-1],
+            )["status"],
+            "paid",
+        )
+        dashboard = database.get_partner_dashboard(123456)
+        self.assertEqual(dashboard["available_balance_kopeks"], 0)
+        self.assertEqual(dashboard["paid_balance_kopeks"], 35000)
+
     async def test_gamification_awards_once_and_tracks_streak(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)
