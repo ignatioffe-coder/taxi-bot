@@ -881,6 +881,164 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dashboard["attributions"][0]["status"], "available")
         self.assertEqual(dashboard["attributions"][0]["reward_kopeks"], 25000)
 
+    async def test_admin_can_manage_partner_and_promo_statuses(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": config.ADMIN_IDS[-1], "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        added = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json={
+                "action": "assign_ambassador",
+                "user_id": 987654,
+                "active": True,
+            },
+        )
+        self.assertEqual(added.status, 200)
+        created = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json={
+                "action": "create_promo",
+                "ambassador_user_id": 987654,
+                "code": "MANAGE15",
+                "discount_percent": 15,
+            },
+        )
+        self.assertEqual(created.status, 200)
+
+        response = await self.client.get(
+            "/api/admin/partners",
+            headers=admin_headers,
+        )
+        overview = await response.json()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(overview["ambassadors"][0]["user_id"], 987654)
+        self.assertEqual(overview["promo_codes"][0]["code"], "MANAGE15")
+
+        updated = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json={
+                "action": "update_promo",
+                "code": "MANAGE15",
+                "discount_percent": 20,
+                "active": False,
+                "reason": "Промоакция завершена",
+            },
+        )
+        self.assertEqual(updated.status, 200)
+        self.assertFalse((await updated.json())["promo"]["active"])
+        deactivated = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json={
+                "action": "assign_ambassador",
+                "user_id": 987654,
+                "active": False,
+                "reason": "Партнёрство завершено",
+            },
+        )
+        self.assertEqual(deactivated.status, 200)
+        self.assertFalse((await deactivated.json())["ambassador"]["active"])
+        self.assertFalse(
+            database.get_partner_promo_preview("MANAGE15", 123456)["valid"]
+        )
+
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            audit_reason = conn.execute(
+                """
+                SELECT reason FROM partner_admin_actions
+                WHERE entity_type = 'promo_code' AND entity_id = 'MANAGE15'
+                  AND action = 'update'
+                """
+            ).fetchone()
+        self.assertEqual(audit_reason, ("Промоакция завершена",))
+
+        forbidden = await self.client.post(
+            "/api/admin/partners",
+            headers=headers,
+            json={
+                "action": "assign_ambassador",
+                "user_id": 987654,
+                "active": True,
+            },
+        )
+        self.assertEqual(forbidden.status, 403)
+
+    async def test_pending_payment_keeps_promo_snapshot_after_deactivation(self):
+        import database
+
+        ambassador_id = 987654
+        database.assign_ambassador(ambassador_id, config.ADMIN_IDS[0], True)
+        database.create_partner_promo_code(
+            ambassador_id,
+            "SNAPSHOT15",
+            15,
+            config.ADMIN_IDS[0],
+        )
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        database.save_yookassa_terms(123456)
+        payment = database.start_yookassa_payment(
+            123456,
+            promo_code="SNAPSHOT15",
+        )
+        self.assertEqual(payment["promo_ambassador_user_id"], ambassador_id)
+        self.assertEqual(payment["promo_discount_percent"], 15)
+
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": config.ADMIN_IDS[-1], "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        updated = await self.client.post(
+            "/api/admin/partners",
+            headers=admin_headers,
+            json={
+                "action": "update_promo",
+                "code": "SNAPSHOT15",
+                "discount_percent": 25,
+                "active": False,
+                "reason": "Акция завершена",
+            },
+        )
+        self.assertEqual(updated.status, 200)
+        database.assign_ambassador(
+            ambassador_id,
+            config.ADMIN_IDS[-1],
+            False,
+            "Партнёр отключён",
+        )
+        self.assertTrue(database.record_partner_accrual(
+            payment["payment_ref"],
+            "provider-snapshot-payment",
+            50000,
+            "initial",
+        ))
+        attribution = database.get_partner_dashboard(ambassador_id)["attributions"][0]
+        self.assertEqual(attribution["discount_amount_kopeks"], 7500)
+        self.assertEqual(attribution["status"], "waiting_confirmation")
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            owner_id = conn.execute(
+                """
+                SELECT ambassador_user_id FROM partner_attributions
+                WHERE payment_ref = ?
+                """,
+                (payment["payment_ref"],),
+            ).fetchone()[0]
+        self.assertEqual(owner_id, ambassador_id)
+
     async def test_partner_accrual_without_rule_waits_for_manual_review(self):
         import database
 

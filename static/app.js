@@ -313,6 +313,18 @@
     );
   }
 
+  async function savePartnerAdminAction(payload) {
+    const response = await fetch("/api/admin/partners", {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      throw new Error((await response.text()) || "Не удалось сохранить партнёра.");
+    }
+    return response.json();
+  }
+
   function createGamificationForm(kind, title, keyName, keyValue, fields) {
     const form = document.createElement("form");
     form.className = "admin-config-form";
@@ -655,6 +667,95 @@
     });
   }
 
+  function renderPartnerManagement(overview) {
+    const ambassadorsContainer = $("admin-ambassadors");
+    ambassadorsContainer.replaceChildren();
+    const ambassadors = overview.ambassadors || [];
+    if (!ambassadors.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-note";
+      empty.textContent = "Партнёры ещё не добавлены.";
+      ambassadorsContainer.appendChild(empty);
+    }
+    ambassadors.forEach((ambassador) => {
+      const card = document.createElement("article");
+      card.className = "admin-report";
+      const heading = document.createElement("strong");
+      const displayName = ambassador.display_name
+        ? ` · ${ambassador.display_name}`
+        : "";
+      heading.textContent = `Партнёр Telegram ID ${ambassador.user_id}${displayName}`;
+      const meta = document.createElement("p");
+      meta.className = "admin-report-meta";
+      meta.textContent = ambassador.active ? "Активен" : "Отключён";
+      const button = document.createElement("button");
+      button.className = "text-button";
+      button.type = "button";
+      button.dataset.ambassadorUserId = String(ambassador.user_id);
+      button.dataset.active = String(!ambassador.active);
+      button.textContent = ambassador.active ? "Отключить" : "Включить";
+      card.append(heading, meta, button);
+      ambassadorsContainer.appendChild(card);
+    });
+
+    const promosContainer = $("admin-partner-promos");
+    promosContainer.replaceChildren();
+    const promoCodes = overview.promo_codes || [];
+    if (!promoCodes.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-note";
+      empty.textContent = "Промокоды ещё не созданы.";
+      promosContainer.appendChild(empty);
+    }
+    promoCodes.forEach((promo) => {
+      const form = document.createElement("form");
+      form.className = "admin-config-form";
+      form.dataset.promoCode = promo.code;
+      const heading = document.createElement("strong");
+      heading.className = "admin-config-title";
+      heading.textContent =
+        `${promo.code} · партнёр Telegram ID ${promo.ambassador_user_id}`;
+      const discountLabel = document.createElement("label");
+      discountLabel.className = "admin-config-field";
+      discountLabel.textContent = "Скидка, %";
+      const discount = document.createElement("input");
+      discount.type = "number";
+      discount.name = "discount_percent";
+      discount.min = "0";
+      discount.max = "100";
+      discount.step = "1";
+      discount.required = true;
+      discount.value = String(promo.discount_percent);
+      discountLabel.appendChild(discount);
+      const activeLabel = document.createElement("label");
+      activeLabel.className = "admin-config-toggle";
+      const activeText = document.createElement("span");
+      activeText.textContent = promo.ambassador_active
+        ? "Промокод активен"
+        : "Промокод активен (партнёр отключён)";
+      const active = document.createElement("input");
+      active.type = "checkbox";
+      active.name = "active";
+      active.checked = Boolean(promo.active);
+      activeLabel.append(activeText, active);
+      const reasonLabel = document.createElement("label");
+      reasonLabel.className = "admin-config-field";
+      reasonLabel.textContent = "Причина изменения";
+      const reason = document.createElement("input");
+      reason.type = "text";
+      reason.name = "reason";
+      reason.maxLength = 500;
+      reason.required = true;
+      reasonLabel.appendChild(reason);
+      const save = document.createElement("button");
+      save.className = "text-button";
+      save.type = "submit";
+      save.textContent = "Сохранить промокод";
+      form.append(heading, discountLabel, activeLabel, reasonLabel, save);
+      promosContainer.appendChild(form);
+    });
+  }
+
   function renderAdminPanel(
     summary,
     reports,
@@ -684,6 +785,7 @@
       card.append(title, amount);
       metricsContainer.appendChild(card);
     });
+    renderPartnerManagement(partnerOverview);
 
     const quality = $("admin-forecast-quality");
     quality.replaceChildren();
@@ -2631,6 +2733,119 @@
     loadAdminPanel().catch((error) => {
       $("admin-message").textContent = error.message || "Не удалось обновить данные.";
     });
+  });
+  $("admin-ambassador-create").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    const reason = window.prompt("Укажите причину добавления партнёра.");
+    if (!reason || !reason.trim()) {
+      $("admin-message").textContent = "Для добавления партнёра нужна причина.";
+      return;
+    }
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      await savePartnerAdminAction({
+        action: "assign_ambassador",
+        user_id: Number(form.elements.user_id.value),
+        active: true,
+        reason: reason.trim(),
+      });
+      form.reset();
+      $("admin-message").textContent = "Партнёр активирован.";
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось добавить партнёра.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("admin-ambassadors").addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-ambassador-user-id]");
+    if (!button) return;
+    const active = button.dataset.active === "true";
+    if (
+      !active
+      && !window.confirm(
+        "Отключить партнёра? Уже начатые оплаты сохранят условия промокода.",
+      )
+    ) return;
+    const reason = window.prompt(
+      active ? "Укажите причину активации партнёра." : "Укажите причину отключения партнёра.",
+    );
+    if (!reason || !reason.trim()) {
+      $("admin-message").textContent = "Для изменения статуса нужна причина.";
+      return;
+    }
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      await savePartnerAdminAction({
+        action: "assign_ambassador",
+        user_id: Number(button.dataset.ambassadorUserId),
+        active,
+        reason: reason.trim(),
+      });
+      $("admin-message").textContent = active
+        ? "Партнёр активирован."
+        : "Партнёр отключён.";
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось изменить партнёра.";
+      button.disabled = false;
+    }
+  });
+  $("admin-promo-create").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      await savePartnerAdminAction({
+        action: "create_promo",
+        ambassador_user_id: Number(form.elements.ambassador_user_id.value),
+        code: form.elements.code.value,
+        discount_percent: Number(form.elements.discount_percent.value),
+      });
+      form.reset();
+      $("admin-message").textContent = "Промокод создан.";
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось создать промокод.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("admin-partner-promos").addEventListener("submit", async (event) => {
+    const form = event.target.closest("form[data-promo-code]");
+    if (!form) return;
+    event.preventDefault();
+    const active = form.elements.active.checked;
+    if (
+      !active
+      && !window.confirm(
+        "Отключить промокод? Начатые оплаты не изменятся.",
+      )
+    ) return;
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      await savePartnerAdminAction({
+        action: "update_promo",
+        code: form.dataset.promoCode,
+        discount_percent: Number(form.elements.discount_percent.value),
+        active,
+        reason: form.elements.reason.value,
+      });
+      $("admin-message").textContent = "Настройки промокода сохранены.";
+      await loadAdminPanel();
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось изменить промокод.";
+      button.disabled = false;
+    }
   });
   $("admin-partner-register-form").addEventListener("submit", async (event) => {
     event.preventDefault();

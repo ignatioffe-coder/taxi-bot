@@ -683,6 +683,8 @@ def init_db():
                 CHECK (status IN ('pending', 'waiting_for_capture', 'succeeded', 'canceled')),
             confirmation_url TEXT NOT NULL DEFAULT '',
             promo_code TEXT NOT NULL DEFAULT '',
+            promo_ambassador_user_id INTEGER,
+            promo_discount_percent INTEGER,
             applied_at INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
@@ -701,6 +703,16 @@ def init_db():
         cursor.execute(
             "ALTER TABLE yookassa_payments "
             "ADD COLUMN promo_code TEXT NOT NULL DEFAULT ''"
+        )
+    if "promo_ambassador_user_id" not in payment_columns:
+        cursor.execute(
+            "ALTER TABLE yookassa_payments "
+            "ADD COLUMN promo_ambassador_user_id INTEGER"
+        )
+    if "promo_discount_percent" not in payment_columns:
+        cursor.execute(
+            "ALTER TABLE yookassa_payments "
+            "ADD COLUMN promo_discount_percent INTEGER"
         )
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_yookassa_payments_user_status
@@ -725,6 +737,24 @@ def init_db():
             updated_at INTEGER NOT NULL
         )
     """)
+    cursor.execute(
+        """
+        UPDATE yookassa_payments
+        SET promo_ambassador_user_id = (
+                SELECT ambassador_user_id FROM partner_promo_codes
+                WHERE code = yookassa_payments.promo_code
+            ),
+            promo_discount_percent = (
+                SELECT discount_percent FROM partner_promo_codes
+                WHERE code = yookassa_payments.promo_code
+            )
+        WHERE promo_code <> '' AND promo_ambassador_user_id IS NULL
+          AND EXISTS (
+              SELECT 1 FROM partner_promo_codes
+              WHERE code = yookassa_payments.promo_code
+          )
+        """
+    )
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS partner_reward_rules (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -951,10 +981,27 @@ def assign_ambassador(
     user_id: int,
     admin_user_id: int,
     active: bool = True,
+    reason: str = "",
 ) -> Dict:
+    if type(user_id) is not int or user_id <= 0:
+        raise ValueError("user_id must be a positive integer")
+    if type(admin_user_id) is not int or admin_user_id <= 0:
+        raise ValueError("Invalid administrator")
+    if type(active) is not bool:
+        raise ValueError("active must be a boolean")
+    if not isinstance(reason, str) or len(reason) > 500:
+        raise ValueError("reason must contain at most 500 characters")
     now = int(time.time())
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute(
+            "SELECT * FROM ambassadors WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        if old and bool(old["active"]) == active:
+            conn.commit()
+            return dict(old)
         with conn:
             conn.execute(
                 """
@@ -971,12 +1018,15 @@ def assign_ambassador(
                 INSERT INTO partner_admin_actions (
                     admin_user_id, action, entity_type, entity_id,
                     old_value, new_value, reason, created_at
-                ) VALUES (?, 'assign', 'ambassador', ?, '', ?, '', ?)
+                ) VALUES (?, ?, 'ambassador', ?, ?, ?, ?, ?)
                 """,
                 (
                     admin_user_id,
+                    "activate" if active else "deactivate",
                     str(user_id),
+                    json.dumps(dict(old) if old else {}, ensure_ascii=False),
                     json.dumps({"active": active}, ensure_ascii=False),
+                    reason.strip(),
                     now,
                 ),
             )
@@ -993,46 +1043,146 @@ def create_partner_promo_code(
     discount_percent: int,
     admin_user_id: int,
 ) -> Dict:
+    if type(ambassador_user_id) is not int or ambassador_user_id <= 0:
+        raise ValueError("Invalid ambassador")
+    if not isinstance(code, str):
+        raise ValueError("Promo code must be a string")
     code = code.strip().upper()
     if not 3 <= len(code) <= 40:
         raise ValueError("Promo code must contain 3 to 40 characters")
-    if not 0 <= discount_percent <= 100:
+    if type(discount_percent) is not int or not 0 <= discount_percent <= 100:
         raise ValueError("Discount percent must be from 0 to 100")
+    if type(admin_user_id) is not int or admin_user_id <= 0:
+        raise ValueError("Invalid administrator")
     now = int(time.time())
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
-        with conn:
-            conn.execute(
-                """
-                INSERT INTO partner_promo_codes (
-                    code, ambassador_user_id, discount_percent,
-                    active, created_at, updated_at
-                ) VALUES (?, ?, ?, 1, ?, ?)
-                """,
-                (code, ambassador_user_id, discount_percent, now, now),
-            )
-            conn.execute(
-                """
-                INSERT INTO partner_admin_actions (
-                    admin_user_id, action, entity_type, entity_id,
-                    old_value, new_value, reason, created_at
-                ) VALUES (?, 'create', 'promo_code', ?, '', ?, '', ?)
-                """,
-                (
-                    admin_user_id,
-                    code,
-                    json.dumps({
-                        "ambassador_user_id": ambassador_user_id,
-                        "discount_percent": discount_percent,
-                    }, ensure_ascii=False),
-                    now,
-                ),
-            )
-            row = conn.execute(
-                "SELECT * FROM partner_promo_codes WHERE code = ?",
-                (code,),
-            ).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        ambassador = conn.execute(
+            "SELECT active FROM ambassadors WHERE user_id = ?",
+            (ambassador_user_id,),
+        ).fetchone()
+        if not ambassador or not ambassador["active"]:
+            conn.rollback()
+            raise ValueError("Promo code requires an active ambassador")
+        conn.execute(
+            """
+            INSERT INTO partner_promo_codes (
+                code, ambassador_user_id, discount_percent,
+                active, created_at, updated_at
+            ) VALUES (?, ?, ?, 1, ?, ?)
+            """,
+            (code, ambassador_user_id, discount_percent, now, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO partner_admin_actions (
+                admin_user_id, action, entity_type, entity_id,
+                old_value, new_value, reason, created_at
+            ) VALUES (?, 'create', 'promo_code', ?, '', ?, '', ?)
+            """,
+            (
+                admin_user_id,
+                code,
+                json.dumps({
+                    "ambassador_user_id": ambassador_user_id,
+                    "discount_percent": discount_percent,
+                }, ensure_ascii=False),
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM partner_promo_codes WHERE code = ?",
+            (code,),
+        ).fetchone()
+        conn.commit()
     return dict(row)
+
+
+def update_partner_promo_code(
+    code: str,
+    discount_percent: int,
+    active: bool,
+    admin_user_id: int,
+    reason: str,
+) -> Dict:
+    if not isinstance(code, str):
+        raise ValueError("Promo code must be a string")
+    code = code.strip().upper()
+    if not 3 <= len(code) <= 40:
+        raise ValueError("Promo code must contain 3 to 40 characters")
+    if type(discount_percent) is not int or not 0 <= discount_percent <= 100:
+        raise ValueError("Discount percent must be from 0 to 100")
+    if type(active) is not bool:
+        raise ValueError("active must be a boolean")
+    if type(admin_user_id) is not int or admin_user_id <= 0:
+        raise ValueError("Invalid administrator")
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+        raise ValueError("A reason of up to 500 characters is required")
+
+    now = int(time.time())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute(
+            """
+            SELECT promo.*, ambassador.active AS ambassador_active
+            FROM partner_promo_codes AS promo
+            JOIN ambassadors AS ambassador
+              ON ambassador.user_id = promo.ambassador_user_id
+            WHERE promo.code = ?
+            """,
+            (code,),
+        ).fetchone()
+        if not old:
+            conn.rollback()
+            raise ValueError("Partner promo code not found")
+        if active and not old["ambassador_active"]:
+            conn.rollback()
+            raise ValueError("Activate the ambassador before enabling this promo code")
+
+        changed = (
+            int(old["discount_percent"]) != discount_percent
+            or bool(old["active"]) != active
+        )
+        if not changed:
+            conn.commit()
+            result = dict(old)
+            result["changed"] = False
+            return result
+
+        conn.execute(
+            """
+            UPDATE partner_promo_codes
+            SET discount_percent = ?, active = ?, updated_at = ?
+            WHERE code = ?
+            """,
+            (discount_percent, int(active), now, code),
+        )
+        new = conn.execute(
+            "SELECT * FROM partner_promo_codes WHERE code = ?",
+            (code,),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO partner_admin_actions (
+                admin_user_id, action, entity_type, entity_id,
+                old_value, new_value, reason, created_at
+            ) VALUES (?, 'update', 'promo_code', ?, ?, ?, ?, ?)
+            """,
+            (
+                admin_user_id,
+                code,
+                json.dumps(dict(old), ensure_ascii=False),
+                json.dumps(dict(new), ensure_ascii=False),
+                reason.strip(),
+                now,
+            ),
+        )
+        conn.commit()
+    result = dict(new)
+    result["changed"] = True
+    return result
 
 
 def save_partner_reward_rule(
@@ -1244,18 +1394,27 @@ def record_partner_accrual(
         if existing:
             conn.commit()
             return True
-        promo = conn.execute(
-            """
-            SELECT p.*, a.active AS ambassador_active
-            FROM partner_promo_codes AS p
-            JOIN ambassadors AS a ON a.user_id = p.ambassador_user_id
-            WHERE p.code = ? AND p.active = 1
-            """,
-            (payment["promo_code"],),
-        ).fetchone()
-        if not promo or not promo["ambassador_active"]:
-            conn.commit()
-            return False
+        if (
+            payment["promo_ambassador_user_id"] is not None
+            and payment["promo_discount_percent"] is not None
+        ):
+            promo = {
+                "ambassador_user_id": payment["promo_ambassador_user_id"],
+                "discount_percent": payment["promo_discount_percent"],
+            }
+        else:
+            promo = conn.execute(
+                """
+                SELECT p.*, a.active AS ambassador_active
+                FROM partner_promo_codes AS p
+                JOIN ambassadors AS a ON a.user_id = p.ambassador_user_id
+                WHERE p.code = ? AND p.active = 1
+                """,
+                (payment["promo_code"],),
+            ).fetchone()
+            if not promo or not promo["ambassador_active"]:
+                conn.commit()
+                return False
         if int(promo["ambassador_user_id"]) == int(payment["user_id"]):
             conn.commit()
             return False
@@ -1760,6 +1919,37 @@ def get_partner_dashboard(ambassador_user_id: int) -> Dict:
 def get_partner_admin_overview() -> Dict:
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
+        ambassadors = conn.execute(
+            """
+            SELECT ambassador.user_id, ambassador.active,
+                   ambassador.created_at, ambassador.updated_at,
+                   COALESCE(
+                       NULLIF(user.preferred_name, ''),
+                       NULLIF(user.first_name, ''),
+                       NULLIF(user.username, ''),
+                       ''
+                   ) AS display_name
+            FROM ambassadors AS ambassador
+            LEFT JOIN users AS user ON user.user_id = ambassador.user_id
+            ORDER BY ambassador.active DESC, ambassador.user_id
+            """
+        ).fetchall()
+        promo_codes = conn.execute(
+            """
+            SELECT promo.*, ambassador.active AS ambassador_active,
+                   COALESCE(
+                       NULLIF(user.preferred_name, ''),
+                       NULLIF(user.first_name, ''),
+                       NULLIF(user.username, ''),
+                       ''
+                   ) AS ambassador_name
+            FROM partner_promo_codes AS promo
+            JOIN ambassadors AS ambassador
+              ON ambassador.user_id = promo.ambassador_user_id
+            LEFT JOIN users AS user ON user.user_id = promo.ambassador_user_id
+            ORDER BY promo.active DESC, promo.code
+            """
+        ).fetchall()
         rules = conn.execute(
             """
             SELECT * FROM partner_reward_rules
@@ -1796,6 +1986,8 @@ def get_partner_admin_overview() -> Dict:
             """
         ).fetchall()
     return {
+        "ambassadors": [dict(row) for row in ambassadors],
+        "promo_codes": [dict(row) for row in promo_codes],
         "reward_rules": [dict(row) for row in rules],
         "manual_review": [dict(row) for row in manual_review],
         "correctable_accruals": [
@@ -2696,6 +2888,9 @@ def start_yookassa_payment(
     current_time = int(time.time()) if now is None else now
     if kind not in {"initial", "renewal"}:
         raise ValueError("Unsupported payment type")
+    if not isinstance(promo_code, str) or len(promo_code) > 40:
+        raise ValueError("Invalid promo code")
+    normalized_promo_code = promo_code.strip().upper()
 
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
@@ -2713,6 +2908,7 @@ def start_yookassa_payment(
             raise ValueError("Subscription terms have not been accepted")
 
         paid_until, _, saved_method_id, auto_renew = subscription
+        promo = None
         if kind == "initial":
             pending = conn.execute(
                 """
@@ -2724,8 +2920,34 @@ def start_yookassa_payment(
                 (user_id,),
             ).fetchone()
             if pending:
+                if (
+                    normalized_promo_code
+                    and pending["promo_code"] != normalized_promo_code
+                ):
+                    conn.rollback()
+                    raise ValueError(
+                        "A pending payment already exists with another promo code"
+                    )
                 conn.commit()
                 return dict(pending)
+            if normalized_promo_code:
+                promo = conn.execute(
+                    """
+                    SELECT promo.ambassador_user_id, promo.discount_percent
+                    FROM partner_promo_codes AS promo
+                    JOIN ambassadors AS ambassador
+                      ON ambassador.user_id = promo.ambassador_user_id
+                    WHERE promo.code = ? AND promo.active = 1
+                      AND ambassador.active = 1
+                    """,
+                    (normalized_promo_code,),
+                ).fetchone()
+                if not promo:
+                    conn.rollback()
+                    raise ValueError("Promo code is inactive or not found")
+                if int(promo["ambassador_user_id"]) == int(user_id):
+                    conn.rollback()
+                    raise ValueError("A partner cannot use their own promo code")
             if paid_until > current_time and auto_renew:
                 conn.rollback()
                 raise ValueError("Subscription is already active with auto-renewal")
@@ -2763,9 +2985,10 @@ def start_yookassa_payment(
             """
             INSERT INTO yookassa_payments (
                 payment_ref, user_id, kind, idempotence_key, payment_method_id,
-                period_start, promo_code, status, created_at, updated_at
+                period_start, promo_code, promo_ambassador_user_id,
+                promo_discount_percent, status, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
             """,
             (
                 payment_ref,
@@ -2774,7 +2997,9 @@ def start_yookassa_payment(
                 idempotence_key,
                 method_id,
                 period_start,
-                promo_code.strip().upper(),
+                normalized_promo_code if kind == "initial" else "",
+                promo["ambassador_user_id"] if promo else None,
+                promo["discount_percent"] if promo else None,
                 current_time,
                 current_time,
             ),
