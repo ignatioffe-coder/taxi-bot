@@ -126,6 +126,7 @@ async def api_rate_limit_middleware(
     if not request.path.startswith("/api/") or request.path in {
         "/api/map-config",
         "/api/yookassa/webhook",
+        "/api/news",
     }:
         return await handler(request)
 
@@ -1294,6 +1295,172 @@ async def admin_reports(request: web.Request) -> web.Response:
     )
 
 
+async def get_news(request: web.Request) -> web.Response:
+    kind = request.query.get("kind", "news")
+    work_type = request.query.get("work_type")
+    category_slug = request.query.get("category") or None
+    try:
+        categories = await asyncio.to_thread(database.get_news_categories)
+        posts = await asyncio.to_thread(
+            database.get_news_posts,
+            kind,
+            work_type,
+            category_slug,
+        )
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc))
+    return web.json_response({
+        "categories": categories,
+        "posts": posts,
+    })
+
+
+async def submit_news(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Request body must be a JSON object")
+    title = payload.get("title")
+    summary = payload.get("summary")
+    category_slug = payload.get("category_slug")
+    source_url = payload.get("source_url", "")
+    image_url = payload.get("image_url", "")
+    if not isinstance(title, str) or not 5 <= len(title.strip()) <= 150:
+        raise web.HTTPBadRequest(text="title must contain 5 to 150 characters")
+    if not isinstance(summary, str) or not 10 <= len(summary.strip()) <= 4000:
+        raise web.HTTPBadRequest(text="summary must contain 10 to 4000 characters")
+    if not isinstance(category_slug, str) or not category_slug:
+        raise web.HTTPBadRequest(text="Choose a news category")
+    if not isinstance(source_url, str) or len(source_url) > 1000:
+        raise web.HTTPBadRequest(text="Invalid source_url")
+    if not isinstance(image_url, str) or len(image_url) > 1000:
+        raise web.HTTPBadRequest(text="Invalid image_url")
+    submission = await asyncio.to_thread(
+        database.submit_news,
+        user["id"],
+        title.strip(),
+        summary.strip(),
+        category_slug,
+        source_url.strip(),
+        image_url.strip(),
+    )
+    return web.json_response({"submitted": True, "submission": submission})
+
+
+async def admin_news(request: web.Request) -> web.Response:
+    admin = _admin_user(request)
+    action = request.method
+    if action == "GET":
+        submissions = await asyncio.to_thread(database.get_pending_news_submissions)
+        categories = await asyncio.to_thread(database.get_news_categories, False)
+        return web.json_response({
+            "submissions": submissions,
+            "categories": categories,
+        })
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Request body must be a JSON object")
+    if payload.get("action") == "upsert_category":
+        slug = payload.get("slug")
+        title = payload.get("title")
+        audience = payload.get("audience")
+        sort_order = payload.get("sort_order", 0)
+        active = payload.get("active", True)
+        if (
+            not isinstance(slug, str)
+            or not isinstance(title, str)
+            or not isinstance(audience, str)
+            or not isinstance(sort_order, int)
+            or not isinstance(active, bool)
+        ):
+            raise web.HTTPBadRequest(text="Invalid news category payload")
+        try:
+            category = await asyncio.to_thread(
+                database.upsert_news_category,
+                slug.strip(),
+                title.strip(),
+                audience,
+                sort_order,
+                active,
+                admin["id"],
+            )
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        return web.json_response({"saved": True, "category": category})
+    if payload.get("action") == "create_post":
+        kind = payload.get("kind")
+        title = payload.get("title")
+        summary = payload.get("summary", "")
+        body = payload.get("body", "")
+        category_slug = payload.get("category_slug", "general")
+        source_name = payload.get("source_name", "")
+        source_url = payload.get("source_url", "")
+        image_url = payload.get("image_url", "")
+        relevant_profiles = payload.get("relevant_profiles", [])
+        publish = payload.get("publish", False)
+        if (
+            not isinstance(kind, str)
+            or not isinstance(title, str)
+            or not isinstance(summary, str)
+            or not isinstance(body, str)
+            or not isinstance(category_slug, str)
+            or not isinstance(source_name, str)
+            or not isinstance(source_url, str)
+            or not isinstance(image_url, str)
+            or not isinstance(relevant_profiles, list)
+            or not isinstance(publish, bool)
+        ):
+            raise web.HTTPBadRequest(text="Invalid news post payload")
+        if not 3 <= len(title.strip()) <= 150:
+            raise web.HTTPBadRequest(text="title must contain 3 to 150 characters")
+        try:
+            post = await asyncio.to_thread(
+                database.create_news_post,
+                admin["id"],
+                kind,
+                title.strip(),
+                summary.strip(),
+                body.strip(),
+                category_slug,
+                source_name.strip(),
+                source_url.strip(),
+                image_url.strip(),
+                relevant_profiles,
+                publish,
+            )
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        return web.json_response({"saved": True, "post": post})
+    if "submission_id" in payload:
+        submission_id = payload["submission_id"]
+        status = payload.get("status")
+        comment = payload.get("moderator_comment", "")
+        if not isinstance(submission_id, int) or not isinstance(status, str):
+            raise web.HTTPBadRequest(text="Invalid moderation payload")
+        if not isinstance(comment, str) or len(comment) > 1000:
+            raise web.HTTPBadRequest(text="Invalid moderator comment")
+        try:
+            submission = await asyncio.to_thread(
+                database.moderate_news_submission,
+                admin["id"],
+                submission_id,
+                status,
+                comment.strip(),
+            )
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        if not submission:
+            raise web.HTTPNotFound(text="Submission not found")
+        return web.json_response({"updated": True, "submission": submission})
+    raise web.HTTPBadRequest(text="Unsupported admin news action")
+
+
 async def moderate_driver_report(request: web.Request) -> web.Response:
     _admin_user(request)
     try:
@@ -1390,6 +1557,10 @@ def create_app() -> web.Application:
     app.router.add_post("/api/goals/deactivate", deactivate_work_goal)
     app.router.add_get("/api/reports", get_driver_reports)
     app.router.add_post("/api/reports", submit_driver_report)
+    app.router.add_get("/api/news", get_news)
+    app.router.add_post("/api/news/submissions", submit_news)
+    app.router.add_get("/api/admin/news", admin_news)
+    app.router.add_post("/api/admin/news", admin_news)
     app.router.add_get("/api/admin/summary", admin_summary)
     app.router.add_get("/api/admin/reports", admin_reports)
     app.router.add_patch(

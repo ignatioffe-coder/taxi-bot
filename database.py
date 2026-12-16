@@ -182,6 +182,82 @@ def init_db():
         ON work_shifts (user_id, work_type, started_at)
     """)
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS news_categories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            slug TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            audience TEXT NOT NULL DEFAULT 'all'
+                CHECK (audience IN ('all', 'taxi', 'courier')),
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            active INTEGER NOT NULL DEFAULT 1
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS news_posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL DEFAULT 'news'
+                CHECK (kind IN ('news', 'update')),
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            category_slug TEXT NOT NULL DEFAULT 'general',
+            source_name TEXT NOT NULL DEFAULT '',
+            source_url TEXT NOT NULL DEFAULT '',
+            image_url TEXT NOT NULL DEFAULT '',
+            relevant_profiles TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'draft'
+                CHECK (status IN ('draft', 'published', 'archived')),
+            published_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS news_submissions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            category_slug TEXT NOT NULL,
+            source_url TEXT NOT NULL DEFAULT '',
+            image_url TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'approved', 'rejected', 'revision')),
+            moderator_comment TEXT NOT NULL DEFAULT '',
+            post_id INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS news_admin_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            admin_user_id INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id INTEGER,
+            old_value TEXT NOT NULL DEFAULT '',
+            new_value TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+    """)
+    for slug, title, audience, sort_order in (
+        ("general", "Общее", "all", 10),
+        ("taxi", "Такси", "taxi", 20),
+        ("courier", "Доставка", "courier", 30),
+        ("rules", "Правила и документы", "all", 40),
+        ("services", "Службы и агрегаторы", "all", 50),
+    ):
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO news_categories
+                (slug, title, audience, sort_order, active)
+            VALUES (?, ?, ?, ?, 1)
+            """,
+            (slug, title, audience, sort_order),
+        )
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS active_work_shifts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
@@ -2113,6 +2189,335 @@ def set_driver_report_status(report_id: int, status: str) -> bool:
                 (status, report_id),
             )
     return cursor.rowcount == 1
+
+
+def get_news_categories(active_only: bool = True) -> List[Dict]:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        query = """
+            SELECT slug, title, audience, sort_order, active
+            FROM news_categories
+        """
+        params: tuple = ()
+        if active_only:
+            query += " WHERE active = 1"
+        query += " ORDER BY sort_order, title"
+        rows = conn.execute(query, params).fetchall()
+    return [dict(row) for row in rows]
+
+
+def upsert_news_category(
+    slug: str,
+    title: str,
+    audience: str,
+    sort_order: int,
+    active: bool,
+    admin_user_id: int,
+) -> Dict:
+    if audience not in {"all", "taxi", "courier"}:
+        raise ValueError("Unsupported news audience")
+    if not slug or len(slug) > 80:
+        raise ValueError("Invalid category slug")
+    now = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        with conn:
+            old = conn.execute(
+                "SELECT * FROM news_categories WHERE slug = ?",
+                (slug,),
+            ).fetchone()
+            conn.execute(
+                """
+                INSERT INTO news_categories
+                    (slug, title, audience, sort_order, active)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(slug) DO UPDATE SET
+                    title = excluded.title,
+                    audience = excluded.audience,
+                    sort_order = excluded.sort_order,
+                    active = excluded.active
+                """,
+                (slug, title, audience, sort_order, int(active)),
+            )
+            conn.execute(
+                """
+                INSERT INTO news_admin_actions (
+                    admin_user_id, action, entity_type, entity_id,
+                    old_value, new_value, reason, created_at
+                ) VALUES (?, 'upsert', 'news_category', NULL, ?, ?, '', ?)
+                """,
+                (
+                    admin_user_id,
+                    json.dumps(dict(old), ensure_ascii=False) if old else "",
+                    json.dumps({
+                        "slug": slug,
+                        "title": title,
+                        "audience": audience,
+                        "sort_order": sort_order,
+                        "active": active,
+                    }, ensure_ascii=False),
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM news_categories WHERE slug = ?",
+                (slug,),
+            ).fetchone()
+    return dict(row)
+
+
+def get_news_posts(
+    kind: str = "news",
+    work_type: str | None = None,
+    category_slug: str | None = None,
+    limit: int = 30,
+) -> List[Dict]:
+    if kind not in {"news", "update"}:
+        raise ValueError("Unsupported news kind")
+    if work_type not in {None, "taxi", "courier"}:
+        raise ValueError("Unsupported work type")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        clauses = ["kind = ?", "status = 'published'"]
+        params: list = [kind]
+        if category_slug:
+            clauses.append("category_slug = ?")
+            params.append(category_slug)
+        query = """
+            SELECT id, kind, title, summary, body, category_slug,
+                   source_name, source_url, image_url, relevant_profiles,
+                   published_at, created_at
+            FROM news_posts
+            WHERE """ + " AND ".join(clauses) + """
+            ORDER BY COALESCE(published_at, created_at) DESC
+            LIMIT ?
+        """
+        params.append(max(1, min(limit, 100)))
+        rows = conn.execute(query, params).fetchall()
+    posts = []
+    for row in rows:
+        post = dict(row)
+        try:
+            relevant = json.loads(post["relevant_profiles"] or "[]")
+        except json.JSONDecodeError:
+            relevant = []
+        if work_type and relevant and work_type not in relevant:
+            continue
+        post["relevant_profiles"] = relevant
+        posts.append(post)
+    return posts
+
+
+def create_news_post(
+    admin_user_id: int,
+    kind: str,
+    title: str,
+    summary: str,
+    body: str,
+    category_slug: str,
+    source_name: str = "",
+    source_url: str = "",
+    image_url: str = "",
+    relevant_profiles: List[str] | None = None,
+    publish: bool = False,
+) -> Dict:
+    if kind not in {"news", "update"}:
+        raise ValueError("Unsupported news kind")
+    if relevant_profiles is not None and any(
+        profile not in {"taxi", "courier"} for profile in relevant_profiles
+    ):
+        raise ValueError("Unsupported relevant profile")
+    now = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        with conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO news_posts (
+                    kind, title, summary, body, category_slug, source_name,
+                    source_url, image_url, relevant_profiles, status,
+                    published_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    kind,
+                    title,
+                    summary,
+                    body,
+                    category_slug,
+                    source_name,
+                    source_url,
+                    image_url,
+                    json.dumps(relevant_profiles or [], ensure_ascii=False),
+                    "published" if publish else "draft",
+                    now if publish else None,
+                    now,
+                    now,
+                ),
+            )
+            post_id = cursor.lastrowid
+            conn.execute(
+                """
+                INSERT INTO news_admin_actions (
+                    admin_user_id, action, entity_type, entity_id,
+                    old_value, new_value, reason, created_at
+                ) VALUES (?, 'create', 'news_post', ?, '', ?, '', ?)
+                """,
+                (
+                    admin_user_id,
+                    post_id,
+                    json.dumps({
+                        "kind": kind,
+                        "title": title,
+                        "status": "published" if publish else "draft",
+                    }, ensure_ascii=False),
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM news_posts WHERE id = ?",
+                (post_id,),
+            ).fetchone()
+    post = dict(row)
+    post["relevant_profiles"] = json.loads(post["relevant_profiles"] or "[]")
+    return post
+
+
+def submit_news(
+    user_id: int,
+    title: str,
+    summary: str,
+    category_slug: str,
+    source_url: str = "",
+    image_url: str = "",
+) -> Dict:
+    now = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        with conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO news_submissions (
+                    user_id, title, summary, category_slug, source_url,
+                    image_url, status, moderator_comment, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', '', ?, ?)
+                """,
+                (
+                    user_id,
+                    title,
+                    summary,
+                    category_slug,
+                    source_url,
+                    image_url,
+                    now,
+                    now,
+                ),
+            )
+            submission_id = cursor.lastrowid
+            row = conn.execute(
+                "SELECT * FROM news_submissions WHERE id = ?",
+                (submission_id,),
+            ).fetchone()
+    return dict(row)
+
+
+def moderate_news_submission(
+    admin_user_id: int,
+    submission_id: int,
+    status: str,
+    moderator_comment: str = "",
+) -> Dict | None:
+    if status not in {"approved", "rejected", "revision"}:
+        raise ValueError("Unsupported submission status")
+    now = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        submission = conn.execute(
+            "SELECT * FROM news_submissions WHERE id = ?",
+            (submission_id,),
+        ).fetchone()
+        if not submission:
+            conn.rollback()
+            return None
+        post_id = submission["post_id"]
+        if status == "approved" and post_id is None:
+            cursor = conn.execute(
+                """
+                INSERT INTO news_posts (
+                    kind, title, summary, body, category_slug, source_name,
+                    source_url, image_url, relevant_profiles, status,
+                    published_at, created_at, updated_at
+                ) VALUES ('news', ?, ?, ?, ?, 'Пользовательское предложение',
+                          ?, ?, '[]', 'published', ?, ?, ?)
+                """,
+                (
+                    submission["title"],
+                    submission["summary"],
+                    submission["summary"],
+                    submission["category_slug"],
+                    submission["source_url"],
+                    submission["image_url"],
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            post_id = cursor.lastrowid
+        conn.execute(
+            """
+            UPDATE news_submissions
+            SET status = ?, moderator_comment = ?, post_id = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (status, moderator_comment, post_id, now, submission_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO news_admin_actions (
+                admin_user_id, action, entity_type, entity_id,
+                old_value, new_value, reason, created_at
+            ) VALUES (?, 'moderate', 'news_submission', ?, ?, ?, ?, ?)
+            """,
+            (
+                admin_user_id,
+                submission_id,
+                json.dumps({
+                    "status": submission["status"],
+                    "comment": submission["moderator_comment"],
+                }, ensure_ascii=False),
+                json.dumps({
+                    "status": status,
+                    "comment": moderator_comment,
+                    "post_id": post_id,
+                }, ensure_ascii=False),
+                "moderation",
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM news_submissions WHERE id = ?",
+            (submission_id,),
+        ).fetchone()
+    return dict(row)
+
+
+def get_pending_news_submissions(limit: int = 50) -> List[Dict]:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """
+            SELECT s.*, u.preferred_name
+            FROM news_submissions AS s
+            LEFT JOIN users AS u ON u.user_id = s.user_id
+            WHERE s.status = 'pending'
+            ORDER BY s.created_at DESC
+            LIMIT ?
+            """,
+            (max(1, min(limit, 100)),),
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def get_admin_summary(now: int | None = None) -> Dict:

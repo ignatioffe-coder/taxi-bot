@@ -57,6 +57,8 @@
   let watchedDistricts = [];
   let paymentInProgress = false;
   let activeShift = null;
+  let newsKind = "news";
+  let newsCategory = "";
 
   if (tg) {
     tg.ready();
@@ -442,6 +444,9 @@
     }
     if (view === "diary" && hasTelegramAuth) {
       Promise.all([loadDiaryGoals(), loadActiveShift()]).catch(showError);
+    }
+    if (view === "news") {
+      loadNews().catch(showError);
     }
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -1594,6 +1599,77 @@
     return data.goals;
   }
 
+  async function loadNews() {
+    const params = new URLSearchParams({ kind: newsKind });
+    if (workType) params.set("work_type", workType);
+    if (newsCategory) params.set("category", newsCategory);
+    const response = await api(`/api/news?${params}`);
+    const data = await response.json();
+    const filter = $("news-category-filter");
+    filter.replaceChildren();
+    $("news-submit-category").replaceChildren();
+    const allButton = document.createElement("button");
+    allButton.type = "button";
+    allButton.className = `horizon-button${newsCategory === "" ? " active" : ""}`;
+    allButton.textContent = "Все";
+    allButton.addEventListener("click", () => {
+      newsCategory = "";
+      loadNews().catch(showError);
+    });
+    filter.appendChild(allButton);
+    data.categories.forEach((category) => {
+      if (category.audience !== "all" && category.audience !== workType) return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `horizon-button${newsCategory === category.slug ? " active" : ""}`;
+      button.textContent = category.title;
+      button.addEventListener("click", () => {
+        newsCategory = category.slug;
+        loadNews().catch(showError);
+      });
+      filter.appendChild(button);
+      const option = new Option(category.title, category.slug);
+      $("news-submit-category").append(option);
+    });
+    const list = $("news-list");
+    list.replaceChildren();
+    if (!data.posts.length) {
+      list.innerHTML = '<p class="empty-note">По этому фильтру публикаций пока нет.</p>';
+      return;
+    }
+    data.posts.forEach((post) => {
+      const card = document.createElement("article");
+      card.className = "section-block";
+      const heading = document.createElement("p");
+      heading.className = "eyebrow";
+      heading.textContent = newsKind === "update"
+        ? "ОБНОВЛЕНИЕ MOVENTA"
+        : (post.category_slug || "НОВОСТЬ").toUpperCase();
+      const title = document.createElement("strong");
+      title.textContent = post.title;
+      const summary = document.createElement("p");
+      summary.className = "forecast-note";
+      summary.textContent = post.summary;
+      const meta = document.createElement("p");
+      meta.className = "small-label";
+      const date = post.published_at
+        ? post.published_at.split(" ")[0].split("-").reverse().join(".")
+        : "";
+      meta.textContent = [date, post.source_name].filter(Boolean).join(" · ");
+      card.append(heading, title, summary, meta);
+      if (post.source_url) {
+        const link = document.createElement("a");
+        link.className = "text-button";
+        link.href = post.source_url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "Источник";
+        card.appendChild(link);
+      }
+      list.appendChild(card);
+    });
+  }
+
   async function loadActiveShift() {
     if (!hasTelegramAuth) return null;
     const response = await api(`/api/shifts/active?${new URLSearchParams({ work_type: workType })}`);
@@ -1660,6 +1736,42 @@
       $("shift-district").value = activeShift.district;
     }
     setView("shifts");
+  });
+
+  document.querySelectorAll("[data-news-kind]").forEach((button) => {
+    button.addEventListener("click", () => {
+      newsKind = button.dataset.newsKind;
+      newsCategory = "";
+      document.querySelectorAll("[data-news-kind]").forEach((item) => {
+        item.classList.toggle("active", item === button);
+      });
+      loadNews().catch(showError);
+    });
+  });
+
+  $("news-submit-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    $("news-submit-message").textContent = "";
+    try {
+      await api("/api/news/submissions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: form.elements.title.value.trim(),
+          summary: form.elements.summary.value.trim(),
+          category_slug: form.elements.category_slug.value,
+          source_url: form.elements.source_url.value.trim(),
+          image_url: form.elements.image_url.value.trim(),
+        }),
+      });
+      form.reset();
+      $("news-submit-message").textContent =
+        "Предложение отправлено на модерацию.";
+    } catch (error) {
+      $("news-submit-message").textContent =
+        error.message || "Не удалось отправить новость.";
+    }
   });
 
   $("goal-form").addEventListener("submit", async (event) => {
