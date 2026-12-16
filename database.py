@@ -1394,6 +1394,81 @@ def request_partner_payout(ambassador_user_id: int) -> Dict:
     return dict(payout)
 
 
+class PartnerAccrualConflict(ValueError):
+    pass
+
+
+def correct_partner_accrual(
+    payment_ref: str,
+    reward_kopeks: int,
+    admin_user_id: int,
+    reason: str,
+) -> Dict:
+    if not isinstance(payment_ref, str) or not 1 <= len(payment_ref) <= 200:
+        raise ValueError("Invalid payment reference")
+    if type(reward_kopeks) is not int or not 0 <= reward_kopeks <= 2**31 - 1:
+        raise ValueError("Reward must be a non-negative integer")
+    if type(admin_user_id) is not int or admin_user_id <= 0:
+        raise ValueError("Invalid administrator")
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+        raise ValueError("A correction reason is required")
+
+    now = int(time.time())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute(
+            "SELECT * FROM partner_attributions WHERE payment_ref = ?",
+            (payment_ref,),
+        ).fetchone()
+        if not old:
+            conn.rollback()
+            raise PartnerAccrualConflict("Partner attribution not found")
+        if old["status"] != "available":
+            conn.rollback()
+            raise PartnerAccrualConflict(
+                "Only available, unreserved accruals can be corrected"
+            )
+        if int(old["reward_kopeks"]) == reward_kopeks:
+            conn.commit()
+            result = dict(old)
+            result["changed"] = False
+            return result
+
+        conn.execute(
+            """
+            UPDATE partner_attributions
+            SET reward_kopeks = ?, updated_at = ?
+            WHERE payment_ref = ? AND status = 'available'
+            """,
+            (reward_kopeks, now, payment_ref),
+        )
+        new = conn.execute(
+            "SELECT * FROM partner_attributions WHERE payment_ref = ?",
+            (payment_ref,),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO partner_admin_actions (
+                admin_user_id, action, entity_type, entity_id,
+                old_value, new_value, reason, created_at
+            ) VALUES (?, 'correct_accrual', 'attribution', ?, ?, ?, ?, ?)
+            """,
+            (
+                admin_user_id,
+                payment_ref,
+                json.dumps(dict(old), ensure_ascii=False),
+                json.dumps(dict(new), ensure_ascii=False),
+                reason.strip(),
+                now,
+            ),
+        )
+        conn.commit()
+    result = dict(new)
+    result["changed"] = True
+    return result
+
+
 def resolve_partner_payout(
     payout_id: int,
     status: str,
@@ -1581,6 +1656,15 @@ def get_partner_admin_overview() -> Dict:
             ORDER BY created_at ASC
             """
         ).fetchall()
+        correctable_accruals = conn.execute(
+            """
+            SELECT payment_ref, user_id, ambassador_user_id, promo_code,
+                   city, reward_kopeks, status, created_at, updated_at
+            FROM partner_attributions
+            WHERE status = 'available' AND reward_kopeks > 0
+            ORDER BY created_at ASC
+            """
+        ).fetchall()
         payouts = conn.execute(
             """
             SELECT id, ambassador_user_id, amount_kopeks, status, paid_at,
@@ -1593,6 +1677,9 @@ def get_partner_admin_overview() -> Dict:
     return {
         "reward_rules": [dict(row) for row in rules],
         "manual_review": [dict(row) for row in manual_review],
+        "correctable_accruals": [
+            dict(row) for row in correctable_accruals
+        ],
         "payouts": [dict(row) for row in payouts],
     }
 
