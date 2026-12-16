@@ -288,6 +288,14 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         first = database.add_driver_report(
             123456, "taxi", "high_demand", district, "Большой спрос"
         )
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            unconfirmed_rewards = conn.execute(
+                """
+                SELECT COUNT(*) FROM xp_events
+                WHERE action = 'confirmed_map_mark'
+                """
+            ).fetchone()[0]
+        self.assertEqual(unconfirmed_rewards, 0)
         second = database.add_driver_report(
             987654, "taxi", "high_demand", district, "Есть заказы"
         )
@@ -295,6 +303,22 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(public_reports[0]["id"], second["report_id"])
         self.assertEqual(public_reports[0]["confidence"], "corroborated")
         self.assertEqual(public_reports[0]["corroborating_reporters"], 2)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            confirmed_rewards = conn.execute(
+                """
+                SELECT user_id, COUNT(*) FROM xp_events
+                WHERE action = 'confirmed_map_mark'
+                GROUP BY user_id ORDER BY user_id
+                """
+            ).fetchall()
+            explorer_progress = conn.execute(
+                """
+                SELECT user_id, progress FROM user_achievements
+                WHERE slug = 'explorer' ORDER BY user_id
+                """
+            ).fetchall()
+        self.assertEqual(confirmed_rewards, [(123456, 1), (987654, 1)])
+        self.assertEqual(explorer_progress, [(123456, 1), (987654, 1)])
 
         admin_headers = {
             "X-Telegram-Init-Data": signed_init_data(
@@ -1231,7 +1255,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(reason, "Applied configured reward rule 1")
 
-    async def test_gamification_awards_once_and_tracks_streak(self):
+    async def test_gamification_events_are_server_verified_and_idempotent(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)
         response = await self.client.post(
@@ -1243,25 +1267,123 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 "work_type": "taxi",
             },
         )
-        self.assertEqual(response.status, 200)
-        first = await response.json()
-        self.assertEqual(first["awarded"], 30)
-        self.assertGreaterEqual(first["xp"], 130)
-        self.assertGreaterEqual(first["current_streak"], 1)
+        self.assertEqual(response.status, 400)
 
-        duplicate = await self.client.post(
-            "/api/gamification/action",
+        for _ in range(2):
+            dashboard = await self.client.get(
+                "/api/dashboard?work_type=taxi&period=week",
+                headers=headers,
+            )
+            self.assertEqual(dashboard.status, 200)
+
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            forecast_events = conn.execute(
+                """
+                SELECT COUNT(*) FROM xp_events
+                WHERE user_id = ? AND action = 'forecast_view'
+                """,
+                (123456,),
+            ).fetchone()[0]
+            training_events = conn.execute(
+                """
+                SELECT COUNT(*) FROM xp_events
+                WHERE user_id = ? AND action = 'training_complete'
+                """,
+                (123456,),
+            ).fetchone()[0]
+            task_progress = conn.execute(
+                """
+                SELECT progress FROM gamification_task_progress
+                WHERE user_id = ? AND task_slug = 'daily-analysis'
+                """,
+                (123456,),
+            ).fetchone()[0]
+        self.assertEqual(forecast_events, 1)
+        self.assertEqual(training_events, 0)
+        self.assertEqual(task_progress, 1)
+
+    async def test_onboarding_does_not_count_as_goal_and_goal_save_is_idempotent(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            initial_progress = conn.execute(
+                """
+                SELECT progress FROM gamification_task_progress
+                WHERE user_id = ? AND task_slug = 'taxi-goal'
+                """,
+                (123456,),
+            ).fetchone()
+        self.assertIsNone(initial_progress)
+
+        payload = {
+            "work_type": "taxi",
+            "period_type": "week",
+            "metric_type": "net_profit",
+            "target_value": 12000,
+        }
+        for _ in range(2):
+            response = await self.client.put(
+                "/api/goals",
+                headers=headers,
+                json=payload,
+            )
+            self.assertEqual(response.status, 200)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            goal_progress = conn.execute(
+                """
+                SELECT progress FROM gamification_task_progress
+                WHERE user_id = ? AND task_slug = 'taxi-goal'
+                """,
+                (123456,),
+            ).fetchone()[0]
+            goal_rewards = conn.execute(
+                """
+                SELECT COUNT(*) FROM xp_events
+                WHERE user_id = ? AND action IN ('goal_set', 'first_goal')
+                """,
+                (123456,),
+            ).fetchone()[0]
+        self.assertEqual(goal_progress, 1)
+        self.assertEqual(goal_rewards, 2)
+
+    async def test_shift_submission_awards_report_and_expense_events(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        response = await self.client.post(
+            "/api/shifts",
             headers=headers,
             json={
-                "action": "training_complete",
-                "event_key": "training:first:123456",
                 "work_type": "taxi",
+                "district": config.MOSCOW_DISTRICTS[0],
+                "gross_income": 5000,
+                "tips": 0,
+                "fuel_cost": 500,
+                "commission_cost": 0,
+                "maintenance_cost": 0,
+                "other_cost": 0,
+                "hours_worked": 4,
             },
         )
-        self.assertEqual(duplicate.status, 200)
-        second = await duplicate.json()
-        self.assertEqual(second["awarded"], 0)
-        self.assertEqual(second["xp"], first["xp"])
+        self.assertEqual(response.status, 200)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            shift_rewards = conn.execute(
+                """
+                SELECT action, COUNT(*) FROM xp_events
+                WHERE user_id = ? AND action IN ('shift_report', 'expense_added')
+                GROUP BY action ORDER BY action
+                """,
+                (123456,),
+            ).fetchall()
+            progress = conn.execute(
+                """
+                SELECT task_slug, progress FROM gamification_task_progress
+                WHERE user_id = ? AND task_slug IN ('weekly-shifts', 'daily-expenses')
+                ORDER BY task_slug
+                """,
+                (123456,),
+            ).fetchall()
+        self.assertEqual(shift_rewards, [("expense_added", 1), ("shift_report", 1)])
+        self.assertEqual(progress, [("daily-expenses", 1), ("weekly-shifts", 1)])
 
     async def test_gamification_task_progress_ignores_duplicate_events(self):
         import database
@@ -1427,6 +1549,16 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(taxi_goal["current_value"], 8800)
         self.assertEqual(taxi_goal["progress_percent"], 100)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            achievement = conn.execute(
+                """
+                SELECT progress, unlocked_at FROM user_achievements
+                WHERE user_id = ? AND slug = 'goal_seeker'
+                """,
+                (123456,),
+            ).fetchone()
+        self.assertEqual(achievement[0], 1)
+        self.assertIsNone(achievement[1])
 
     async def test_active_shift_can_pause_resume_and_complete(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
