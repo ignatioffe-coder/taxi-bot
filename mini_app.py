@@ -165,6 +165,15 @@ def _admin_user(request: web.Request) -> dict:
     return user
 
 
+def _is_http_url(value: str, *, require_https: bool = False) -> bool:
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        return False
+    schemes = {"https"} if require_https else {"http", "https"}
+    return parsed.scheme in schemes and bool(parsed.netloc)
+
+
 def _recommendations() -> list[dict]:
     now = config.get_moscow_time()
     month_ago = config.moscow_time_str(timedelta(days=-30))
@@ -1691,6 +1700,13 @@ async def submit_news(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Invalid source_url")
     if not isinstance(image_url, str) or len(image_url) > 1000:
         raise web.HTTPBadRequest(text="Invalid image_url")
+    if source_url.strip() and not _is_http_url(source_url.strip()):
+        raise web.HTTPBadRequest(text="News links must use http or https")
+    if image_url.strip() and not _is_http_url(
+        image_url.strip(),
+        require_https=True,
+    ):
+        raise web.HTTPBadRequest(text="News images must use https")
     submission = await asyncio.to_thread(
         database.submit_news,
         user["id"],
@@ -1772,6 +1788,13 @@ async def admin_news(request: web.Request) -> web.Response:
             raise web.HTTPBadRequest(text="Invalid news post payload")
         if not 3 <= len(title.strip()) <= 150:
             raise web.HTTPBadRequest(text="title must contain 3 to 150 characters")
+        if source_url.strip() and not _is_http_url(source_url.strip()):
+            raise web.HTTPBadRequest(text="News links must use http or https")
+        if image_url.strip() and not _is_http_url(
+            image_url.strip(),
+            require_https=True,
+        ):
+            raise web.HTTPBadRequest(text="News images must use https")
         try:
             post = await asyncio.to_thread(
                 database.create_news_post,

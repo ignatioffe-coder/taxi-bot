@@ -697,6 +697,59 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             any(post["title"] == "Изменение работы аэропорта" for post in posts)
         )
 
+    async def test_news_links_only_allow_http_schemes(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        base_submission = {
+            "title": "Проверка ссылки",
+            "summary": "Проверочная информация для безопасности публикаций.",
+            "category_slug": "general",
+            "source_url": "",
+            "image_url": "",
+        }
+        for field, url in (
+            ("source_url", "javascript:alert(1)"),
+            ("image_url", "data:image/svg+xml,<svg/>"),
+            ("image_url", "http://example.com/insecure.jpg"),
+        ):
+            payload = {**base_submission, field: url}
+            response = await self.client.post(
+                "/api/news/submissions",
+                headers=headers,
+                json=payload,
+            )
+            self.assertEqual(response.status, 400)
+
+        admin_id = config.ADMIN_IDS[-1]
+        admin_headers = {
+            "X-Telegram-Init-Data": signed_init_data(
+                {"id": admin_id, "first_name": "Admin"},
+                config.BOT_TOKEN,
+                int(time.time()),
+            )
+        }
+        response = await self.client.get(
+            "/api/admin/news",
+            headers=admin_headers,
+        )
+        self.assertEqual(response.status, 200)
+        admin_news = await response.json()
+        self.assertIn("categories", admin_news)
+        self.assertIn("submissions", admin_news)
+
+        response = await self.client.post(
+            "/api/admin/news",
+            headers=admin_headers,
+            json={
+                "action": "create_post",
+                "kind": "news",
+                "title": "Недопустимая ссылка",
+                "image_url": "javascript:alert(1)",
+                "publish": True,
+            },
+        )
+        self.assertEqual(response.status, 400)
+
     async def test_admin_can_publish_official_update(self):
         admin_id = config.ADMIN_IDS[-1]
         admin_headers = {
@@ -718,7 +771,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 "category_slug": "general",
                 "source_name": "MOVENTA",
                 "source_url": "",
-                "image_url": "",
+                "image_url": "https://example.com/moventa-update.jpg",
                 "relevant_profiles": ["taxi", "courier"],
                 "publish": True,
             },
@@ -730,6 +783,14 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         posts = (await response.json())["posts"]
         self.assertTrue(
             any(post["title"] == "Добавлен раздел Дневник" for post in posts)
+        )
+        published = next(
+            post for post in posts
+            if post["title"] == "Добавлен раздел Дневник"
+        )
+        self.assertEqual(
+            published["image_url"],
+            "https://example.com/moventa-update.jpg",
         )
 
     async def test_admin_can_approve_news_submission(self):
