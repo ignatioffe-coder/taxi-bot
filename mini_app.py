@@ -704,7 +704,7 @@ def _profile_response(
     notifications: dict | None = None,
 ) -> dict:
     fields = (
-        "work_type", "vehicle_type", "vehicle_make", "vehicle_model",
+        "work_type", "vehicle_type", "vehicle_make", "vehicle_model", "city",
         "vehicle_year", "fuel_type", "weekly_income_goal", "reminders_enabled",
         *database.DOCUMENT_FIELDS,
     )
@@ -911,6 +911,79 @@ async def complete_onboarding(request: web.Request) -> web.Response:
     return web.json_response({"completed": True})
 
 
+async def preview_partner_promo(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    promo_code = payload.get("promo_code", "") if isinstance(payload, dict) else ""
+    if not isinstance(promo_code, str) or len(promo_code) > 40:
+        raise web.HTTPBadRequest(text="Invalid promo code")
+    preview = await asyncio.to_thread(
+        database.get_partner_promo_preview,
+        promo_code,
+        user["id"],
+    )
+    return web.json_response(preview)
+
+
+async def get_partner_dashboard(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    dashboard = await asyncio.to_thread(
+        database.get_partner_dashboard,
+        user["id"],
+    )
+    if not dashboard["active"]:
+        raise web.HTTPForbidden(text="Ambassador role is not enabled")
+    return web.json_response(dashboard)
+
+
+async def admin_partner(request: web.Request) -> web.Response:
+    admin = _admin_user(request)
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Request body must be a JSON object")
+    action = payload.get("action")
+    if action == "assign_ambassador":
+        user_id = payload.get("user_id")
+        active = payload.get("active", True)
+        if not isinstance(user_id, int) or not isinstance(active, bool):
+            raise web.HTTPBadRequest(text="Invalid ambassador payload")
+        result = await asyncio.to_thread(
+            database.assign_ambassador,
+            user_id,
+            admin["id"],
+            active,
+        )
+        return web.json_response({"saved": True, "ambassador": result})
+    if action == "create_promo":
+        ambassador_user_id = payload.get("ambassador_user_id")
+        code = payload.get("code")
+        discount_percent = payload.get("discount_percent")
+        if (
+            not isinstance(ambassador_user_id, int)
+            or not isinstance(code, str)
+            or not isinstance(discount_percent, int)
+        ):
+            raise web.HTTPBadRequest(text="Invalid promo payload")
+        try:
+            result = await asyncio.to_thread(
+                database.create_partner_promo_code,
+                ambassador_user_id,
+                code,
+                discount_percent,
+                admin["id"],
+            )
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        return web.json_response({"saved": True, "promo": result})
+    raise web.HTTPBadRequest(text="Unsupported partner action")
+
+
 async def create_subscription_payment(request: web.Request) -> web.Response:
     user = _authenticated_user(request)
     if not await asyncio.to_thread(database.is_user_onboarded, user["id"]):
@@ -922,6 +995,17 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Request body must be valid JSON")
     if not isinstance(payload, dict) or payload.get("accept_terms") is not True:
         raise web.HTTPBadRequest(text="Accept the subscription terms before paying")
+    promo_code = payload.get("promo_code", "")
+    if not isinstance(promo_code, str) or len(promo_code) > 40:
+        raise web.HTTPBadRequest(text="Invalid promo code")
+    if promo_code:
+        promo_preview = await asyncio.to_thread(
+            database.get_partner_promo_preview,
+            promo_code,
+            user["id"],
+        )
+        if not promo_preview["valid"]:
+            raise web.HTTPBadRequest(text=promo_preview["reason"])
 
     access = await asyncio.to_thread(database.get_subscription_access, user["id"])
     if access["status"] == "paid" and access["auto_renew"]:
@@ -935,6 +1019,9 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
         local_payment = await asyncio.to_thread(
             database.start_yookassa_payment,
             user["id"],
+            "initial",
+            None,
+            promo_code,
         )
     except ValueError as exc:
         raise web.HTTPConflict(text=str(exc))
@@ -1118,7 +1205,7 @@ async def save_profile(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Request body must be a JSON object")
 
     required_fields = {
-        "work_type", "vehicle_type", "vehicle_make", "vehicle_model",
+        "work_type", "vehicle_type", "vehicle_make", "vehicle_model", "city",
         "vehicle_year", "fuel_type", "weekly_income_goal", "reminders_enabled",
         *database.DOCUMENT_FIELDS,
     }
@@ -1159,6 +1246,10 @@ async def save_profile(request: web.Request) -> web.Response:
         if not isinstance(value, str) or len(value.strip()) > 80:
             raise web.HTTPBadRequest(text=f"{field} must be a string up to 80 characters")
         profile[field] = value.strip()
+    city = payload["city"]
+    if not isinstance(city, str) or len(city.strip()) > 80:
+        raise web.HTTPBadRequest(text="city must be a string up to 80 characters")
+    profile["city"] = city.strip()
 
     vehicle_year = payload["vehicle_year"]
     if vehicle_year in (None, ""):
@@ -1532,6 +1623,9 @@ def create_app() -> web.Application:
     app.router.add_get("/api/dashboard", dashboard)
     app.router.add_get("/api/profile", get_profile)
     app.router.add_post("/api/subscription/payment", create_subscription_payment)
+    app.router.add_post("/api/subscription/promo-preview", preview_partner_promo)
+    app.router.add_get("/api/partner/dashboard", get_partner_dashboard)
+    app.router.add_post("/api/admin/partners", admin_partner)
     app.router.add_post(
         "/api/subscription/cancel-renewal",
         cancel_subscription_renewal,
