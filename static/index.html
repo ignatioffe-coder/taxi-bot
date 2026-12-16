@@ -342,6 +342,19 @@
         <div id="admin-partner-accruals" class="admin-reports"></div>
         <p class="eyebrow admin-reports-label">ЗАПРОСЫ НА ВЫПЛАТУ ПАРТНЁРАМ</p>
         <div id="admin-partner-payouts" class="admin-reports"></div>
+        <p class="eyebrow admin-reports-label">НЕДЕЛЬНЫЙ РЕЕСТР ВЫПЛАТ</p>
+        <p class="admin-config-note">Показываются только фактически подтверждённые выплаты за неделю с понедельника по воскресенье (московское время).</p>
+        <form id="admin-partner-register-form" class="admin-config-form">
+          <label class="admin-config-field" for="admin-partner-register-week">Начало недели</label>
+          <input id="admin-partner-register-week" name="week_start" type="date" required>
+          <button class="text-button" type="submit">Показать реестр</button>
+          <button id="admin-partner-register-export" class="text-button" type="button" disabled>Скачать CSV</button>
+        </form>
+        <p id="admin-partner-register-summary" class="admin-config-note" role="status"></p>
+        <p class="eyebrow admin-reports-label">ИТОГО ПО ПАРТНЁРАМ</p>
+        <div id="admin-partner-register-partners" class="admin-reports"></div>
+        <p class="eyebrow admin-reports-label">ВЫПЛАТЫ И СОСТАВ НАЧИСЛЕНИЙ</p>
+        <div id="admin-partner-register" class="admin-reports"></div>
         <details id="admin-gamification-config" class="admin-gamification-config">
           <summary><strong>Правила геймификации</strong></summary>
           <p class="admin-config-note">Настройки применяются к новым действиям; уже записанный прогресс и XP не пересчитываются.</p>

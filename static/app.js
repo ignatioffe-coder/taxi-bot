@@ -59,6 +59,7 @@
   let activeShift = null;
   let newsKind = "news";
   let newsCategory = "";
+  let currentPartnerRegister = null;
 
   if (tg) {
     tg.ready();
@@ -293,12 +294,23 @@
       throw new Error("Не удалось загрузить запросы партнёров.");
     }
     const partnerOverview = await partnerResponse.json();
+    const registerResponse = await fetch("/api/admin/partners/register", { headers });
+    if (!registerResponse.ok) {
+      throw new Error("Не удалось загрузить недельный реестр выплат.");
+    }
+    const partnerRegister = await registerResponse.json();
     const gamificationResponse = await fetch("/api/admin/gamification", { headers });
     if (!gamificationResponse.ok) {
       throw new Error("Не удалось загрузить настройки геймификации.");
     }
     const gamification = await gamificationResponse.json();
-    renderAdminPanel(summary, reports, partnerOverview, gamification);
+    renderAdminPanel(
+      summary,
+      reports,
+      partnerOverview,
+      partnerRegister,
+      gamification,
+    );
   }
 
   function createGamificationForm(kind, title, keyName, keyValue, fields) {
@@ -579,7 +591,77 @@
     );
   }
 
-  function renderAdminPanel(summary, reports, partnerOverview, gamification) {
+  function renderPartnerRegister(register) {
+    currentPartnerRegister = register;
+    $("admin-partner-register-week").value = register.week_start;
+    $("admin-partner-register-export").disabled = !register.payouts.length;
+    $("admin-partner-register-summary").textContent =
+      `${register.week_start} — ${register.week_end} · МСК · Выплачено: ${currency.format(register.total_kopeks / 100)} · ${register.payout_count} выплат · ${register.partner_count} партнёров`;
+    const partnersContainer = $("admin-partner-register-partners");
+    partnersContainer.replaceChildren();
+    if (!register.partners.length) {
+      const emptyPartners = document.createElement("p");
+      emptyPartners.className = "empty-note";
+      emptyPartners.textContent = "Выплат по партнёрам за эту неделю нет.";
+      partnersContainer.appendChild(emptyPartners);
+    }
+    register.partners.forEach((partner) => {
+      const card = document.createElement("article");
+      card.className = "admin-report";
+      const heading = document.createElement("strong");
+      heading.textContent =
+        `Партнёр Telegram ID ${partner.ambassador_user_id} · ${currency.format(partner.amount_kopeks / 100)}`;
+      const meta = document.createElement("p");
+      meta.className = "admin-report-meta";
+      meta.textContent = `${partner.payout_count} выплат за неделю`;
+      card.append(heading, meta);
+      partnersContainer.appendChild(card);
+    });
+    const container = $("admin-partner-register");
+    container.replaceChildren();
+    if (!register.payouts.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-note";
+      empty.textContent = "За эту неделю подтверждённых выплат нет.";
+      container.appendChild(empty);
+      return;
+    }
+    register.payouts.forEach((payout) => {
+      const card = document.createElement("article");
+      card.className = "admin-report";
+      const heading = document.createElement("strong");
+      heading.textContent =
+        `Выплата №${payout.id} · ${currency.format(payout.amount_kopeks / 100)}`;
+      const meta = document.createElement("p");
+      meta.className = "admin-report-meta";
+      meta.textContent =
+        `Партнёр Telegram ID ${payout.ambassador_user_id} · ${new Date(payout.paid_at * 1000).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} · ${payout.item_count} начислений`;
+      card.append(heading, meta);
+      if (payout.items.length) {
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Показать начисления";
+        details.appendChild(summary);
+        payout.items.forEach((item) => {
+          const entry = document.createElement("p");
+          entry.className = "admin-report-meta";
+          entry.textContent =
+            `${item.payment_ref} · ${currency.format(item.amount_kopeks / 100)}`;
+          details.appendChild(entry);
+        });
+        card.appendChild(details);
+      }
+      container.appendChild(card);
+    });
+  }
+
+  function renderAdminPanel(
+    summary,
+    reports,
+    partnerOverview,
+    partnerRegister,
+    gamification,
+  ) {
     const metrics = [
       ["Пользователи", summary.total_users],
       ["Активны за 30 дней", summary.active_30d],
@@ -833,6 +915,7 @@
       }
       payoutsContainer.appendChild(card);
     });
+    renderPartnerRegister(partnerRegister);
     renderAdminGamification(gamification);
     $("admin-panel").hidden = false;
   }
@@ -2548,6 +2631,65 @@
     loadAdminPanel().catch((error) => {
       $("admin-message").textContent = error.message || "Не удалось обновить данные.";
     });
+  });
+  $("admin-partner-register-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      const weekStart = form.elements.week_start.value;
+      const response = await fetch(
+        `/api/admin/partners/register?week_start=${encodeURIComponent(weekStart)}`,
+        { headers },
+      );
+      if (!response.ok) {
+        throw new Error((await response.text()) || "Не удалось загрузить реестр.");
+      }
+      renderPartnerRegister(await response.json());
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось загрузить реестр.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("admin-partner-register-export").addEventListener("click", () => {
+    if (!currentPartnerRegister || !currentPartnerRegister.payouts.length) return;
+    const quoteCsv = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+    const rows = [
+      [
+        "week_start",
+        "week_end",
+        "payout_id",
+        "paid_at_epoch",
+        "ambassador_user_id",
+        "amount_kopeks",
+        "item_count",
+        "payment_items",
+      ],
+      ...currentPartnerRegister.payouts.map((payout) => [
+        currentPartnerRegister.week_start,
+        currentPartnerRegister.week_end,
+        payout.id,
+        payout.paid_at,
+        payout.ambassador_user_id,
+        payout.amount_kopeks,
+        payout.item_count,
+        payout.items
+          .map((item) => `${item.payment_ref}:${item.amount_kopeks}`)
+          .join(";"),
+      ]),
+    ];
+    const csv = `\uFEFF${rows.map((row) => row.map(quoteCsv).join(",")).join("\r\n")}`;
+    const url = URL.createObjectURL(
+      new Blob([csv], { type: "text/csv;charset=utf-8" }),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `partner-register-${currentPartnerRegister.week_start}.csv`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
   $("admin-partner-rules").addEventListener("submit", async (event) => {
     const form = event.target.closest("form[data-rule-id]");

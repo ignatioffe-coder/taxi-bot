@@ -985,6 +985,22 @@ async def request_partner_payout(request: web.Request) -> web.Response:
     return web.json_response({"requested": True, "payout": payout})
 
 
+async def admin_partner_register(request: web.Request) -> web.Response:
+    _admin_user(request)
+    week_start = request.query.get("week_start")
+    try:
+        register = await asyncio.to_thread(
+            database.get_partner_weekly_register,
+            week_start,
+        )
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc))
+    return web.json_response(
+        register,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 async def admin_partner(request: web.Request) -> web.Response:
     admin = _admin_user(request)
     if request.method == "GET":
@@ -1839,6 +1855,10 @@ def create_app() -> web.Application:
     app.router.add_post("/api/subscription/promo-preview", preview_partner_promo)
     app.router.add_get("/api/partner/dashboard", get_partner_dashboard)
     app.router.add_post("/api/partner/payout", request_partner_payout)
+    app.router.add_get(
+        "/api/admin/partners/register",
+        admin_partner_register,
+    )
     app.router.add_get("/api/admin/partners", admin_partner)
     app.router.add_post("/api/admin/partners", admin_partner)
     app.router.add_get("/api/admin/gamification", admin_gamification)
