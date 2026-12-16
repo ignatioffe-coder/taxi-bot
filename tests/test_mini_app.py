@@ -643,6 +643,50 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             any(post["title"] == "Новая зона ожидания" for post in posts)
         )
 
+    async def test_partner_promo_preview_blocks_self_and_records_accrual_once(self):
+        import database
+
+        ambassador_id = 987654
+        database.assign_ambassador(ambassador_id, config.ADMIN_IDS[0], True)
+        database.create_partner_promo_code(
+            ambassador_id,
+            "PARTNER15",
+            15,
+            config.ADMIN_IDS[0],
+        )
+        preview = database.get_partner_promo_preview("partner15", 123456)
+        self.assertTrue(preview["valid"])
+        self.assertEqual(preview["discount_percent"], 15)
+        self.assertFalse(
+            database.get_partner_promo_preview("partner15", ambassador_id)["valid"]
+        )
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        database.save_yookassa_terms(123456)
+        payment = database.start_yookassa_payment(
+            123456,
+            promo_code="PARTNER15",
+        )
+        recorded = database.record_partner_accrual(
+            payment["payment_ref"],
+            "provider-payment-1",
+            50000,
+            "initial",
+        )
+        self.assertTrue(recorded)
+        self.assertTrue(database.record_partner_accrual(
+            payment["payment_ref"],
+            "provider-payment-1",
+            50000,
+            "initial",
+        ))
+        dashboard = database.get_partner_dashboard(ambassador_id)
+        self.assertEqual(len(dashboard["attributions"]), 1)
+        self.assertIn(dashboard["attributions"][0]["status"], {
+            "pending", "waiting_confirmation", "available",
+        })
+
     async def test_active_work_profile_is_persisted_and_restored(self):
         import database
 
@@ -1203,6 +1247,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "vehicle_type": "bicycle",
             "vehicle_make": "Test",
             "vehicle_model": "Bike",
+            "city": "Москва",
             "vehicle_year": None,
             "fuel_type": "",
             "weekly_income_goal": 45000,
@@ -1261,6 +1306,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "vehicle_type": "bicycle",
             "vehicle_make": "Test",
             "vehicle_model": "Bike",
+            "city": "Москва",
             "vehicle_year": None,
             "fuel_type": "",
             "weekly_income_goal": 25000,
@@ -1501,6 +1547,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "vehicle_type": "",
             "vehicle_make": "",
             "vehicle_model": "",
+            "city": "",
             "vehicle_year": None,
             "fuel_type": "",
             "weekly_income_goal": 0,

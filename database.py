@@ -373,6 +373,7 @@ def init_db():
             vehicle_type TEXT NOT NULL DEFAULT '',
             vehicle_make TEXT NOT NULL DEFAULT '',
             vehicle_model TEXT NOT NULL DEFAULT '',
+            city TEXT NOT NULL DEFAULT '',
             vehicle_year INTEGER,
             fuel_type TEXT NOT NULL DEFAULT '',
             weekly_income_goal REAL NOT NULL DEFAULT 0,
@@ -402,6 +403,7 @@ def init_db():
                 vehicle_type TEXT NOT NULL DEFAULT '',
                 vehicle_make TEXT NOT NULL DEFAULT '',
                 vehicle_model TEXT NOT NULL DEFAULT '',
+                city TEXT NOT NULL DEFAULT '',
                 vehicle_year INTEGER,
                 fuel_type TEXT NOT NULL DEFAULT '',
                 weekly_income_goal REAL NOT NULL DEFAULT 0,
@@ -418,17 +420,24 @@ def init_db():
         cursor.execute("""
             INSERT INTO driver_profiles (
                 user_id, work_type, vehicle_type, vehicle_make, vehicle_model,
-                vehicle_year, fuel_type, weekly_income_goal, reminders_enabled,
+                city, vehicle_year, fuel_type, weekly_income_goal, reminders_enabled,
                 medical_book_expiry, license_expiry, osago_expiry,
                 inspection_expiry, taxi_permit_expiry, updated_at
             )
             SELECT user_id, work_type, vehicle_type, vehicle_make, vehicle_model,
-                   vehicle_year, fuel_type, weekly_income_goal, reminders_enabled,
+                   '', vehicle_year, fuel_type, weekly_income_goal, reminders_enabled,
                    medical_book_expiry, license_expiry, osago_expiry,
                    inspection_expiry, taxi_permit_expiry, updated_at
             FROM driver_profiles_legacy
         """)
         cursor.execute("DROP TABLE driver_profiles_legacy")
+    profile_columns = {
+        row[1] for row in cursor.execute("PRAGMA table_info(driver_profiles)").fetchall()
+    }
+    if "city" not in profile_columns:
+        cursor.execute(
+            "ALTER TABLE driver_profiles ADD COLUMN city TEXT NOT NULL DEFAULT ''"
+        )
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS document_reminder_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -492,6 +501,7 @@ def init_db():
             status TEXT NOT NULL DEFAULT 'pending'
                 CHECK (status IN ('pending', 'waiting_for_capture', 'succeeded', 'canceled')),
             confirmation_url TEXT NOT NULL DEFAULT '',
+            promo_code TEXT NOT NULL DEFAULT '',
             applied_at INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
@@ -506,9 +516,109 @@ def init_db():
         cursor.execute(
             "ALTER TABLE yookassa_payments ADD COLUMN applied_at INTEGER"
         )
+    if "promo_code" not in payment_columns:
+        cursor.execute(
+            "ALTER TABLE yookassa_payments "
+            "ADD COLUMN promo_code TEXT NOT NULL DEFAULT ''"
+        )
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_yookassa_payments_user_status
         ON yookassa_payments (user_id, status, created_at)
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS ambassadors (
+            user_id INTEGER PRIMARY KEY,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS partner_promo_codes (
+            code TEXT PRIMARY KEY,
+            ambassador_user_id INTEGER NOT NULL,
+            discount_percent INTEGER NOT NULL DEFAULT 15
+                CHECK (discount_percent BETWEEN 0 AND 100),
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS partner_reward_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ambassador_user_id INTEGER,
+            city TEXT NOT NULL DEFAULT '',
+            tariff TEXT NOT NULL DEFAULT 'subscription_30',
+            discount_percent INTEGER NOT NULL DEFAULT 15
+                CHECK (discount_percent BETWEEN 0 AND 100),
+            reward_kopeks INTEGER NOT NULL DEFAULT 0,
+            first_payment_only INTEGER NOT NULL DEFAULT 1,
+            renewal_reward INTEGER NOT NULL DEFAULT 0,
+            valid_from INTEGER,
+            valid_until INTEGER,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS partner_attributions (
+            payment_ref TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            ambassador_user_id INTEGER NOT NULL,
+            promo_code TEXT NOT NULL,
+            city TEXT NOT NULL DEFAULT '',
+            tariff TEXT NOT NULL DEFAULT 'subscription_30',
+            discount_amount_kopeks INTEGER NOT NULL DEFAULT 0,
+            reward_kopeks INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN (
+                    'pending', 'waiting_confirmation', 'available',
+                    'payout_requested', 'processing', 'paid',
+                    'rejected', 'canceled', 'corrected'
+                )),
+            rules_snapshot TEXT NOT NULL DEFAULT '{}',
+            provider_payment_id TEXT NOT NULL DEFAULT '',
+            correction_of TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            UNIQUE (provider_payment_id)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS partner_payouts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ambassador_user_id INTEGER NOT NULL,
+            amount_kopeks INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'processing'
+                CHECK (status IN ('processing', 'paid', 'rejected')),
+            paid_at INTEGER,
+            internal_comment TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS partner_payout_items (
+            payout_id INTEGER NOT NULL,
+            payment_ref TEXT NOT NULL,
+            amount_kopeks INTEGER NOT NULL,
+            PRIMARY KEY (payout_id, payment_ref)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS partner_admin_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            admin_user_id INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL DEFAULT '',
+            old_value TEXT NOT NULL DEFAULT '',
+            new_value TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        )
     """)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS payment_support_pending (
@@ -625,6 +735,346 @@ def check_api_rate_limit(
     return max(1, window_seconds - (current_time - row[1]))
 
 
+def get_partner_promo_preview(
+    promo_code: str,
+    user_id: int,
+) -> Dict:
+    code = promo_code.strip().upper()
+    if not code:
+        return {"valid": False, "reason": "promo_code is required"}
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        promo = conn.execute(
+            """
+            SELECT p.code, p.ambassador_user_id, p.discount_percent,
+                   p.active AS promo_active,
+                   a.active AS ambassador_active
+            FROM partner_promo_codes AS p
+            JOIN ambassadors AS a ON a.user_id = p.ambassador_user_id
+            WHERE p.code = ?
+            """,
+            (code,),
+        ).fetchone()
+    if not promo or not promo["promo_active"] or not promo["ambassador_active"]:
+        return {"valid": False, "reason": "Promo code is inactive or not found"}
+    if int(promo["ambassador_user_id"]) == int(user_id):
+        return {"valid": False, "reason": "A partner cannot use their own promo code"}
+    return {
+        "valid": True,
+        "code": code,
+        "discount_percent": int(promo["discount_percent"]),
+    }
+
+
+def assign_ambassador(
+    user_id: int,
+    admin_user_id: int,
+    active: bool = True,
+) -> Dict:
+    now = int(time.time())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO ambassadors (user_id, active, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    active = excluded.active,
+                    updated_at = excluded.updated_at
+                """,
+                (user_id, int(active), now, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO partner_admin_actions (
+                    admin_user_id, action, entity_type, entity_id,
+                    old_value, new_value, reason, created_at
+                ) VALUES (?, 'assign', 'ambassador', ?, '', ?, '', ?)
+                """,
+                (
+                    admin_user_id,
+                    str(user_id),
+                    json.dumps({"active": active}, ensure_ascii=False),
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM ambassadors WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+    return dict(row)
+
+
+def create_partner_promo_code(
+    ambassador_user_id: int,
+    code: str,
+    discount_percent: int,
+    admin_user_id: int,
+) -> Dict:
+    code = code.strip().upper()
+    if not 3 <= len(code) <= 40:
+        raise ValueError("Promo code must contain 3 to 40 characters")
+    if not 0 <= discount_percent <= 100:
+        raise ValueError("Discount percent must be from 0 to 100")
+    now = int(time.time())
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO partner_promo_codes (
+                    code, ambassador_user_id, discount_percent,
+                    active, created_at, updated_at
+                ) VALUES (?, ?, ?, 1, ?, ?)
+                """,
+                (code, ambassador_user_id, discount_percent, now, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO partner_admin_actions (
+                    admin_user_id, action, entity_type, entity_id,
+                    old_value, new_value, reason, created_at
+                ) VALUES (?, 'create', 'promo_code', ?, '', ?, '', ?)
+                """,
+                (
+                    admin_user_id,
+                    code,
+                    json.dumps({
+                        "ambassador_user_id": ambassador_user_id,
+                        "discount_percent": discount_percent,
+                    }, ensure_ascii=False),
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM partner_promo_codes WHERE code = ?",
+                (code,),
+            ).fetchone()
+    return dict(row)
+
+
+def record_partner_accrual(
+    payment_ref: str,
+    provider_payment_id: str,
+    payment_amount_kopeks: int,
+    kind: str,
+    now: int | None = None,
+) -> bool:
+    current_time = int(time.time()) if now is None else now
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        payment = conn.execute(
+            "SELECT * FROM yookassa_payments WHERE payment_ref = ?",
+            (payment_ref,),
+        ).fetchone()
+        if not payment or not payment["promo_code"]:
+            conn.commit()
+            return False
+        existing = conn.execute(
+            "SELECT payment_ref FROM partner_attributions WHERE payment_ref = ?",
+            (payment_ref,),
+        ).fetchone()
+        if existing:
+            conn.commit()
+            return True
+        promo = conn.execute(
+            """
+            SELECT p.*, a.active AS ambassador_active
+            FROM partner_promo_codes AS p
+            JOIN ambassadors AS a ON a.user_id = p.ambassador_user_id
+            WHERE p.code = ? AND p.active = 1
+            """,
+            (payment["promo_code"],),
+        ).fetchone()
+        if not promo or not promo["ambassador_active"]:
+            conn.commit()
+            return False
+        if int(promo["ambassador_user_id"]) == int(payment["user_id"]):
+            conn.commit()
+            return False
+        if kind == "renewal":
+            rule = conn.execute(
+                """
+                SELECT * FROM partner_reward_rules
+                WHERE (ambassador_user_id = ? OR ambassador_user_id IS NULL)
+                  AND tariff = 'subscription_30'
+                  AND active = 1
+                  AND renewal_reward = 1
+                  AND (valid_from IS NULL OR valid_from <= ?)
+                  AND (valid_until IS NULL OR valid_until >= ?)
+                ORDER BY ambassador_user_id DESC
+                LIMIT 1
+                """,
+                (
+                    promo["ambassador_user_id"],
+                    current_time,
+                    current_time,
+                ),
+            ).fetchone()
+            if not rule:
+                conn.commit()
+                return False
+        else:
+            prior_paid = conn.execute(
+                """
+                SELECT 1 FROM yookassa_payments
+                WHERE user_id = ? AND kind = 'initial'
+                  AND status = 'succeeded' AND payment_ref <> ?
+                """,
+                (payment["user_id"], payment_ref),
+            ).fetchone()
+            if prior_paid:
+                conn.commit()
+                return False
+            rule = conn.execute(
+                """
+                SELECT * FROM partner_reward_rules
+                WHERE (ambassador_user_id = ? OR ambassador_user_id IS NULL)
+                  AND tariff = 'subscription_30'
+                  AND active = 1
+                  AND first_payment_only = 1
+                  AND (valid_from IS NULL OR valid_from <= ?)
+                  AND (valid_until IS NULL OR valid_until >= ?)
+                ORDER BY ambassador_user_id DESC
+                LIMIT 1
+                """,
+                (
+                    promo["ambassador_user_id"],
+                    current_time,
+                    current_time,
+                ),
+            ).fetchone()
+        city = ""
+        profile = conn.execute(
+            """
+            SELECT city FROM driver_profiles
+            WHERE user_id = ? AND work_type IN ('taxi', 'courier')
+            ORDER BY updated_at DESC LIMIT 1
+            """,
+            (payment["user_id"],),
+        ).fetchone()
+        if profile:
+            city = profile["city"] or ""
+        if rule:
+            reward_kopeks = int(rule["reward_kopeks"])
+            discount_percent = int(rule["discount_percent"])
+            rules_snapshot = json.dumps(dict(rule), ensure_ascii=False)
+        else:
+            reward_rule = conn.execute(
+                """
+                SELECT reward_kopeks, discount_percent
+                FROM partner_reward_rules
+                WHERE (ambassador_user_id = ? OR ambassador_user_id IS NULL)
+                  AND city = ? AND active = 1
+                ORDER BY ambassador_user_id DESC
+                LIMIT 1
+                """,
+                (promo["ambassador_user_id"], city),
+            ).fetchone()
+            if not reward_rule:
+                reward_kopeks = 20000 if city.strip().lower() == "вологда" else (
+                    25000 if city.strip().lower() == "москва" else 0
+                )
+                discount_percent = int(promo["discount_percent"])
+                rules_snapshot = json.dumps({
+                    "fallback": True,
+                    "city": city,
+                }, ensure_ascii=False)
+            else:
+                reward_kopeks = int(reward_rule["reward_kopeks"])
+                discount_percent = int(reward_rule["discount_percent"])
+                rules_snapshot = json.dumps(dict(reward_rule), ensure_ascii=False)
+        discount_amount_kopeks = (
+            payment_amount_kopeks * discount_percent // 100
+        )
+        status = "waiting_confirmation" if not city else "available"
+        conn.execute(
+            """
+            INSERT INTO partner_attributions (
+                payment_ref, user_id, ambassador_user_id, promo_code,
+                city, tariff, discount_amount_kopeks, reward_kopeks,
+                status, rules_snapshot, provider_payment_id,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'subscription_30', ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payment_ref,
+                payment["user_id"],
+                promo["ambassador_user_id"],
+                payment["promo_code"],
+                city,
+                discount_amount_kopeks,
+                reward_kopeks,
+                status,
+                rules_snapshot,
+                provider_payment_id,
+                current_time,
+                current_time,
+            ),
+        )
+        conn.commit()
+    return True
+
+
+def get_partner_dashboard(ambassador_user_id: int) -> Dict:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        ambassador = conn.execute(
+            "SELECT * FROM ambassadors WHERE user_id = ?",
+            (ambassador_user_id,),
+        ).fetchone()
+        codes = conn.execute(
+            """
+            SELECT * FROM partner_promo_codes
+            WHERE ambassador_user_id = ? AND active = 1
+            """,
+            (ambassador_user_id,),
+        ).fetchall()
+        rows = conn.execute(
+            """
+            SELECT * FROM partner_attributions
+            WHERE ambassador_user_id = ?
+            ORDER BY created_at DESC
+            """,
+            (ambassador_user_id,),
+        ).fetchall()
+    available = sum(
+        int(row["reward_kopeks"])
+        for row in rows
+        if row["status"] == "available"
+    )
+    pending = sum(
+        int(row["reward_kopeks"])
+        for row in rows
+        if row["status"] in {"pending", "waiting_confirmation"}
+    )
+    paid = sum(
+        int(row["reward_kopeks"])
+        for row in rows
+        if row["status"] == "paid"
+    )
+    return {
+        "active": bool(ambassador and ambassador["active"]),
+        "promo_codes": [dict(row) for row in codes],
+        "available_balance_kopeks": available,
+        "pending_balance_kopeks": pending,
+        "paid_balance_kopeks": paid,
+        "attributions": [
+            {
+                "payment_ref": row["payment_ref"],
+                "city": row["city"],
+                "status": row["status"],
+                "discount_amount_kopeks": row["discount_amount_kopeks"],
+                "reward_kopeks": row["reward_kopeks"],
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ],
+    }
+
+
 def get_subscription_access(user_id: int, now: int | None = None) -> Dict:
     """Return admin access or create the one-time trial for regular users."""
     current_time = int(time.time()) if now is None else now
@@ -694,6 +1144,7 @@ def start_yookassa_payment(
     user_id: int,
     kind: str = "initial",
     now: int | None = None,
+    promo_code: str = "",
 ) -> Dict:
     current_time = int(time.time()) if now is None else now
     if kind not in {"initial", "renewal"}:
@@ -765,9 +1216,9 @@ def start_yookassa_payment(
             """
             INSERT INTO yookassa_payments (
                 payment_ref, user_id, kind, idempotence_key, payment_method_id,
-                period_start, status, created_at, updated_at
+                period_start, promo_code, status, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
             """,
             (
                 payment_ref,
@@ -776,6 +1227,7 @@ def start_yookassa_payment(
                 idempotence_key,
                 method_id,
                 period_start,
+                promo_code.strip().upper(),
                 current_time,
                 current_time,
             ),
@@ -947,6 +1399,13 @@ def record_yookassa_payment(
             (payment["id"], current_time, current_time, payment_ref),
         )
         conn.commit()
+    record_partner_accrual(
+        payment_ref,
+        payment["id"],
+        int(amount * 100),
+        record["kind"],
+        current_time,
+    )
     return True
 
 
@@ -3321,6 +3780,7 @@ def get_driver_profile(user_id: int, work_type: str | None = None) -> Dict:
             "vehicle_type": "",
             "vehicle_make": "",
             "vehicle_model": "",
+            "city": "",
             "vehicle_year": None,
             "fuel_type": "",
             "weekly_income_goal": 0,
@@ -3334,7 +3794,7 @@ def get_driver_profile(user_id: int, work_type: str | None = None) -> Dict:
 def save_driver_profile(user_id: int, profile: Dict) -> None:
     """Insert or update a validated driver profile."""
     fields = (
-        "work_type", "vehicle_type", "vehicle_make", "vehicle_model",
+        "work_type", "vehicle_type", "vehicle_make", "vehicle_model", "city",
         "vehicle_year", "fuel_type", "weekly_income_goal", "reminders_enabled",
         *DOCUMENT_FIELDS,
     )

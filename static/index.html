@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#11151b">
   <title>MOVENTA</title>
-  <link rel="stylesheet" href="/static/styles.css?v=49">
+  <link rel="stylesheet" href="/static/styles.css?v=50">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script src="/static/app.js?v=41" defer></script>
+  <script src="/static/app.js?v=42" defer></script>
 </head>
 <body>
   <main class="app-shell">
@@ -333,6 +333,11 @@
           <span id="profile-subscription-button-label">Оплатить сейчас</span><span>→</span>
         </button>
       </section>
+      <section id="partner-profile-card" class="profile-subscription-card" aria-label="Кабинет партнёра" hidden>
+        <div class="profile-subscription-heading"><div><p class="eyebrow">MOVENTA PARTNERS</p><h3>Кабинет партнёра</h3></div></div>
+        <p id="partner-profile-info" class="profile-subscription-info">Загрузка партнёра…</p>
+        <div id="partner-profile-codes" class="recent-list"></div>
+      </section>
       <form id="profile-form" class="form-card data-form profile-form">
         <div class="form-heading"><span class="form-icon">◉</span><div><p class="eyebrow">О ТЕБЕ</p><h3>Работа и транспорт</h3></div></div>
         <label for="profile-work-type">Основной вид работы</label>
@@ -345,6 +350,7 @@
           <div class="field"><label for="vehicle-make">Марка</label><input id="vehicle-make" name="vehicle_make" type="text" maxlength="80" placeholder="Например, Kia"></div>
           <div class="field"><label for="vehicle-model">Модель</label><input id="vehicle-model" name="vehicle_model" type="text" maxlength="80" placeholder="Например, Rio"></div>
         </div>
+        <div class="field"><label for="profile-city">Город работы</label><input id="profile-city" name="city" type="text" maxlength="80" placeholder="Например, Москва"></div>
         <div class="form-row">
           <div class="field"><label for="vehicle-year">Год выпуска</label><input id="vehicle-year" name="vehicle_year" type="number" min="1980" max="2100" placeholder="2022"></div>
           <div class="field"><label for="weekly-income-goal">Цель на неделю, ₽</label><input id="weekly-income-goal" name="weekly_income_goal" type="number" min="0" max="1000000" step="1000" inputmode="decimal" placeholder="Например, 50000"></div>
@@ -419,6 +425,7 @@
       </ul>
       <div class="subscription-price"><strong id="subscription-price-amount">500 ₽</strong><span id="subscription-period-label">за 30 дней · продление вручную</span></div>
       <p id="subscription-price-note" class="subscription-price-note">Оплата разовая — 500 ₽ за 30 дней на защищённой странице ЮKassa. Автоматических списаний нет; новый период можно оплатить вручную.</p>
+      <div class="field"><label for="subscription-promo-code">Промокод партнёра <span class="optional">необязательно</span></label><input id="subscription-promo-code" name="promo_code" type="text" maxlength="40" autocomplete="off" placeholder="Например, MOVENTA15"><p id="subscription-promo-preview" class="field-hint"></p></div>
       <details id="subscription-terms" class="subscription-help">
         <summary>Условия подписки</summary>
         <ul>

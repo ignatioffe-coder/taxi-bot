@@ -1497,6 +1497,28 @@
     });
   }
 
+  async function loadPartnerProfile() {
+    if (!hasTelegramAuth) return;
+    try {
+      const response = await api("/api/partner/dashboard");
+      const dashboard = await response.json();
+      $("partner-profile-card").hidden = false;
+      $("partner-profile-info").textContent =
+        `Доступно: ${(dashboard.available_balance_kopeks / 100).toLocaleString("ru-RU")} ₽ · В обработке: ${(dashboard.pending_balance_kopeks / 100).toLocaleString("ru-RU")} ₽`;
+      const container = $("partner-profile-codes");
+      container.replaceChildren();
+      dashboard.promo_codes.forEach((promo) => {
+        const row = document.createElement("p");
+        row.className = "small-label";
+        row.textContent = `${promo.code} · скидка ${promo.discount_percent}%`;
+        container.appendChild(row);
+      });
+    } catch (error) {
+      if (error.status !== 403) showError(error);
+      $("partner-profile-card").hidden = true;
+    }
+  }
+
   async function loadProfile(selectedWorkType = null) {
     const query = selectedWorkType
       ? `?${new URLSearchParams({ work_type: selectedWorkType })}`
@@ -1506,7 +1528,7 @@
     renderProfileSubscription(currentSubscription);
     const form = $("profile-form");
     const profileFields = [
-      "work_type", "vehicle_type", "vehicle_make", "vehicle_model", "vehicle_year",
+      "work_type", "vehicle_type", "vehicle_make", "vehicle_model", "city", "vehicle_year",
       "fuel_type", "weekly_income_goal", "medical_book_expiry", "license_expiry",
       "osago_expiry", "inspection_expiry", "taxi_permit_expiry",
     ];
@@ -1540,6 +1562,7 @@
     $("profile-name").textContent = fullName;
     $("profile-avatar").textContent = Array.from(fullName.trim())[0] || "В";
     renderDocumentStatuses(profile);
+    loadPartnerProfile().catch(showError);
     return profile;
   }
 
@@ -1814,6 +1837,26 @@
       "Если платёж прошёл, дождись подтверждения ЮKassa и обнови профиль.";
   }
 
+  $("subscription-promo-code").addEventListener("change", async () => {
+    const code = $("subscription-promo-code").value.trim();
+    $("subscription-promo-preview").textContent = "";
+    if (!code) return;
+    try {
+      const response = await api("/api/subscription/promo-preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ promo_code: code }),
+      });
+      const preview = await response.json();
+      $("subscription-promo-preview").textContent = preview.valid
+        ? `Скидка по промокоду: ${preview.discount_percent}%`
+        : preview.reason || "Промокод недействителен";
+    } catch (error) {
+      $("subscription-promo-preview").textContent =
+        error.message || "Не удалось проверить промокод";
+    }
+  });
+
   $("subscription-consent").addEventListener("change", (event) => {
     $("subscribe-button").disabled = !event.currentTarget.checked;
   });
@@ -1827,7 +1870,10 @@
       const result = await (await api("/api/subscription/payment", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accept_terms: $("subscription-consent").checked }),
+        body: JSON.stringify({
+          accept_terms: $("subscription-consent").checked,
+          promo_code: $("subscription-promo-code").value.trim(),
+        }),
       })).json();
       paymentInProgress = true;
       $("subscription-message").textContent =
@@ -2134,6 +2180,7 @@
       vehicle_type: value("vehicle_type"),
       vehicle_make: value("vehicle_make"),
       vehicle_model: value("vehicle_model"),
+      city: value("city"),
       vehicle_year: year ? Number(year) : null,
       fuel_type: value("fuel_type"),
       weekly_income_goal: Number(value("weekly_income_goal") || 0),
