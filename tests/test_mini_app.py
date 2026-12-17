@@ -2743,6 +2743,62 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await response.json())["summary"]["shifts"], 0)
 
+    async def test_completed_shift_can_be_edited_and_change_is_audited(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        created = await self.client.post(
+            "/api/shifts",
+            headers=headers,
+            json={
+                "work_type": "taxi",
+                "gross_income": 12000,
+                "fuel_cost": 1000,
+                "hours_worked": 8,
+            },
+        )
+        self.assertEqual(created.status, 200)
+        shift_id = (await created.json())["shift_id"]
+
+        updated = await self.client.patch(
+            f"/api/shifts/{shift_id}",
+            headers=headers,
+            json={
+                "gross_income": 13500,
+                "reason": "Уточнил сумму по отчёту",
+            },
+        )
+        self.assertEqual(updated.status, 200)
+        shift = (await updated.json())["shift"]
+        self.assertEqual(shift["gross_income"], 13500)
+        self.assertEqual(shift["fuel_cost"], 1000)
+
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            audit = conn.execute(
+                """
+                SELECT old_values, new_values, reason
+                FROM work_shift_edit_log
+                WHERE shift_id = ?
+                """,
+                (shift_id,),
+            ).fetchone()
+        self.assertEqual(json.loads(audit[0]), {"gross_income": 12000.0})
+        self.assertEqual(json.loads(audit[1]), {"gross_income": 13500.0})
+        self.assertEqual(audit[2], "Уточнил сумму по отчёту")
+
+        missing_reason = await self.client.patch(
+            f"/api/shifts/{shift_id}",
+            headers=headers,
+            json={"tips": 500},
+        )
+        self.assertEqual(missing_reason.status, 400)
+
+        invalid = await self.client.patch(
+            f"/api/shifts/{shift_id}",
+            headers=headers,
+            json={"gross_income": -1, "reason": "Ошибочное значение"},
+        )
+        self.assertEqual(invalid.status, 400)
+
     async def test_api_limits_repeated_writes_per_user_and_route(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)

@@ -57,6 +57,7 @@
   let watchedDistricts = [];
   let paymentInProgress = false;
   let activeShift = null;
+  let editingShiftId = null;
   let newsKind = "news";
   let newsCategory = "";
   let currentPartnerRegister = null;
@@ -2087,7 +2088,7 @@
     return `${prefix}${Math.round(abs)}`;
   }
 
-  function renderShifts(container, shifts, emptyMessage) {
+  function renderShifts(container, shifts, emptyMessage, editable = false) {
     container.replaceChildren();
     if (!shifts.length) {
       const empty = document.createElement("p");
@@ -2135,8 +2136,59 @@
       gross.textContent = `доходы ${currency.format(Number(shift.gross_income) + Number(shift.tips))}`;
       money.append(netValue, gross);
       row.append(info, money);
+      if (editable) {
+        const edit = document.createElement("button");
+        edit.className = "text-button shift-edit-button";
+        edit.type = "button";
+        edit.textContent = "Изменить";
+        edit.addEventListener("click", () => beginShiftEdit(shift));
+        row.appendChild(edit);
+      }
       container.appendChild(row);
     });
+  }
+
+  function beginShiftEdit(shift) {
+    const form = $("shift-form");
+    editingShiftId = Number(shift.id);
+    [
+      "gross_income", "tips", "fuel_cost", "commission_cost",
+      "maintenance_cost", "other_cost", "rental_cost", "insurance_cost",
+      "tax_cost", "depreciation_cost", "charging_cost", "connectivity_cost",
+      "hours_worked", "distance_km",
+    ].forEach((field) => {
+      form.elements[field].value = shift[field] ?? 0;
+    });
+    form.elements.district.value = shift.district || "";
+    form.elements.started_at.value = shift.started_at
+      ? shift.started_at.replace(" ", "T").slice(0, 16)
+      : "";
+    form.elements.orders_count.value = shift.orders_count_known
+      ? String(shift.orders_count || 0)
+      : "";
+    form.elements.edit_reason.value = "";
+    form.elements.edit_reason.required = true;
+    $("shift-edit-reason-field").hidden = false;
+    $("shift-page-title").textContent = "Исправить смену";
+    $("shift-form-title").textContent = "Редактирование";
+    $("save-shift").textContent = "Сохранить изменения →";
+    $("cancel-shift-edit").hidden = false;
+    $("shift-message").textContent =
+      "Укажи причину изменения — она сохранится в истории правок.";
+    updateShiftPreview();
+    setView("shifts");
+    form.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function resetShiftEditMode() {
+    editingShiftId = null;
+    $("shift-edit-reason-field").hidden = true;
+    $("shift-form").elements.edit_reason.required = false;
+    $("shift-form").elements.edit_reason.value = "";
+    $("shift-page-title").textContent = "Новая смена";
+    $("shift-form-title").textContent = "Доходы";
+    $("save-shift").textContent = "Сохранить смену →";
+    $("cancel-shift-edit").hidden = true;
   }
 
   function formatDate(value) {
@@ -2816,7 +2868,12 @@
     renderExpenseBreakdown(data.summary.expenses, data.summary.economic_expenses);
     renderRecommendations(data.forecast);
     renderShifts($("recent-shifts"), data.summary.recent_shifts, "За этот период смен ещё нет. Добавь первую в разделе «Смена».");
-    renderShifts($("shift-history"), data.summary.recent_shifts, "За выбранный период смен ещё нет.");
+    renderShifts(
+      $("shift-history"),
+      data.summary.recent_shifts,
+      "За выбранный период смен ещё нет.",
+      true,
+    );
     renderDistricts(data.district_groups);
     await loadDriverReports();
   }
@@ -2874,6 +2931,15 @@
   });
   $("district-search").addEventListener("input", applyDistrictSearch);
   $("shift-form").addEventListener("input", updateShiftPreview);
+  $("cancel-shift-edit").addEventListener("click", () => {
+    const form = $("shift-form");
+    const selectedDistrict = $("shift-district").value;
+    form.reset();
+    resetShiftEditMode();
+    $("shift-district").value = selectedDistrict;
+    $("shift-message").textContent = "";
+    updateShiftPreview();
+  });
   $("refresh-reports").addEventListener("click", () => {
     loadDriverReports().catch(showError);
   });
@@ -3568,6 +3634,8 @@
     button.disabled = true;
     $("shift-message").textContent = "";
     const form = event.currentTarget;
+    const wasEditing = editingShiftId !== null;
+    const shiftId = editingShiftId;
     const value = (name) => Number(form.elements[name].value || 0);
     try {
       const payload = {
@@ -3591,7 +3659,18 @@
         orders_count: Number(form.elements.orders_count.value || 0),
         orders_count_known: form.elements.orders_count.value !== "",
       };
-      if (activeShift) {
+      if (wasEditing) {
+        const editPayload = {
+          ...payload,
+          reason: form.elements.edit_reason.value.trim(),
+        };
+        delete editPayload.work_type;
+        await api(`/api/shifts/${shiftId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(editPayload),
+        });
+      } else if (activeShift) {
         await api(`/api/shifts/${activeShift.id}/complete`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -3607,12 +3686,15 @@
       }
       const selectedDistrict = $("shift-district").value;
       form.reset();
+      if (wasEditing) resetShiftEditMode();
       $("shift-district").value = selectedDistrict;
       updateShiftPreview();
-      $("shift-message").textContent = "Смена сохранена. Хорошая работа!";
+      $("shift-message").textContent = wasEditing
+        ? "Изменения смены сохранены."
+        : "Смена сохранена. Хорошая работа!";
       if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
       await loadDashboard();
-      setView("overview");
+      if (!wasEditing) setView("overview");
     } catch (error) {
       showError(error);
     } finally {

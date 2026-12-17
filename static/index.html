@@ -257,9 +257,9 @@
     </section>
 
     <section class="view" id="view-shifts">
-      <div class="page-intro"><p class="eyebrow">ЛИЧНЫЕ ФИНАНСЫ</p><h2>Новая смена</h2><p>Запиши выручку и расходы, чтобы видеть реальный доход после затрат.</p></div>
+      <div class="page-intro"><p class="eyebrow">ЛИЧНЫЕ ФИНАНСЫ</p><h2 id="shift-page-title">Новая смена</h2><p>Запиши выручку и расходы, чтобы видеть реальный доход после затрат.</p></div>
       <form id="shift-form" class="form-card data-form">
-        <div class="form-heading"><span class="form-icon">₽</span><div><p class="eyebrow">ИТОГИ РАБОТЫ</p><h3>Доходы</h3></div></div>
+        <div class="form-heading"><span class="form-icon">₽</span><div><p class="eyebrow">ИТОГИ РАБОТЫ</p><h3 id="shift-form-title">Доходы</h3></div></div>
         <div class="field"><label for="shift-district">Район работы <span class="optional">необязательно</span></label><select id="shift-district" name="district"><option value="">Не указывать</option></select><p class="field-hint">Район нужен, чтобы смена попала в персональный прогноз районов.</p></div>
         <div class="form-row">
           <div class="field"><label for="gross-income-input">Выручка, ₽</label><input id="gross-income-input" name="gross_income" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="Например, 8500" required></div>
@@ -296,8 +296,13 @@
           <div class="field"><label for="other-cost-input">Другие расходы, ₽</label><input id="other-cost-input" name="other_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
         </details>
 
+        <div id="shift-edit-reason-field" class="field" hidden>
+          <label for="shift-edit-reason">Причина исправления</label>
+          <input id="shift-edit-reason" name="edit_reason" type="text" minlength="3" maxlength="500">
+        </div>
         <div class="net-preview"><span>Чистый доход за смену</span><strong id="shift-net-preview">0 ₽</strong></div>
         <button id="save-shift" class="primary-button" type="submit">Сохранить смену <span>→</span></button>
+        <button id="cancel-shift-edit" class="text-button" type="button" hidden>Отменить редактирование</button>
         <p id="shift-message" class="form-message" role="status"></p>
       </form>
 
