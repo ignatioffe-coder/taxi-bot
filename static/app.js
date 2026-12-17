@@ -2259,8 +2259,20 @@
   }
 
   function formatDate(value) {
-    const date = new Date(value.replace(" ", "T") + "+03:00");
-    return new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" }).format(date);
+    if (typeof value !== "string" || !value.trim()) return "дата неизвестна";
+    const normalized = value.trim().replace(" ", "T");
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(normalized);
+    const hasTimeZone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(normalized);
+    const dateValue = dateOnly
+      ? `${normalized}T12:00:00+03:00`
+      : `${normalized}${hasTimeZone ? "" : "+03:00"}`;
+    const date = new Date(dateValue);
+    if (Number.isNaN(date.getTime())) return "дата неизвестна";
+    return new Intl.DateTimeFormat("ru-RU", {
+      day: "numeric",
+      month: "short",
+      timeZone: "Europe/Moscow",
+    }).format(date);
   }
 
   function getMoscowDateValue(value = new Date()) {
