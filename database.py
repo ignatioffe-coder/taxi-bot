@@ -5522,29 +5522,45 @@ def get_district_coverage(work_type: str, now: datetime | None = None) -> Dict:
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         if work_type == "taxi":
             since = (current_time - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
-            covered = conn.execute(
+            districts = conn.execute(
                 """
-                SELECT COUNT(DISTINCT district) FROM coefficients
-                WHERE timestamp >= ?
+                SELECT DISTINCT district FROM coefficients
+                WHERE timestamp >= ? AND timestamp <= ?
                 """,
-                (since,),
-            ).fetchone()[0]
+                (
+                    since,
+                    current_time.strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            ).fetchall()
         else:
             since = (current_time - timedelta(days=90)).strftime("%Y-%m-%d %H:%M:%S")
-            covered = conn.execute(
+            districts = conn.execute(
                 """
-                SELECT COUNT(DISTINCT district) FROM work_shifts
+                SELECT DISTINCT district FROM work_shifts
                 WHERE work_type = 'courier' AND district IS NOT NULL
                   AND district <> '' AND hours_worked > 0
                   AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
+                  AND COALESCE(NULLIF(started_at, ''), timestamp) <= ?
                 """,
-                (since,),
-            ).fetchone()[0]
-    covered = int(covered or 0)
+                (
+                    since,
+                    current_time.strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            ).fetchall()
+    covered_districts = {
+        row[0] for row in districts if row[0] in config.MOSCOW_DISTRICTS
+    }
+    without_recent_data = [
+        district
+        for district in config.MOSCOW_DISTRICTS
+        if district not in covered_districts
+    ]
+    covered = len(covered_districts)
     return {
         "covered": covered,
         "total": total,
         "share": round(covered / total * 100, 1) if total else 0.0,
+        "districts_without_recent_data": without_recent_data,
     }
 
 

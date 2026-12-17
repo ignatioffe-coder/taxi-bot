@@ -995,6 +995,19 @@
         value.textContent = `${cover.covered} из ${cover.total} (${cover.share}%)`;
         row.append(title, value);
         quality.appendChild(row);
+        const missing = cover.districts_without_recent_data || [];
+        if (missing.length) {
+          const details = document.createElement("details");
+          details.className = "admin-quality-districts";
+          const summary = document.createElement("summary");
+          const days = type === "taxi" ? 30 : 90;
+          summary.textContent = `${label} · нет новых данных за ${days} дней: ${missing.length} районов`;
+          const list = document.createElement("p");
+          list.className = "admin-quality-line";
+          list.textContent = missing.join(", ");
+          details.append(summary, list);
+          quality.appendChild(details);
+        }
       }
     });
     [
