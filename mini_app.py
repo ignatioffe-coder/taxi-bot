@@ -417,6 +417,35 @@ def _validated_amount(payload: dict, field: str, maximum: float = 1_000_000) -> 
     return round(float(value), 2)
 
 
+def _parse_shift_started_at(
+    value: object,
+    allow_older_than: str | None = None,
+) -> str | None:
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise web.HTTPBadRequest(text="started_at must be a local date and time")
+    try:
+        parsed_start = datetime.fromisoformat(value)
+    except ValueError:
+        raise web.HTTPBadRequest(text="started_at must be a local date and time")
+    if parsed_start.tzinfo is None:
+        parsed_start = parsed_start.replace(tzinfo=config.MOSCOW_TZ)
+    parsed_start = parsed_start.astimezone(config.MOSCOW_TZ)
+    now = config.get_moscow_time().replace(tzinfo=config.MOSCOW_TZ)
+    if parsed_start > now + timedelta(minutes=5):
+        raise web.HTTPBadRequest(text="started_at cannot be in the future")
+    if (
+        parsed_start < now - timedelta(days=180)
+        and (
+            not allow_older_than
+            or parsed_start.strftime("%Y-%m-%d %H:%M") != allow_older_than[:16]
+        )
+    ):
+        raise web.HTTPBadRequest(text="started_at cannot be older than 180 days")
+    return parsed_start.strftime("%Y-%m-%d %H:%M:%S")
+
+
 async def set_active_work_profile(request: web.Request) -> web.Response:
     user = await _onboarded_user(request)
     try:
@@ -639,13 +668,71 @@ async def edit_completed_shift(request: web.Request) -> web.Response:
     if not isinstance(payload, dict):
         raise web.HTTPBadRequest(text="Request body must be a JSON object")
     reason = payload.pop("reason", "")
-    if not isinstance(reason, str) or len(reason.strip()) > 500:
-        raise web.HTTPBadRequest(text="reason must be a string up to 500 characters")
+    if not isinstance(reason, str) or not 3 <= len(reason.strip()) <= 500:
+        raise web.HTTPBadRequest(text="A reason of 3 to 500 characters is required")
+    shift = await asyncio.to_thread(
+        database.get_work_shift,
+        user["id"],
+        shift_id,
+    )
+    if not shift:
+        raise web.HTTPNotFound(text="Shift not found")
+    allowed_fields = AMOUNT_FIELDS | {
+        "district", "hours_worked", "distance_km", "orders_count",
+        "orders_count_known", "started_at", "work_type",
+    }
+    if set(payload) - allowed_fields:
+        raise web.HTTPBadRequest(text="Unsupported shift field")
+    if payload.get("work_type", shift["work_type"]) != shift["work_type"]:
+        raise web.HTTPBadRequest(text="A shift's work type cannot be changed")
+    updates = {}
+    for field in AMOUNT_FIELDS:
+        if field in payload:
+            updates[field] = _validated_amount(payload, field)
+    if "hours_worked" in payload:
+        updates["hours_worked"] = _validated_amount(
+            payload,
+            "hours_worked",
+            maximum=24,
+        )
+    if "distance_km" in payload:
+        updates["distance_km"] = _validated_amount(
+            payload,
+            "distance_km",
+            maximum=2000,
+        )
+    if "orders_count" in payload:
+        orders_count = payload["orders_count"]
+        if (
+            isinstance(orders_count, bool)
+            or not isinstance(orders_count, int)
+            or not 0 <= orders_count <= 1000
+        ):
+            raise web.HTTPBadRequest(
+                text="orders_count must be an integer from 0 to 1000"
+            )
+        updates["orders_count"] = orders_count
+    if "orders_count_known" in payload:
+        if not isinstance(payload["orders_count_known"], bool):
+            raise web.HTTPBadRequest(text="orders_count_known must be true or false")
+        updates["orders_count_known"] = payload["orders_count_known"]
+    if "district" in payload:
+        district = payload["district"]
+        if district in ("", None):
+            district = None
+        elif not isinstance(district, str) or district not in config.MOSCOW_DISTRICTS:
+            raise web.HTTPBadRequest(text="Choose a district from the list")
+        updates["district"] = district
+    if "started_at" in payload:
+        updates["started_at"] = _parse_shift_started_at(
+            payload["started_at"],
+            shift.get("started_at"),
+        )
     updated = await asyncio.to_thread(
         database.update_work_shift,
         user["id"],
         shift_id,
-        payload,
+        updates,
         reason.strip(),
     )
     if not updated:
@@ -689,24 +776,7 @@ async def submit_shift(request: web.Request) -> web.Response:
     if not isinstance(orders_count_known, bool):
         raise web.HTTPBadRequest(text="orders_count_known must be true or false")
 
-    started_at_value = payload.get("started_at")
-    started_at = None
-    if started_at_value not in (None, ""):
-        if not isinstance(started_at_value, str):
-            raise web.HTTPBadRequest(text="started_at must be a local date and time")
-        try:
-            parsed_start = datetime.fromisoformat(started_at_value)
-        except ValueError:
-            raise web.HTTPBadRequest(text="started_at must be a local date and time")
-        if parsed_start.tzinfo is None:
-            parsed_start = parsed_start.replace(tzinfo=config.MOSCOW_TZ)
-        parsed_start = parsed_start.astimezone(config.MOSCOW_TZ)
-        now = config.get_moscow_time().replace(tzinfo=config.MOSCOW_TZ)
-        if parsed_start > now + timedelta(minutes=5):
-            raise web.HTTPBadRequest(text="started_at cannot be in the future")
-        if parsed_start < now - timedelta(days=180):
-            raise web.HTTPBadRequest(text="started_at cannot be older than 180 days")
-        started_at = parsed_start.strftime("%Y-%m-%d %H:%M:%S")
+    started_at = _parse_shift_started_at(payload.get("started_at"))
 
     profile = await asyncio.to_thread(
         database.get_driver_profile,
