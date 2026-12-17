@@ -110,6 +110,28 @@ h3 { margin: 0; font-size: 15px; }
 .metric-label { display: block; overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .metric-card strong { display: block; overflow: hidden; margin-top: 5px; font-size: 15px; letter-spacing: -.3px; text-overflow: ellipsis; white-space: nowrap; }
 .section-block { margin-top: 27px; }
+.active-shift-card { padding: 16px; border: 1px solid rgba(124, 224, 177, .14); border-radius: 20px; background: radial-gradient(ellipse at 100% 0%, rgba(124, 224, 177, .09), transparent 42%), linear-gradient(145deg, #1d272c, #191f28 70%); }
+.active-shift-card .section-heading { margin-bottom: 8px; }
+.active-shift-status { padding: 5px 8px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255, 255, 255, .035); font-size: 9px; white-space: nowrap; }
+.active-shift-status.is-active { border-color: rgba(124, 224, 177, .25); background: rgba(124, 224, 177, .08); color: var(--mint); }
+.active-shift-status.is-paused { border-color: rgba(255, 191, 85, .25); background: rgba(255, 191, 85, .08); color: var(--amber); }
+.active-shift-timer { display: grid; gap: 12px; margin: 15px 0 12px; padding: 14px; border: 1px solid rgba(124, 224, 177, .12); border-radius: 15px; background: rgba(8, 14, 17, .32); }
+.active-shift-timer[hidden], .active-shift-actions [hidden] { display: none !important; }
+.active-shift-clock { display: flex; align-items: center; gap: 11px; }
+.active-shift-indicator { width: 9px; height: 9px; flex: 0 0 auto; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 5px rgba(124, 224, 177, .09), 0 0 16px rgba(124, 224, 177, .4); }
+.active-shift-timer.is-paused .active-shift-indicator { background: var(--amber); box-shadow: 0 0 0 5px rgba(255, 191, 85, .09), 0 0 16px rgba(255, 191, 85, .35); }
+.active-shift-clock-copy { display: grid; gap: 3px; min-width: 0; }
+.active-shift-clock-label { color: var(--muted); font-size: 8px; font-weight: 800; letter-spacing: 1.15px; }
+.active-shift-clock-copy strong { font-size: clamp(29px, 8vw, 37px); font-variant-numeric: tabular-nums; letter-spacing: 1px; line-height: 1; }
+.active-shift-clock-state { margin-left: auto; padding: 5px 8px; border-radius: 999px; background: rgba(124, 224, 177, .08); color: var(--mint); font-size: 9px; font-weight: 700; }
+.active-shift-timer.is-paused .active-shift-clock-state { background: rgba(255, 191, 85, .08); color: var(--amber); }
+.active-shift-pause-row { display: flex; justify-content: space-between; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10px; }
+.active-shift-pause-row strong { color: #d3dae0; font-variant-numeric: tabular-nums; font-size: 10px; }
+.active-shift-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 13px; }
+.active-shift-actions .primary-button { min-width: 0; margin: 0; }
+.active-shift-actions #start-shift { grid-column: 1 / -1; }
+.active-shift-actions .text-button { display: flex; min-height: 46px; align-items: center; justify-content: center; padding: 0 9px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, .035); color: var(--text); font-size: 11px; }
+.active-shift-card .form-message { margin-bottom: 0; }
 .expense-breakdown { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 17px; background: var(--surface); }
 .expense-meta { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--muted); font-size: 10px; }
 .expense-meta strong { color: var(--text); font-size: 10px; font-weight: 650; }

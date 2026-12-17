@@ -132,17 +132,31 @@
         <h2>Дневник</h2>
         <p>Отдельные цели и смены для выбранного режима работы.</p>
       </div>
-      <section class="section-block">
+      <section class="section-block active-shift-card" aria-labelledby="active-shift-title">
         <div class="section-heading">
           <div><p class="eyebrow">ТЕКУЩАЯ СМЕНА</p><h3 id="active-shift-title">Смена не начата</h3></div>
-          <span id="active-shift-status" class="small-label">Только фактические данные</span>
+          <span id="active-shift-status" class="small-label active-shift-status">Ожидание</span>
         </div>
         <p id="active-shift-caption" class="forecast-note">Начало фиксируется сервером по московскому времени.</p>
-        <div class="form-row">
+        <div id="active-shift-timer" class="active-shift-timer" hidden>
+          <div class="active-shift-clock">
+            <span class="active-shift-indicator" aria-hidden="true"></span>
+            <div class="active-shift-clock-copy">
+              <span id="active-shift-clock-label" class="active-shift-clock-label">ВРЕМЯ В РАБОТЕ</span>
+              <strong id="active-shift-elapsed">00:00:00</strong>
+            </div>
+            <span id="active-shift-clock-state" class="active-shift-clock-state">Идёт</span>
+          </div>
+          <div class="active-shift-pause-row">
+            <span>Время пауз</span>
+            <strong id="active-shift-paused-duration">00:00:00</strong>
+          </div>
+        </div>
+        <div class="active-shift-actions">
           <button id="start-shift" class="primary-button" type="button">Начать смену <span>→</span></button>
-          <button id="pause-shift" class="text-button" type="button" hidden>Пауза</button>
-          <button id="resume-shift" class="text-button" type="button" hidden>Продолжить</button>
-          <button id="complete-shift" class="text-button" type="button" hidden>Завершить</button>
+          <button id="pause-shift" class="text-button" type="button" hidden>Ⅱ&nbsp; Пауза</button>
+          <button id="resume-shift" class="text-button" type="button" hidden>▶&nbsp; Продолжить</button>
+          <button id="complete-shift" class="primary-button" type="button" hidden>Завершить смену <span>→</span></button>
         </div>
         <p id="active-shift-message" class="form-message" role="status"></p>
       </section>
@@ -267,7 +281,7 @@
           <div class="field"><label for="tips-input">Чаевые, ₽</label><input id="tips-input" name="tips" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
         </div>
         <div class="form-row">
-          <div class="field"><label for="hours-input">Часов на линии</label><input id="hours-input" name="hours_worked" type="number" min="0" max="24" step="0.5" inputmode="decimal" placeholder="Например, 8"><p class="field-hint">Без часов не посчитать доход в час.</p></div>
+          <div class="field"><label for="hours-input">Часов на линии</label><input id="hours-input" name="hours_worked" type="number" min="0" max="24" step="0.01" inputmode="decimal" placeholder="Например, 8"><p id="hours-input-hint" class="field-hint">Без часов не посчитать доход в час.</p></div>
           <div class="field"><label for="fuel-cost-input">Топливо, ₽</label><input id="fuel-cost-input" name="fuel_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
         </div>
         <div id="shift-start-field" class="field native-time-field" hidden><label for="shift-started-at">Начало смены <span class="optional">необязательно</span></label><input id="shift-started-at" name="started_at" type="datetime-local"><p class="field-hint">Фактическое время начала помогает сравнивать курьерские смены для выбранного часа.</p></div>

@@ -661,11 +661,6 @@ async def complete_active_shift(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Request body must be a JSON object")
     for field in AMOUNT_FIELDS:
         payload[field] = _validated_amount(payload, field)
-    payload["hours_worked"] = _validated_amount(
-        payload,
-        "hours_worked",
-        maximum=24,
-    )
     payload["distance_km"] = _validated_amount(payload, "distance_km", maximum=2000)
     orders_count = payload.get("orders_count", 0)
     if (

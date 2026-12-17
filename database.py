@@ -4013,7 +4013,7 @@ def complete_active_work_shift(
     now = get_moscow_time()
     elapsed_seconds = max(0, int((now - started).total_seconds()) - int(shift["paused_seconds"]))
     computed_hours = round(elapsed_seconds / 3600, 2)
-    final_hours = float(payload.get("hours_worked") or computed_hours)
+    final_hours = computed_hours
     shift_id_completed = add_work_shift(
         user_id,
         shift["work_type"],
