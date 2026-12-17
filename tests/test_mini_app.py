@@ -2039,6 +2039,111 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(database.get_subscription_access(123456)["status"], "trial")
 
+    async def test_yookassa_replaces_expired_confirmation_link(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        provider_payments = [
+            {
+                "id": "yk-expired-1",
+                "status": "pending",
+                "confirmation": {
+                    "confirmation_url": "https://yookassa.example/expired",
+                },
+            },
+            {
+                "id": "yk-replacement-1",
+                "status": "pending",
+                "confirmation": {
+                    "confirmation_url": "https://yookassa.example/replacement",
+                },
+            },
+        ]
+        with patch("yookassa.is_configured", return_value=True), patch(
+            "yookassa.create_subscription_payment",
+            side_effect=provider_payments,
+        ) as create_payment:
+            first_response = await self.client.post(
+                "/api/subscription/payment",
+                headers=headers,
+                json={"accept_terms": True},
+            )
+            first_payment = await first_response.json()
+
+            with patch(
+                "yookassa.get_payment",
+                return_value={"id": "yk-expired-1", "status": "canceled"},
+            ):
+                second_response = await self.client.post(
+                    "/api/subscription/payment",
+                    headers=headers,
+                    json={"accept_terms": True},
+                )
+
+        self.assertEqual(second_response.status, 200)
+        replacement = await second_response.json()
+        self.assertEqual(
+            replacement["confirmation_url"],
+            "https://yookassa.example/replacement",
+        )
+        self.assertNotEqual(replacement["payment_ref"], first_payment["payment_ref"])
+        self.assertEqual(
+            database.get_yookassa_payment(first_payment["payment_ref"])["status"],
+            "canceled",
+        )
+        self.assertEqual(create_payment.call_count, 2)
+
+    async def test_yookassa_replaces_pending_payment_after_expiration_time(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        provider_payments = [
+            {
+                "id": "yk-expired-time-1",
+                "status": "pending",
+                "confirmation": {
+                    "confirmation_url": "https://yookassa.example/expired",
+                },
+            },
+            {
+                "id": "yk-replacement-time-1",
+                "status": "pending",
+                "confirmation": {
+                    "confirmation_url": "https://yookassa.example/replacement",
+                },
+            },
+        ]
+        with patch("yookassa.is_configured", return_value=True), patch(
+            "yookassa.create_subscription_payment",
+            side_effect=provider_payments,
+        ) as create_payment:
+            await self.client.post(
+                "/api/subscription/payment",
+                headers=headers,
+                json={"accept_terms": True},
+            )
+            with patch(
+                "yookassa.get_payment",
+                return_value={
+                    "id": "yk-expired-time-1",
+                    "status": "pending",
+                    "expires_at": "2000-01-01T00:00:00+00:00",
+                },
+            ):
+                response = await self.client.post(
+                    "/api/subscription/payment",
+                    headers=headers,
+                    json={"accept_terms": True},
+                )
+
+        self.assertEqual(response.status, 200)
+        result = await response.json()
+        self.assertEqual(
+            result["confirmation_url"],
+            "https://yookassa.example/replacement",
+        )
+        self.assertEqual(create_payment.call_count, 2)
+
     async def test_yookassa_one_time_payment_does_not_save_payment_method(self):
         import database
 
