@@ -85,6 +85,42 @@ class AdminQualityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             database.get_forecast_quality_by_district("bike")
 
+    def test_quality_trend_compares_recent_and_previous_30_day_periods(self):
+        self._seed_forecasts()
+        with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO forecast_runs
+                    (user_id, work_type, generated_at, horizon_minutes, status)
+                VALUES (1, 'taxi', '2025-12-01 12:00:00', 60, 'evaluated')
+                """
+            )
+            previous_run_id = conn.execute(
+                """
+                SELECT id FROM forecast_runs
+                WHERE generated_at = '2025-12-01 12:00:00'
+                """
+            ).fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO forecast_evaluations
+                    (run_id, district, predicted_score, confidence, metric_type,
+                     predicted_metric, observed_metric, absolute_error,
+                     status, evaluated_at)
+                VALUES (?, 'Арбат', 50, 40, 'coefficient', 2.0, 2.2, 0.2,
+                        'evaluated', '2025-12-01 13:00:00')
+                """,
+                (previous_run_id,),
+            )
+
+        trend = database.get_forecast_quality_trend(now=NOW)
+        taxi = trend["taxi"]["coefficient"]
+        self.assertEqual(taxi["recent_evaluated"], 2)
+        self.assertEqual(taxi["previous_evaluated"], 1)
+        self.assertEqual(taxi["recent_mean_absolute_error"], 0.25)
+        self.assertEqual(taxi["previous_mean_absolute_error"], 0.2)
+        self.assertEqual(taxi["change_percent"], 25)
+
     def test_coverage_counts_only_districts_with_data(self):
         with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
             conn.executemany(
@@ -126,6 +162,7 @@ class AdminQualityTests(unittest.TestCase):
         self._seed_forecasts()
         summary = database.get_admin_summary(now=int(NOW.timestamp()))
         self.assertIn("district_coverage", summary)
+        self.assertIn("forecast_quality_trend", summary)
         self.assertIn("forecast_quality_by_district", summary)
         self.assertEqual(
             summary["forecast_quality_by_district"]["taxi"][0]["district"], "Арбат"

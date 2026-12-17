@@ -568,6 +568,10 @@ def init_db():
         )
     """)
     cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_forecast_evaluations_status_time
+        ON forecast_evaluations (status, evaluated_at, run_id)
+    """)
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS driver_profiles (
             user_id INTEGER NOT NULL,
             work_type TEXT NOT NULL DEFAULT 'taxi',
@@ -5071,6 +5075,9 @@ def get_admin_summary(now: int | None = None) -> Dict:
         row[0]: int(row[1]) for row in profile_directions
     }
     forecast_quality = get_forecast_quality_summary()
+    trend_now = datetime.fromtimestamp(
+        current_time, timezone.utc
+    ).astimezone(config.MOSCOW_TZ).replace(tzinfo=None)
     return {
         "total_users": int(users[0] or 0),
         "active_30d": int(users[1] or 0),
@@ -5082,6 +5089,7 @@ def get_admin_summary(now: int | None = None) -> Dict:
         "active_subscriptions": int(subscriptions_count),
         "retention": get_user_retention_summary(current_time),
         "forecast_quality": forecast_quality,
+        "forecast_quality_trend": get_forecast_quality_trend(trend_now),
         "forecast_quality_by_district": {
             "taxi": get_forecast_quality_by_district("taxi"),
             "courier": get_forecast_quality_by_district("courier"),
@@ -5374,6 +5382,94 @@ def get_forecast_quality_summary() -> Dict[str, Dict]:
             if row["metric_type"] == "net_income_per_hour":
                 result["courier"].update(item)
     return result
+
+
+def get_forecast_quality_trend(now: datetime | None = None) -> Dict:
+    """Compare evaluated forecast errors over the last 30 days with the prior 30."""
+    current_time = now or get_moscow_time()
+    current_time_text = current_time.strftime("%Y-%m-%d %H:%M:%S")
+    recent_start_text = (
+        current_time - timedelta(days=30)
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    previous_start_text = (
+        current_time - timedelta(days=60)
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    metrics = {
+        "taxi": {"coefficient": None},
+        "courier": {
+            "net_income_per_hour": None,
+            "orders_per_hour": None,
+        },
+    }
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """
+            SELECT r.work_type, e.metric_type,
+                   COUNT(CASE WHEN e.evaluated_at >= ? THEN 1 END)
+                       AS recent_evaluated,
+                   AVG(CASE WHEN e.evaluated_at >= ? THEN e.absolute_error END)
+                       AS recent_error,
+                   COUNT(CASE WHEN e.evaluated_at < ? THEN 1 END)
+                       AS previous_evaluated,
+                   AVG(CASE WHEN e.evaluated_at < ? THEN e.absolute_error END)
+                       AS previous_error
+            FROM forecast_runs AS r
+            JOIN forecast_evaluations AS e ON e.run_id = r.id
+            WHERE e.status = 'evaluated'
+              AND e.evaluated_at >= ?
+              AND e.evaluated_at < ?
+            GROUP BY r.work_type, e.metric_type
+            """,
+            (
+                recent_start_text,
+                recent_start_text,
+                recent_start_text,
+                recent_start_text,
+                previous_start_text,
+                current_time_text,
+            ),
+        ).fetchall()
+    for row in rows:
+        recent_evaluated = int(row["recent_evaluated"] or 0)
+        previous_evaluated = int(row["previous_evaluated"] or 0)
+        recent_error_raw = (
+            float(row["recent_error"])
+            if row["recent_error"] is not None else None
+        )
+        previous_error_raw = (
+            float(row["previous_error"])
+            if row["previous_error"] is not None else None
+        )
+        recent_error = (
+            round(recent_error_raw, 2)
+            if recent_error_raw is not None else None
+        )
+        previous_error = (
+            round(previous_error_raw, 2)
+            if previous_error_raw is not None else None
+        )
+        change_percent = None
+        if recent_error_raw is not None and previous_error_raw is not None:
+            if previous_error_raw == 0:
+                change_percent = 0.0 if recent_error_raw == 0 else None
+            else:
+                change_percent = round(
+                    (recent_error_raw - previous_error_raw)
+                    / previous_error_raw * 100,
+                    1,
+                )
+        work_metrics = metrics.get(row["work_type"])
+        if work_metrics is None or row["metric_type"] not in work_metrics:
+            continue
+        work_metrics[row["metric_type"]] = {
+            "recent_evaluated": recent_evaluated,
+            "recent_mean_absolute_error": recent_error,
+            "previous_evaluated": previous_evaluated,
+            "previous_mean_absolute_error": previous_error,
+            "change_percent": change_percent,
+        }
+    return {"window_days": 30, **metrics}
 
 
 def get_forecast_quality_by_district(

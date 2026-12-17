@@ -941,6 +941,46 @@
       });
     });
 
+    const trend = summary.forecast_quality_trend || {};
+    const formatTrendError = (value, type, metric) => type === "taxi"
+      ? `${value.toFixed(2)}x`
+      : metric === "orders_per_hour"
+        ? `${value.toFixed(2)} заказов/ч`
+        : `${currency.format(value)}/ч`;
+    [
+      ["taxi", "Такси"],
+      ["courier", "Доставка"],
+    ].forEach(([type, label]) => {
+      Object.entries(trend[type] || {}).forEach(([metric, item]) => {
+        const row = document.createElement("div");
+        row.className = "admin-quality-row";
+        const title = document.createElement("span");
+        title.textContent = `${metricLabels[metric] || label} · тренд за ${trend.window_days || 30} дней`;
+        const result = document.createElement("strong");
+        const recent = item.recent_mean_absolute_error;
+        const previous = item.previous_mean_absolute_error;
+        if (recent !== null && previous !== null) {
+          const change = item.change_percent;
+          const changeLabel = change === null
+            ? "базовая ошибка 0, сравнение в % недоступно"
+            : change === 0
+              ? "без изменения"
+              : change > 0
+                ? `ошибка выросла на ${change}%`
+                : `ошибка снизилась на ${Math.abs(change)}%`;
+          result.textContent = `${formatTrendError(recent, type, metric)} vs ${formatTrendError(previous, type, metric)} · ${changeLabel} · выборка ${item.recent_evaluated}/${item.previous_evaluated}`;
+        } else if (recent !== null) {
+          result.textContent = `последние ${trend.window_days || 30} дней: ${formatTrendError(recent, type, metric)}; нет предыдущей выборки · выборка ${item.recent_evaluated}/0`;
+        } else {
+          result.textContent = item.previous_evaluated
+            ? `нет проверенных прогнозов за последние ${trend.window_days || 30} дней; в предыдущем периоде: ${item.previous_evaluated}`
+            : `нет проверенных прогнозов за ${2 * (trend.window_days || 30)} дней`;
+        }
+        row.append(title, result);
+        quality.appendChild(row);
+      });
+    });
+
     const coverage = summary.district_coverage || {};
     const worst = summary.forecast_quality_by_district || {};
     ["taxi", "courier"].forEach((type) => {
