@@ -2774,6 +2774,54 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(week_summary["shifts"], 0)
         self.assertEqual(month_summary["shifts"], 1)
 
+    async def test_period_comparison_normalizes_net_income_by_worked_hours(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        import database
+
+        now = database.get_moscow_time()
+        database.add_work_shift(
+            123456, "taxi", None, 1000, 0, 400, 0, 0, 0, 4,
+            work_date=(now.date() - timedelta(days=1)).isoformat(),
+        )
+        database.add_work_shift(
+            123456, "taxi", None, 800, 0, 400, 0, 0, 0, 2,
+            work_date=(now.date() - timedelta(days=8)).isoformat(),
+        )
+
+        summary = database.get_work_summary(
+            123456,
+            "taxi",
+            now - timedelta(days=7),
+        )
+        self.assertEqual(summary["average_per_hour"], 150)
+        self.assertEqual(summary["previous_period_average_per_hour"], 200)
+        self.assertEqual(summary["previous_period_hours_worked"], 2)
+        self.assertEqual(summary["hourly_income_change"], -50)
+
+    async def test_period_comparison_requires_hours_in_both_periods(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        import database
+
+        now = database.get_moscow_time()
+        database.add_work_shift(
+            123456, "taxi", None, 1000, 0, 0, 0, 0, 0, 4,
+            work_date=(now.date() - timedelta(days=1)).isoformat(),
+        )
+        database.add_work_shift(
+            123456, "taxi", None, 800, 0, 0, 0, 0, 0, 0,
+            work_date=(now.date() - timedelta(days=8)).isoformat(),
+        )
+
+        summary = database.get_work_summary(
+            123456,
+            "taxi",
+            now - timedelta(days=7),
+        )
+        self.assertIsNone(summary["previous_period_average_per_hour"])
+        self.assertIsNone(summary["hourly_income_change"])
+
     async def test_completed_shift_can_be_edited_and_change_is_audited(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)
