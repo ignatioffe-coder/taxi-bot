@@ -251,18 +251,20 @@ def _courier_item_signals(
     )
     if reports > 1.005:
         if "few_couriers" in categories:
-            signals.append("Мало курьеров")
+            label = "Мало курьеров"
         elif "many_orders" in categories:
-            signals.append("Много заказов")
+            label = "Много заказов"
         else:
-            signals.append("Сообщения: спрос выше")
+            label = "Сообщения: спрос выше"
+        signals.append(f"{label} ({(reports - 1) * 100:+.1f}%)")
     elif reports < 0.995:
         if "many_couriers" in categories:
-            signals.append("Высокая конкуренция")
+            label = "Высокая конкуренция"
         elif "long_wait" in categories:
-            signals.append("Долгое ожидание")
+            label = "Долгое ожидание"
         else:
-            signals.append("Сообщения: есть сложности")
+            label = "Сообщения: есть сложности"
+        signals.append(f"{label} ({(reports - 1) * 100:+.1f}%)")
 
     return signals[:6]
 
@@ -620,7 +622,18 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
         except (TypeError, ValueError):
             continue
         start_time = _parse_timestamp(shift.get("started_at"))
-        timestamp = start_time or _parse_timestamp(shift.get("timestamp"))
+        work_date = _parse_timestamp(shift.get("work_date"))
+        if (
+            start_time is not None
+            and work_date is not None
+            and start_time.date() != work_date.date()
+        ):
+            start_time = None
+        timestamp = (
+            start_time
+            or work_date
+            or _parse_timestamp(shift.get("timestamp"))
+        )
         if (
             district not in valid_districts
             or hours <= 0

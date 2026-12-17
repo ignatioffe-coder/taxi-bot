@@ -20,9 +20,20 @@ class CourierSupplySignalTests(unittest.TestCase):
                     "report_categories": [category],
                     "reporters": 2,
                     "last_report_update": self.now.strftime("%Y-%m-%d %H:%M:%S"),
+                    "category_details": {
+                        category: {
+                            "report_count": 1,
+                            "reporters": 2,
+                            "recent_reporters": 2,
+                            "last_report_update": self.now.strftime(
+                                "%Y-%m-%d %H:%M:%S"
+                            ),
+                        }
+                    },
                 }
             },
             self.now,
+            work_type="courier",
         )["Арбат"]
 
     def test_supply_reports_change_the_estimate_in_expected_directions(self):
@@ -32,6 +43,33 @@ class CourierSupplySignalTests(unittest.TestCase):
     def test_courier_report_categories_allow_supply_observations(self):
         self.assertIn("few_couriers", mini_app.REPORT_CATEGORIES["courier"])
         self.assertIn("many_couriers", mini_app.REPORT_CATEGORIES["courier"])
+
+    def test_courier_reports_use_arithmetic_mean_by_message(self):
+        stamp = self.now.strftime("%Y-%m-%d %H:%M:%S")
+        multiplier = crowd_signals.district_multipliers(
+            {
+                "Арбат": {
+                    "report_categories": ["few_couriers", "many_couriers"],
+                    "category_details": {
+                        "few_couriers": {
+                            "report_count": 3,
+                            "reporters": 2,
+                            "recent_reporters": 2,
+                            "last_report_update": stamp,
+                        },
+                        "many_couriers": {
+                            "report_count": 1,
+                            "reporters": 2,
+                            "recent_reporters": 2,
+                            "last_report_update": stamp,
+                        },
+                    },
+                }
+            },
+            self.now,
+            work_type="courier",
+        )
+        self.assertAlmostEqual(multiplier["Арбат"], 1.0375)
 
     def test_forecast_explains_personal_and_local_factors(self):
         district = config.MOSCOW_DISTRICTS[0]
@@ -68,7 +106,7 @@ class CourierSupplySignalTests(unittest.TestCase):
         self.assertIn("Погодный спрос", item["signals"])
         self.assertIn("Событие рядом", item["signals"])
         self.assertIn("Дорожные инциденты", item["signals"])
-        self.assertIn("Мало курьеров", item["signals"])
+        self.assertIn("Мало курьеров (+7.5%)", item["signals"])
 
 
 if __name__ == "__main__":

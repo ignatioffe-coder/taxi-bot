@@ -2743,6 +2743,37 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await response.json())["summary"]["shifts"], 0)
 
+    async def test_selected_work_date_controls_periods_not_creation_time(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        import database
+
+        work_date = (database.get_moscow_time().date() - timedelta(days=10)).isoformat()
+        created = await self.client.post(
+            "/api/shifts",
+            headers=headers,
+            json={
+                "work_type": "taxi",
+                "gross_income": 1000,
+                "hours_worked": 4,
+                "work_date": work_date,
+            },
+        )
+        self.assertEqual(created.status, 200)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            timestamp, saved_work_date = conn.execute(
+                "SELECT timestamp, work_date FROM work_shifts WHERE user_id = ?",
+                (123456,),
+            ).fetchone()
+        self.assertNotEqual(timestamp[:10], work_date)
+        self.assertEqual(saved_work_date, work_date)
+
+        now = database.get_moscow_time()
+        week_summary = database.get_work_summary(123456, "taxi", now - timedelta(days=7))
+        month_summary = database.get_work_summary(123456, "taxi", now - timedelta(days=30))
+        self.assertEqual(week_summary["shifts"], 0)
+        self.assertEqual(month_summary["shifts"], 1)
+
     async def test_completed_shift_can_be_edited_and_change_is_audited(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)
@@ -2954,6 +2985,19 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 "work_type": "taxi",
                 "gross_income": -10,
                 "hours_worked": 25,
+            },
+        )
+        self.assertEqual(response.status, 400)
+        response = await self.client.post(
+            "/api/shifts",
+            headers=headers,
+            json={
+                "work_type": "taxi",
+                "gross_income": 1000,
+                "hours_worked": 4,
+                "work_date": (
+                    config.get_moscow_time().date() + timedelta(days=1)
+                ).isoformat(),
             },
         )
         self.assertEqual(response.status, 400)
