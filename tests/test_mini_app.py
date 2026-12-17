@@ -2818,6 +2818,23 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 429)
         self.assertGreater(int(response.headers["Retry-After"]), 0)
 
+    async def test_successful_authenticated_api_request_records_activity(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+
+        with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+            conn.execute(
+                "DELETE FROM user_activity_days WHERE user_id = 123456"
+            )
+
+        response = await self.client.get("/api/districts", headers=headers)
+        self.assertEqual(response.status, 200)
+        with closing(sqlite3.connect(config.DB_PATH)) as conn:
+            activity_count = conn.execute(
+                "SELECT COUNT(*) FROM user_activity_days WHERE user_id = 123456"
+            ).fetchone()[0]
+        self.assertEqual(activity_count, 1)
+
     async def test_courier_shift_stores_start_time_and_profile_transport(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers, work_type="courier")

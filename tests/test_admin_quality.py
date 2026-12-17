@@ -2,7 +2,7 @@ import os
 import sqlite3
 import unittest
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 os.environ.setdefault("BOT_TOKEN", "test-bot-token")
@@ -34,6 +34,8 @@ class AdminQualityTests(unittest.TestCase):
             conn.execute("DELETE FROM forecast_runs")
             conn.execute("DELETE FROM coefficients")
             conn.execute("DELETE FROM work_shifts")
+            conn.execute("DELETE FROM user_activity_days")
+            conn.execute("DELETE FROM users")
 
     def _seed_forecasts(self):
         with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
@@ -128,6 +130,66 @@ class AdminQualityTests(unittest.TestCase):
         self.assertEqual(
             summary["forecast_quality_by_district"]["taxi"][0]["district"], "Арбат"
         )
+
+    def test_retention_uses_mature_post_tracking_cohorts(self):
+        tracking_started_at = "2025-11-30 00:00:00"
+        with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+            conn.execute(
+                """
+                UPDATE app_settings SET setting_value = ?
+                WHERE setting_key = 'retention_tracking_started_at'
+                """,
+                (tracking_started_at,),
+            )
+            conn.executemany(
+                "INSERT INTO users (user_id, joined_at) VALUES (?, ?)",
+                [
+                    (1, "2025-12-29 12:00:00"),
+                    (2, "2025-12-30 12:00:00"),
+                    (3, "2025-12-01 12:00:00"),
+                    (4, "2025-11-29 12:00:00"),
+                    (5, "2025-12-31 12:00:00"),
+                ],
+            )
+            conn.executemany(
+                """
+                INSERT INTO user_activity_days (user_id, activity_date)
+                VALUES (?, ?)
+                """,
+                [(1, "2026-01-05"), (3, "2025-12-31"), (4, "2025-12-06")],
+            )
+
+        now = int(datetime(2026, 1, 7, 18, tzinfo=timezone.utc).timestamp())
+        retention = database.get_user_retention_summary(now=now)
+        self.assertEqual(retention["day_7"]["cohort_users"], 3)
+        self.assertEqual(retention["day_7"]["retained_users"], 1)
+        self.assertEqual(retention["day_7"]["rate_percent"], 33.3)
+        self.assertEqual(retention["day_30"]["cohort_users"], 1)
+        self.assertEqual(retention["day_30"]["retained_users"], 1)
+        self.assertEqual(retention["day_30"]["rate_percent"], 100)
+
+    def test_retention_is_unavailable_without_a_mature_cohort(self):
+        now = int(datetime(2026, 1, 7, 18, tzinfo=timezone.utc).timestamp())
+        retention = database.get_user_retention_summary(now=now)
+        self.assertIsNone(retention["day_7"]["rate_percent"])
+        self.assertIsNone(retention["day_30"]["rate_percent"])
+
+    def test_add_user_records_one_activity_per_day_and_exports_it(self):
+        database.add_user(42, "driver", "Test", "User")
+        database.add_user(42, "driver", "Test", "User")
+        with closing(sqlite3.connect(config.DB_PATH)) as conn:
+            activity_count = conn.execute(
+                "SELECT COUNT(*) FROM user_activity_days WHERE user_id = 42"
+            ).fetchone()[0]
+        self.assertEqual(activity_count, 1)
+        self.assertEqual(len(database.export_user_data(42)["activity_days"]), 1)
+
+        database.delete_user_data(42)
+        with closing(sqlite3.connect(config.DB_PATH)) as conn:
+            remaining_activity = conn.execute(
+                "SELECT COUNT(*) FROM user_activity_days WHERE user_id = 42"
+            ).fetchone()[0]
+        self.assertEqual(remaining_activity, 0)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import closing
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import List, Dict
 import config
@@ -89,6 +89,26 @@ def init_db():
             is_active INTEGER DEFAULT 1
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS app_settings (
+            setting_key TEXT PRIMARY KEY,
+            setting_value TEXT NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_activity_days (
+            user_id INTEGER NOT NULL,
+            activity_date TEXT NOT NULL,
+            PRIMARY KEY (user_id, activity_date)
+        )
+    """)
+    cursor.execute(
+        """
+        INSERT OR IGNORE INTO app_settings (setting_key, setting_value)
+        VALUES ('retention_tracking_started_at', ?)
+        """,
+        (get_moscow_time().strftime("%Y-%m-%d %H:%M:%S"),),
+    )
     user_columns = {
         row[1] for row in cursor.execute("PRAGMA table_info(users)").fetchall()
     }
@@ -3320,6 +3340,16 @@ def add_coefficient(user_id: int, username: str, district: str,
             conn.close()
 
 
+def _record_user_activity(conn: sqlite3.Connection, user_id: int) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO user_activity_days (user_id, activity_date)
+        VALUES (?, ?)
+        """,
+        (user_id, get_moscow_time().date().isoformat()),
+    )
+
+
 def add_user(user_id: int, username: str, first_name: str, last_name: str):
     """Добавляет или обновляет пользователя (не трогая joined_at и is_active)"""
     conn = sqlite3.connect(config.DB_PATH)
@@ -3345,9 +3375,16 @@ def add_user(user_id: int, username: str, first_name: str, last_name: str):
             last_name,
             get_moscow_time().strftime("%Y-%m-%d %H:%M:%S"),
         ))
+        _record_user_activity(conn, user_id)
         conn.commit()
     finally:
         conn.close()
+
+
+def record_user_activity(user_id: int) -> None:
+    """Record one authenticated app activity entry for the current Moscow day."""
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        _record_user_activity(conn, user_id)
 
 
 def is_user_onboarded(user_id: int) -> bool:
@@ -4920,6 +4957,69 @@ def get_pending_news_submissions(limit: int = 50) -> List[Dict]:
     return [dict(row) for row in rows]
 
 
+def get_user_retention_summary(now: int | None = None) -> Dict:
+    """Return exact day-7/day-30 retention for mature post-tracking cohorts."""
+    current_time = int(time.time()) if now is None else now
+    as_of_date = (
+        datetime.fromtimestamp(current_time, timezone.utc) + timedelta(hours=3)
+    ).date()
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        settings = conn.execute(
+            """
+            SELECT setting_value FROM app_settings
+            WHERE setting_key = 'retention_tracking_started_at'
+            """
+        ).fetchone()
+        tracking_started_at = settings[0] if settings else None
+        retention = {}
+        for day in (7, 30):
+            if tracking_started_at is None:
+                retention[f"day_{day}"] = {
+                    "cohort_users": 0,
+                    "retained_users": 0,
+                    "rate_percent": None,
+                }
+                continue
+            completed_cohort_through = (
+                as_of_date - timedelta(days=day + 1)
+            ).isoformat()
+            counts = conn.execute(
+                """
+                SELECT COUNT(*),
+                       SUM(CASE WHEN EXISTS (
+                           SELECT 1 FROM user_activity_days AS activity
+                           WHERE activity.user_id = u.user_id
+                             AND activity.activity_date =
+                                 date(u.joined_at, ?)
+                       ) THEN 1 ELSE 0 END)
+                FROM users AS u
+                WHERE u.is_active = 1
+                  AND u.joined_at >= ?
+                  AND date(u.joined_at) <= ?
+                """,
+                (
+                    f"+{day} days",
+                    tracking_started_at,
+                    completed_cohort_through,
+                ),
+            ).fetchone()
+            cohort_users = int(counts[0] or 0)
+            retained_users = int(counts[1] or 0)
+            retention[f"day_{day}"] = {
+                "cohort_users": cohort_users,
+                "retained_users": retained_users,
+                "rate_percent": (
+                    round(retained_users / cohort_users * 100, 1)
+                    if cohort_users
+                    else None
+                ),
+            }
+    return {
+        "tracking_started_at": tracking_started_at,
+        **retention,
+    }
+
+
 def get_admin_summary(now: int | None = None) -> Dict:
     """Return aggregate operational metrics without personal user details."""
     current_time = int(time.time()) if now is None else now
@@ -4980,6 +5080,7 @@ def get_admin_summary(now: int | None = None) -> Dict:
         "work_shifts": int(shifts),
         "active_reports": int(reports),
         "active_subscriptions": int(subscriptions_count),
+        "retention": get_user_retention_summary(current_time),
         "forecast_quality": forecast_quality,
         "forecast_quality_by_district": {
             "taxi": get_forecast_quality_by_district("taxi"),
@@ -5627,6 +5728,7 @@ def export_user_data(user_id: int) -> Dict:
     """Return records owned by one Telegram user for a personal data export."""
     table_queries = {
         "profiles": ("driver_profiles", "user_id"),
+        "activity_days": ("user_activity_days", "user_id"),
         "notification_preferences": ("notification_preferences", "user_id"),
         "coefficients": ("coefficients", "user_id"),
         "shifts": ("work_shifts", "user_id"),
@@ -5672,7 +5774,8 @@ def export_user_data(user_id: int) -> Dict:
 def delete_user_data(user_id: int) -> None:
     """Erase application records owned by one user in a single transaction."""
     user_tables = (
-        "coefficients", "locations", "work_shifts", "api_rate_limits", "driver_reports",
+        "coefficients", "locations", "user_activity_days", "work_shifts",
+        "api_rate_limits", "driver_reports",
         "driver_profiles", "user_subscriptions", "payment_support_pending",
         "document_reminder_log", "telegram_star_payments",
         "yookassa_payments", "notifications",
