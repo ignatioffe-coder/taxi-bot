@@ -2174,7 +2174,8 @@
       title.textContent = shift.district || "Смена без района";
       const subtitle = document.createElement("span");
       subtitle.className = "shift-subtitle";
-      const details = [`${formatDate(shift.timestamp)} · ${shift.hours_worked || 0} ч`];
+      const shiftDate = shift.work_date || shift.started_at || shift.timestamp;
+      const details = [`${formatDate(shiftDate)} · ${shift.hours_worked || 0} ч`];
       if (workType === "courier") {
         details.push(shift.orders_count_known
           ? `${shift.orders_count || 0} заказов`
@@ -2220,6 +2221,9 @@
       form.elements[field].value = shift[field] ?? 0;
     });
     form.elements.district.value = shift.district || "";
+    form.elements.work_date.value = (
+      shift.work_date || shift.started_at || shift.timestamp || getMoscowDateValue()
+    ).slice(0, 10);
     form.elements.started_at.value = shift.started_at
       ? shift.started_at.replace(" ", "T").slice(0, 16)
       : "";
@@ -2254,6 +2258,23 @@
   function formatDate(value) {
     const date = new Date(value.replace(" ", "T") + "+03:00");
     return new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" }).format(date);
+  }
+
+  function getMoscowDateValue(value = new Date()) {
+    const parts = new Intl.DateTimeFormat("en", {
+      timeZone: "Europe/Moscow",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(value);
+    const part = (type) => parts.find((item) => item.type === type).value;
+    return `${part("year")}-${part("month")}-${part("day")}`;
+  }
+
+  function setWorkDate(value = getMoscowDateValue()) {
+    const input = $("work-date");
+    input.max = getMoscowDateValue();
+    input.value = value;
   }
 
   function formatCoefficientTime(value) {
@@ -2671,6 +2692,9 @@
     if (activeShift && activeShift.district) {
       $("shift-district").value = activeShift.district;
     }
+    if (activeShift && activeShift.started_at) {
+      setWorkDate(activeShift.started_at.slice(0, 10));
+    }
     setView("shifts");
   });
 
@@ -2995,6 +3019,7 @@
     const form = $("shift-form");
     const selectedDistrict = $("shift-district").value;
     form.reset();
+    setWorkDate();
     resetShiftEditMode();
     $("shift-district").value = selectedDistrict;
     $("shift-message").textContent = "";
@@ -3701,6 +3726,7 @@
       const payload = {
         work_type: workType,
         district: $("shift-district").value || null,
+        work_date: form.elements.work_date.value,
         gross_income: value("gross_income"),
         tips: value("tips"),
         fuel_cost: value("fuel_cost"),
@@ -3746,6 +3772,7 @@
       }
       const selectedDistrict = $("shift-district").value;
       form.reset();
+      setWorkDate();
       if (wasEditing) resetShiftEditMode();
       $("shift-district").value = selectedDistrict;
       updateShiftPreview();
@@ -3763,6 +3790,7 @@
   });
 
   const now = new Date();
+  setWorkDate();
   const paymentReturn =
     new URLSearchParams(window.location.search).get("payment") === "return";
   $("today-label").textContent = new Intl.DateTimeFormat("ru-RU", {

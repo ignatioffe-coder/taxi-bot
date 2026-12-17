@@ -48,6 +48,10 @@ FORECAST_SNAPSHOT_MIN_INTERVAL = timedelta(minutes=15)
 TAXI_FORECAST_EVALUATION_DELAY = timedelta(hours=1)
 TAXI_FORECAST_EVALUATION_WINDOW = timedelta(hours=1)
 COURIER_FORECAST_EVALUATION_WINDOW = timedelta(days=7)
+SHIFT_PERIOD_SQL = (
+    "COALESCE(NULLIF(work_date, '') || ' 00:00:00', "
+    "COALESCE(NULLIF(started_at, ''), timestamp))"
+)
 
 
 def get_moscow_time():
@@ -166,6 +170,7 @@ def init_db():
             orders_count INTEGER NOT NULL DEFAULT 0,
             orders_count_known INTEGER NOT NULL DEFAULT 0,
             started_at TEXT,
+            work_date TEXT,
             vehicle_type TEXT NOT NULL DEFAULT '',
             timestamp DATETIME NOT NULL
         )
@@ -189,6 +194,8 @@ def init_db():
             )
     if "started_at" not in shift_columns:
         cursor.execute("ALTER TABLE work_shifts ADD COLUMN started_at TEXT")
+    if "work_date" not in shift_columns:
+        cursor.execute("ALTER TABLE work_shifts ADD COLUMN work_date TEXT")
     if "vehicle_type" not in shift_columns:
         cursor.execute(
             "ALTER TABLE work_shifts ADD COLUMN vehicle_type TEXT NOT NULL DEFAULT ''"
@@ -3621,14 +3628,15 @@ def get_work_goals(
         with closing(sqlite3.connect(config.DB_PATH)) as conn:
             conn.row_factory = sqlite3.Row
             shifts = conn.execute(
-                """
+                f"""
                 SELECT gross_income, tips, fuel_cost, commission_cost,
                        maintenance_cost, other_cost, rental_cost,
                        insurance_cost, tax_cost, depreciation_cost,
                        charging_cost, connectivity_cost, orders_count,
                        orders_count_known
                 FROM work_shifts
-                WHERE user_id = ? AND work_type = ? AND timestamp >= ?
+                WHERE user_id = ? AND work_type = ?
+                  AND {SHIFT_PERIOD_SQL} >= ?
                 """,
                 (user_id, work_type, since_text),
             ).fetchall()
@@ -3761,9 +3769,13 @@ def add_work_shift(
     orders_count_known: bool = False,
     started_at: str | None = None,
     vehicle_type: str = "",
+    work_date: str | None = None,
 ) -> int:
     """Save a completed shift and return its row id."""
     now = get_moscow_time()
+    work_date = work_date or (
+        started_at[:10] if started_at else now.date().isoformat()
+    )
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         with conn:
             cursor = conn.execute(
@@ -3773,17 +3785,18 @@ def add_work_shift(
                     fuel_cost, commission_cost, maintenance_cost, other_cost,
                     rental_cost, insurance_cost, tax_cost, depreciation_cost,
                     charging_cost, connectivity_cost, hours_worked, distance_km,
-                    orders_count, orders_count_known, started_at, vehicle_type,
-                    timestamp
+                    orders_count, orders_count_known, started_at, work_date,
+                    vehicle_type, timestamp
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id, work_type, district, gross_income, tips,
                     fuel_cost, commission_cost, maintenance_cost, other_cost,
                     rental_cost, insurance_cost, tax_cost, depreciation_cost,
                     charging_cost, connectivity_cost, hours_worked, distance_km,
-                    orders_count, int(orders_count_known), started_at, vehicle_type,
+                    orders_count, int(orders_count_known), started_at, work_date,
+                    vehicle_type,
                     now.strftime("%Y-%m-%d %H:%M:%S"),
                 ),
             )
@@ -4023,6 +4036,7 @@ def complete_active_work_shift(
         orders_count_known=bool(payload.get("orders_count_known", False)),
         started_at=shift["started_at"],
         vehicle_type=shift["vehicle_type"],
+        work_date=payload.get("work_date") or shift["started_at"][:10],
     )
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         with conn:
@@ -4060,7 +4074,7 @@ def update_work_shift(
         "maintenance_cost", "other_cost", "rental_cost", "insurance_cost",
         "tax_cost", "depreciation_cost", "charging_cost", "connectivity_cost",
         "hours_worked", "distance_km", "orders_count", "orders_count_known",
-        "started_at", "vehicle_type",
+        "started_at", "work_date", "vehicle_type",
     }
     old = get_work_shift(user_id, shift_id)
     if not old:
@@ -4139,7 +4153,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
         totals = conn.execute(
-            """
+            f"""
             SELECT COUNT(*) AS shifts,
                    COALESCE(SUM(gross_income), 0) AS gross_income,
                    COALESCE(SUM(tips), 0) AS tips,
@@ -4158,7 +4172,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                    COALESCE(SUM(orders_count), 0) AS orders_count
             FROM work_shifts
             WHERE user_id = ? AND work_type = ?
-              AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
+              AND {SHIFT_PERIOD_SQL} >= ?
             """,
             (user_id, work_type, since.strftime("%Y-%m-%d %H:%M:%S")),
         ).fetchone()
@@ -4166,32 +4180,31 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         today = get_moscow_time().date()
         chart_start = today - timedelta(days=6)
         chart_rows = conn.execute(
-            """
-            SELECT substr(COALESCE(NULLIF(started_at, ''), timestamp), 1, 10) AS day,
+            f"""
+            SELECT substr({SHIFT_PERIOD_SQL}, 1, 10) AS day,
                    SUM(gross_income + tips - fuel_cost - commission_cost
                        - maintenance_cost - other_cost - rental_cost
                        - insurance_cost - tax_cost - charging_cost
                        - connectivity_cost) AS net_income
             FROM work_shifts
             WHERE user_id = ? AND work_type = ?
-              AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
-            GROUP BY substr(COALESCE(NULLIF(started_at, ''), timestamp), 1, 10)
+              AND {SHIFT_PERIOD_SQL} >= ?
+            GROUP BY substr({SHIFT_PERIOD_SQL}, 1, 10)
             """,
             (user_id, work_type, chart_start.strftime("%Y-%m-%d")),
         ).fetchall()
         recent = conn.execute(
-            """
+            f"""
             SELECT id, district, gross_income, tips, fuel_cost, commission_cost,
                    maintenance_cost, other_cost, rental_cost, insurance_cost,
                    tax_cost, depreciation_cost, charging_cost, connectivity_cost,
                    hours_worked, distance_km, orders_count,
                    orders_count_known,
-                   COALESCE(NULLIF(started_at, ''), timestamp) AS timestamp,
-                   started_at
+                   timestamp, started_at, work_date
             FROM work_shifts
             WHERE user_id = ? AND work_type = ?
-              AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
-            ORDER BY COALESCE(NULLIF(started_at, ''), timestamp) DESC, id DESC
+              AND {SHIFT_PERIOD_SQL} >= ?
+            ORDER BY {SHIFT_PERIOD_SQL} DESC, id DESC
             LIMIT 8
             """,
             (user_id, work_type, since.strftime("%Y-%m-%d %H:%M:%S")),
@@ -4200,15 +4213,15 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         period_duration = current_time - since
         comparison_since = since - period_duration
         previous_totals = conn.execute(
-            """
+            f"""
             SELECT COALESCE(SUM(gross_income + tips - fuel_cost - commission_cost
                 - maintenance_cost - other_cost - rental_cost - insurance_cost
                 - tax_cost - charging_cost - connectivity_cost), 0),
                 COUNT(*)
             FROM work_shifts
             WHERE user_id = ? AND work_type = ?
-              AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
-              AND COALESCE(NULLIF(started_at, ''), timestamp) < ?
+              AND {SHIFT_PERIOD_SQL} >= ?
+              AND {SHIFT_PERIOD_SQL} < ?
             """,
             (
                 user_id,
@@ -4218,8 +4231,8 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             ),
         ).fetchone()
         weekday_rows = conn.execute(
-            """
-            SELECT CAST(strftime('%w', COALESCE(NULLIF(started_at, ''), timestamp)) AS INTEGER) AS weekday,
+            f"""
+            SELECT CAST(strftime('%w', {SHIFT_PERIOD_SQL}) AS INTEGER) AS weekday,
                    SUM(gross_income + tips - fuel_cost - commission_cost
                        - maintenance_cost - other_cost - rental_cost
                        - insurance_cost - tax_cost - charging_cost
@@ -4227,7 +4240,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                    SUM(hours_worked) AS hours_worked
             FROM work_shifts
             WHERE user_id = ? AND work_type = ?
-              AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
+              AND {SHIFT_PERIOD_SQL} >= ?
             GROUP BY weekday
             """,
             (user_id, work_type, since.strftime("%Y-%m-%d %H:%M:%S")),
@@ -4253,7 +4266,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     net_income = round(gross_income + tips - total_expenses, 2)
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         courier_totals = conn.execute(
-            """
+            f"""
             SELECT COALESCE(SUM(CASE WHEN orders_count_known = 1 THEN orders_count ELSE 0 END), 0),
                    COALESCE(SUM(CASE WHEN orders_count_known = 1 THEN hours_worked ELSE 0 END), 0),
                    COALESCE(SUM(CASE WHEN orders_count_known = 1
@@ -4264,7 +4277,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                    SUM(CASE WHEN orders_count_known = 1 THEN 1 ELSE 0 END)
             FROM work_shifts
             WHERE user_id = ? AND work_type = ?
-              AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
+              AND {SHIFT_PERIOD_SQL} >= ?
             """,
             (user_id, work_type, since.strftime("%Y-%m-%d %H:%M:%S")),
         ).fetchone()
@@ -5535,12 +5548,12 @@ def get_district_coverage(work_type: str, now: datetime | None = None) -> Dict:
         else:
             since = (current_time - timedelta(days=90)).strftime("%Y-%m-%d %H:%M:%S")
             districts = conn.execute(
-                """
+                f"""
                 SELECT DISTINCT district FROM work_shifts
                 WHERE work_type = 'courier' AND district IS NOT NULL
                   AND district <> '' AND hours_worked > 0
-                  AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
-                  AND COALESCE(NULLIF(started_at, ''), timestamp) <= ?
+                  AND {SHIFT_PERIOD_SQL} >= ?
+                  AND {SHIFT_PERIOD_SQL} <= ?
                 """,
                 (
                     since,
@@ -5593,20 +5606,20 @@ def get_demand_forecast_inputs(
             return {"reports": [dict(row) for row in rows], "shifts": []}
 
         rows = conn.execute(
-            """
+            f"""
             SELECT district, gross_income, tips, fuel_cost, commission_cost,
                    maintenance_cost, other_cost, rental_cost, insurance_cost,
                    tax_cost, depreciation_cost, charging_cost, connectivity_cost,
                    hours_worked, distance_km, orders_count, orders_count_known,
-                   started_at, vehicle_type, timestamp
+                   started_at, vehicle_type, timestamp, work_date
             FROM work_shifts
             WHERE user_id = ?
               AND work_type = ?
               AND district IS NOT NULL
               AND hours_worked > 0
-              AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
-              AND COALESCE(NULLIF(started_at, ''), timestamp) <= ?
-            ORDER BY COALESCE(NULLIF(started_at, ''), timestamp) DESC
+              AND {SHIFT_PERIOD_SQL} >= ?
+              AND {SHIFT_PERIOD_SQL} <= ?
+            ORDER BY {SHIFT_PERIOD_SQL} DESC
             """,
             (
                 user_id,
@@ -5618,7 +5631,7 @@ def get_demand_forecast_inputs(
         # Смены, которые не попадут в прогноз, считаем отдельно: иначе
         # пользователь не понимает, почему его смена «не видна» (ТЗ, п. 8).
         counts = conn.execute(
-            """
+            f"""
             SELECT
                 SUM(CASE WHEN district IS NULL OR district = '' THEN 1 ELSE 0 END)
                     AS no_district,
@@ -5631,8 +5644,8 @@ def get_demand_forecast_inputs(
                     AS orders_count_unknown
             FROM work_shifts
             WHERE user_id = ? AND work_type = ?
-              AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
-              AND COALESCE(NULLIF(started_at, ''), timestamp) <= ?
+              AND {SHIFT_PERIOD_SQL} >= ?
+              AND {SHIFT_PERIOD_SQL} <= ?
             """,
             (
                 user_id,
@@ -5642,10 +5655,10 @@ def get_demand_forecast_inputs(
             ),
         ).fetchone()
         other_direction = conn.execute(
-            """
+            f"""
             SELECT COUNT(*) FROM work_shifts
             WHERE user_id = ? AND work_type <> ?
-              AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
+              AND {SHIFT_PERIOD_SQL} >= ?
             """,
             (user_id, work_type, since),
         ).fetchone()[0]

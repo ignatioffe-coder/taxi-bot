@@ -68,7 +68,10 @@ def freshness(last_update, now: datetime, half_life_minutes: float = HALF_LIFE_M
 
 
 def district_multipliers(
-    stats: dict, now: datetime, max_effect: float = MAX_EFFECT
+    stats: dict,
+    now: datetime,
+    max_effect: float = MAX_EFFECT,
+    work_type: str = "taxi",
 ) -> dict[str, float]:
     """Множитель к баллу района по сообщениям водителей.
 
@@ -79,6 +82,7 @@ def district_multipliers(
         categories = row.get("report_categories") or []
         category_details = row.get("category_details") or {}
         total = 0.0
+        report_count = 0
         for category in categories:
             effect = CATEGORY_EFFECT.get(category, 0.0)
             if not effect:
@@ -95,7 +99,15 @@ def district_multipliers(
                 or row.get("last_report_update"),
                 now,
             )
-            total += effect * confirmation * age_factor
+            category_effect = effect * confirmation * age_factor
+            if work_type == "courier":
+                count = max(0, int(detail.get("report_count") or 1))
+                total += category_effect * count
+                report_count += count
+            else:
+                total += category_effect
+        if work_type == "courier" and report_count:
+            total /= report_count
         if not total:
             continue
         total = max(-max_effect, min(max_effect, total))

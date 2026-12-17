@@ -338,7 +338,7 @@ async def dashboard(request: web.Request) -> web.Response:
     forecast_inputs["vehicle_type"] = profile.get("vehicle_type") or ""
     # Сообщения водителей превращаем в множитель к баллу (ТЗ, п. 9.2, 10, 14)
     live_factors["reports"] = crowd_signals.district_multipliers(
-        report_stats, config.get_moscow_time()
+        report_stats, config.get_moscow_time(), work_type=work_type
     )
     live_factors["report_details"] = report_stats
     forecast = await asyncio.to_thread(
@@ -447,6 +447,33 @@ def _parse_shift_started_at(
     ):
         raise web.HTTPBadRequest(text="started_at cannot be older than 180 days")
     return parsed_start.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _parse_shift_work_date(
+    value: object,
+    allow_older_than: str | None = None,
+) -> str:
+    if value in (None, ""):
+        parsed_date = config.get_moscow_time().date()
+    elif not isinstance(value, str):
+        raise web.HTTPBadRequest(text="work_date must be a calendar date")
+    else:
+        try:
+            parsed_date = datetime.strptime(value, "%Y-%m-%d").date()
+        except ValueError:
+            raise web.HTTPBadRequest(text="work_date must be a calendar date")
+        if parsed_date.isoformat() != value:
+            raise web.HTTPBadRequest(text="work_date must be a calendar date")
+
+    today = config.get_moscow_time().date()
+    if parsed_date > today:
+        raise web.HTTPBadRequest(text="work_date cannot be in the future")
+    if (
+        parsed_date < today - timedelta(days=180)
+        and parsed_date.isoformat() != (allow_older_than or "")[:10]
+    ):
+        raise web.HTTPBadRequest(text="work_date cannot be older than 180 days")
+    return parsed_date.isoformat()
 
 
 async def set_active_work_profile(request: web.Request) -> web.Response:
@@ -654,7 +681,10 @@ async def complete_active_shift(request: web.Request) -> web.Response:
         database.complete_active_work_shift,
         user["id"],
         shift_id,
-        payload,
+        {
+            **payload,
+            "work_date": _parse_shift_work_date(payload.get("work_date")),
+        },
     )
     if not result:
         raise web.HTTPNotFound(text="Active shift not found")
@@ -682,7 +712,7 @@ async def edit_completed_shift(request: web.Request) -> web.Response:
         raise web.HTTPNotFound(text="Shift not found")
     allowed_fields = AMOUNT_FIELDS | {
         "district", "hours_worked", "distance_km", "orders_count",
-        "orders_count_known", "started_at", "work_type",
+        "orders_count_known", "started_at", "work_date", "work_type",
     }
     if set(payload) - allowed_fields:
         raise web.HTTPBadRequest(text="Unsupported shift field")
@@ -730,6 +760,11 @@ async def edit_completed_shift(request: web.Request) -> web.Response:
         updates["started_at"] = _parse_shift_started_at(
             payload["started_at"],
             shift.get("started_at"),
+        )
+    if "work_date" in payload:
+        updates["work_date"] = _parse_shift_work_date(
+            payload["work_date"],
+            shift.get("work_date") or shift.get("timestamp"),
         )
     updated = await asyncio.to_thread(
         database.update_work_shift,
@@ -780,6 +815,10 @@ async def submit_shift(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="orders_count_known must be true or false")
 
     started_at = _parse_shift_started_at(payload.get("started_at"))
+    work_date_value = payload.get("work_date")
+    if work_date_value in (None, "") and started_at:
+        work_date_value = started_at[:10]
+    work_date = _parse_shift_work_date(work_date_value)
 
     profile = await asyncio.to_thread(
         database.get_driver_profile,
@@ -809,6 +848,7 @@ async def submit_shift(request: web.Request) -> web.Response:
         orders_count_known=orders_count_known,
         started_at=started_at,
         vehicle_type=profile.get("vehicle_type") or "",
+        work_date=work_date,
     )
     return web.json_response({"saved": True, "shift_id": shift_id})
 
