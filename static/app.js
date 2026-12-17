@@ -2922,12 +2922,17 @@
       }`;
     }
     const comparison = $("period-comparison");
-    if (data.summary.previous_period_shifts) {
-      const difference = data.summary.net_income
-        - data.summary.previous_period_net_income;
-      comparison.textContent = `${difference >= 0 ? "+" : "−"}${currency.format(Math.abs(difference))} к предыдущему периоду`;
-      comparison.classList.toggle("positive", difference >= 0);
-      comparison.classList.toggle("negative", difference < 0);
+    const hourlyChange = data.summary.hourly_income_change;
+    if (hourlyChange !== null && hourlyChange !== undefined) {
+      comparison.textContent = `${hourlyChange >= 0 ? "+" : "−"}${currency.format(Math.abs(hourlyChange))}/ч к предыдущему периоду · учтено ${data.summary.hours_worked} ч против ${data.summary.previous_period_hours_worked} ч`;
+      comparison.classList.toggle("positive", hourlyChange >= 0);
+      comparison.classList.toggle("negative", hourlyChange < 0);
+    } else if (data.summary.hours_worked <= 0) {
+      comparison.textContent = "Укажи часы смен, чтобы сравнить чистый доход за час";
+      comparison.classList.remove("positive", "negative");
+    } else if (data.summary.previous_period_shifts) {
+      comparison.textContent = "В предыдущем периоде не записаны часы — сравнение за час недоступно";
+      comparison.classList.remove("positive", "negative");
     } else {
       comparison.textContent = "Пока нет данных за предыдущий период для сравнения";
       comparison.classList.remove("positive", "negative");

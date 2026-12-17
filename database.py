@@ -4217,7 +4217,8 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             SELECT COALESCE(SUM(gross_income + tips - fuel_cost - commission_cost
                 - maintenance_cost - other_cost - rental_cost - insurance_cost
                 - tax_cost - charging_cost - connectivity_cost), 0),
-                COUNT(*)
+                COUNT(*),
+                COALESCE(SUM(hours_worked), 0)
             FROM work_shifts
             WHERE user_id = ? AND work_type = ?
               AND {SHIFT_PERIOD_SQL} >= ?
@@ -4284,6 +4285,18 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     known_orders = int(courier_totals[0] or 0)
     known_order_hours = float(courier_totals[1] or 0)
     known_order_net = float(courier_totals[2] or 0)
+    previous_period_net_income = float(previous_totals[0] or 0)
+    previous_period_hours = float(previous_totals[2] or 0)
+    previous_period_average_per_hour = (
+        round(previous_period_net_income / previous_period_hours, 2)
+        if previous_period_hours > 0 else None
+    )
+    average_per_hour = net_income / hours_worked if hours_worked > 0 else 0
+    hourly_income_change = (
+        round(average_per_hour - previous_period_average_per_hour, 2)
+        if previous_period_average_per_hour is not None and hours_worked > 0
+        else None
+    )
     weekday_efficiency = [
         {
             "weekday": int(row["weekday"]),
@@ -4312,7 +4325,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         "economic_profit": round(net_income - depreciation, 2),
         "depreciation": depreciation,
         "hours_worked": hours_worked,
-        "average_per_hour": round(net_income / hours_worked, 2) if hours_worked else 0,
+        "average_per_hour": round(average_per_hour, 2),
         "distance_km": distance_km,
         "expenses_per_km": round(total_expenses / distance_km, 2) if distance_km else 0,
         "orders_count": orders_count,
@@ -4334,8 +4347,11 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                 if distance_km > 0 else None,
             "known_order_shifts": int(courier_totals[3] or 0),
         },
-        "previous_period_net_income": round(float(previous_totals[0] or 0), 2),
+        "previous_period_net_income": round(previous_period_net_income, 2),
         "previous_period_shifts": int(previous_totals[1] or 0),
+        "previous_period_hours_worked": round(previous_period_hours, 2),
+        "previous_period_average_per_hour": previous_period_average_per_hour,
+        "hourly_income_change": hourly_income_change,
         "weekday_efficiency": weekday_efficiency,
         "chart": [
             {"date": day.isoformat(), "net_income": amount}
