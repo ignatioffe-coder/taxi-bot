@@ -1201,6 +1201,7 @@
   }
 
   function setView(view) {
+    document.querySelector(".app-shell").dataset.activeView = view;
     document.querySelectorAll(".view").forEach((section) => {
       section.classList.toggle("active", section.id === `view-${view}`);
     });
@@ -2679,18 +2680,40 @@
   function updateActiveShiftTimer() {
     if (!activeShift) return;
     const durations = getActiveShiftDurations(activeShift);
-    $("active-shift-elapsed").textContent =
-      formatElapsedTime(durations.activeSeconds);
-    $("active-shift-paused-duration").textContent =
-      formatElapsedTime(durations.pausedSeconds);
+    const activeTime = formatElapsedTime(durations.activeSeconds);
+    const pausedTime = formatElapsedTime(durations.pausedSeconds);
+    $("active-shift-elapsed").textContent = activeTime;
+    $("active-shift-paused-duration").textContent = pausedTime;
+    $("active-shift-dock-elapsed").textContent = activeTime;
+    $("active-shift-dock-paused").textContent = pausedTime;
     $("active-shift-timer").classList.toggle(
       "is-paused",
       activeShift.status === "paused",
     );
+    $("active-shift-card").classList.toggle(
+      "is-paused",
+      activeShift.status === "paused",
+    );
+    $("active-shift-dock").classList.toggle(
+      "is-paused",
+      activeShift.status === "paused",
+    );
+    $("active-shift-dock-state").textContent =
+      activeShift.status === "paused" ? "Смена на паузе" : "Смена идёт";
     const hoursInput = $("shift-form").elements.hours_worked;
     if (hoursInput.readOnly && activeShift && editingShiftId === null) {
       hoursInput.value = (durations.activeSeconds / 3600).toFixed(2);
     }
+  }
+
+  function syncActiveShiftDock() {
+    const hasActiveShift = Boolean(activeShift);
+    $("active-shift-dock").hidden = !hasActiveShift;
+    document.querySelector(".app-shell").classList.toggle(
+      "has-active-shift",
+      hasActiveShift,
+    );
+    document.body.classList.toggle("has-active-shift", hasActiveShift);
   }
 
   function syncActiveShiftTimer() {
@@ -2698,6 +2721,7 @@
       window.clearInterval(activeShiftTimerId);
       activeShiftTimerId = null;
     }
+    syncActiveShiftDock();
     if (!activeShift) return;
     updateActiveShiftTimer();
     activeShiftTimerId = window.setInterval(updateActiveShiftTimer, 1000);
@@ -2748,6 +2772,9 @@
       $("active-shift-title").textContent = "Смена не начата";
       $("active-shift-status").textContent = "Ожидание";
       $("active-shift-status").classList.remove("is-active", "is-paused");
+      $("active-shift-card").classList.remove("is-paused");
+      $("active-shift-timer").classList.remove("is-paused");
+      $("active-shift-dock").classList.remove("is-paused");
       $("active-shift-caption").textContent =
         "Начало фиксируется сервером по московскому времени.";
       syncActiveShiftTimer();
@@ -2793,7 +2820,8 @@
 
   $("pause-shift").addEventListener("click", () => changeActiveShift("pause"));
   $("resume-shift").addEventListener("click", () => changeActiveShift("resume"));
-  $("complete-shift").addEventListener("click", () => {
+  function openActiveShiftForCompletion() {
+    if (!activeShift) return;
     if (activeShift && activeShift.district) {
       $("shift-district").value = activeShift.district;
     }
@@ -2802,7 +2830,12 @@
       syncShiftHoursInput();
     }
     setView("shifts");
-  });
+  }
+  $("complete-shift").addEventListener("click", openActiveShiftForCompletion);
+  $("active-shift-dock-complete").addEventListener(
+    "click",
+    openActiveShiftForCompletion,
+  );
 
   document.querySelectorAll("[data-news-kind]").forEach((button) => {
     button.addEventListener("click", () => {
