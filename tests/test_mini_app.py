@@ -1909,6 +1909,57 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone((await response.json())["shift"])
 
+    async def test_active_shift_duration_excludes_accumulated_and_current_pauses(self):
+        await self.complete_onboarding(
+            {"X-Telegram-Init-Data": self.init_data}
+        )
+        import database
+
+        started = datetime(2026, 12, 16, 8, 0)
+        with patch("database.get_moscow_time", return_value=started):
+            shift = database.start_active_work_shift(123456, "taxi")
+        with patch(
+            "database.get_moscow_time",
+            return_value=started + timedelta(hours=1),
+        ):
+            database.set_active_work_shift_status(
+                123456,
+                shift["id"],
+                "paused",
+            )
+        with patch(
+            "database.get_moscow_time",
+            return_value=started + timedelta(hours=2),
+        ):
+            database.set_active_work_shift_status(
+                123456,
+                shift["id"],
+                "active",
+            )
+        with patch(
+            "database.get_moscow_time",
+            return_value=started + timedelta(hours=3),
+        ):
+            database.set_active_work_shift_status(
+                123456,
+                shift["id"],
+                "paused",
+            )
+
+        with patch(
+            "database.get_moscow_time",
+            return_value=started + timedelta(hours=4),
+        ):
+            completed = database.complete_active_work_shift(
+                123456,
+                shift["id"],
+                {"hours_worked": 8},
+            )
+
+        self.assertEqual(completed["hours_worked"], 2)
+        saved = database.get_work_shift(123456, completed["completed_shift_id"])
+        self.assertEqual(saved["hours_worked"], 2)
+
     async def test_configured_admin_has_access_without_subscription(self):
         import database
 

@@ -57,6 +57,7 @@
   let watchedDistricts = [];
   let paymentInProgress = false;
   let activeShift = null;
+  let activeShiftTimerId = null;
   let editingShiftId = null;
   let newsKind = "news";
   let newsCategory = "";
@@ -2212,6 +2213,7 @@
   function beginShiftEdit(shift) {
     const form = $("shift-form");
     editingShiftId = Number(shift.id);
+    syncShiftHoursInput();
     [
       "gross_income", "tips", "fuel_cost", "commission_cost",
       "maintenance_cost", "other_cost", "rental_cost", "insurance_cost",
@@ -2246,6 +2248,7 @@
 
   function resetShiftEditMode() {
     editingShiftId = null;
+    syncShiftHoursInput();
     $("shift-edit-reason-field").hidden = true;
     $("shift-form").elements.edit_reason.required = false;
     $("shift-form").elements.edit_reason.value = "";
@@ -2627,6 +2630,78 @@
     return image;
   }
 
+  function parseMoscowDateTime(value) {
+    if (!value) return NaN;
+    return Date.parse(`${value.replace(" ", "T")}+03:00`);
+  }
+
+  function formatElapsedTime(totalSeconds) {
+    const seconds = Math.max(0, Math.floor(totalSeconds));
+    const hours = String(Math.floor(seconds / 3600)).padStart(2, "0");
+    const minutes = String(Math.floor(seconds % 3600 / 60)).padStart(2, "0");
+    const remainder = String(seconds % 60).padStart(2, "0");
+    return `${hours}:${minutes}:${remainder}`;
+  }
+
+  function getActiveShiftDurations(shift, now = Date.now()) {
+    const startedAt = parseMoscowDateTime(shift.started_at);
+    const pausedAt = parseMoscowDateTime(shift.paused_at);
+    const pausedNow = shift.status === "paused" && Number.isFinite(pausedAt);
+    const elapsedUntil = pausedNow ? pausedAt : now;
+    let pausedSeconds = Math.max(0, Number(shift.paused_seconds) || 0);
+    if (pausedNow) {
+      pausedSeconds += Math.max(0, Math.floor((now - pausedAt) / 1000));
+    }
+    const elapsedSeconds = Number.isFinite(startedAt)
+      ? Math.max(0, Math.floor((elapsedUntil - startedAt) / 1000))
+      : 0;
+    return {
+      activeSeconds: Math.max(
+        0,
+        elapsedSeconds - (Number(shift.paused_seconds) || 0),
+      ),
+      pausedSeconds,
+    };
+  }
+
+  function updateActiveShiftTimer() {
+    if (!activeShift) return;
+    const durations = getActiveShiftDurations(activeShift);
+    $("active-shift-elapsed").textContent =
+      formatElapsedTime(durations.activeSeconds);
+    $("active-shift-paused-duration").textContent =
+      formatElapsedTime(durations.pausedSeconds);
+    $("active-shift-timer").classList.toggle(
+      "is-paused",
+      activeShift.status === "paused",
+    );
+    const hoursInput = $("shift-form").elements.hours_worked;
+    if (hoursInput.readOnly && activeShift && editingShiftId === null) {
+      hoursInput.value = (durations.activeSeconds / 3600).toFixed(2);
+    }
+  }
+
+  function syncActiveShiftTimer() {
+    if (activeShiftTimerId !== null) {
+      window.clearInterval(activeShiftTimerId);
+      activeShiftTimerId = null;
+    }
+    if (!activeShift) return;
+    updateActiveShiftTimer();
+    activeShiftTimerId = window.setInterval(updateActiveShiftTimer, 1000);
+  }
+
+  function syncShiftHoursInput() {
+    const hoursInput = $("shift-form").elements.hours_worked;
+    const timerControlsHours = Boolean(activeShift && editingShiftId === null);
+    hoursInput.readOnly = timerControlsHours;
+    $("hours-input-hint").textContent =
+      timerControlsHours
+        ? "Длительность заполнится по таймеру; паузы не входят в рабочее время."
+        : "Без часов не посчитать доход в час.";
+    if (timerControlsHours) updateActiveShiftTimer();
+  }
+
   async function loadActiveShift() {
     if (!hasTelegramAuth) return null;
     const response = await api(`/api/shifts/active?${new URLSearchParams({ work_type: workType })}`);
@@ -2636,19 +2711,37 @@
     $("pause-shift").hidden = !activeShift || activeShift.status !== "active";
     $("resume-shift").hidden = !activeShift || activeShift.status !== "paused";
     $("complete-shift").hidden = !activeShift;
+    $("active-shift-timer").hidden = !activeShift;
     if (activeShift) {
       const started = new Date(`${activeShift.started_at.replace(" ", "T")}+03:00`);
       $("active-shift-title").textContent =
         activeShift.status === "paused" ? "Смена на паузе" : "Смена идёт";
       $("active-shift-status").textContent =
-        activeShift.status === "paused" ? "Пауза" : "В работе";
+        activeShift.status === "paused" ? "На паузе" : "В работе";
+      $("active-shift-status").classList.toggle(
+        "is-paused",
+        activeShift.status === "paused",
+      );
+      $("active-shift-status").classList.toggle(
+        "is-active",
+        activeShift.status === "active",
+      );
+      $("active-shift-clock-state").textContent =
+        activeShift.status === "paused" ? "Пауза" : "Идёт";
       $("active-shift-caption").textContent =
         `Начало: ${started.toLocaleString("ru-RU")}${activeShift.district ? ` · район ${activeShift.district}` : ""}`;
+      syncActiveShiftTimer();
+      syncShiftHoursInput();
     } else {
       $("active-shift-title").textContent = "Смена не начата";
-      $("active-shift-status").textContent = "Только фактические данные";
+      $("active-shift-status").textContent = "Ожидание";
+      $("active-shift-status").classList.remove("is-active", "is-paused");
       $("active-shift-caption").textContent =
         "Начало фиксируется сервером по московскому времени.";
+      syncActiveShiftTimer();
+      $("active-shift-elapsed").textContent = "00:00:00";
+      $("active-shift-paused-duration").textContent = "00:00:00";
+      syncShiftHoursInput();
     }
     return activeShift;
   }
@@ -2694,6 +2787,7 @@
     }
     if (activeShift && activeShift.started_at) {
       setWorkDate(activeShift.started_at.slice(0, 10));
+      syncShiftHoursInput();
     }
     setView("shifts");
   });
@@ -3024,6 +3118,7 @@
     const form = $("shift-form");
     const selectedDistrict = $("shift-district").value;
     form.reset();
+    syncShiftHoursInput();
     setWorkDate();
     resetShiftEditMode();
     $("shift-district").value = selectedDistrict;
@@ -3768,6 +3863,8 @@
           body: JSON.stringify(payload),
         });
         activeShift = null;
+        syncActiveShiftTimer();
+        syncShiftHoursInput();
       } else {
         await api("/api/shifts", {
           method: "POST",
