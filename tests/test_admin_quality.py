@@ -134,6 +134,10 @@ class AdminQualityTests(unittest.TestCase):
         self.assertEqual(coverage["total"], len(config.MOSCOW_DISTRICTS))
         self.assertEqual(coverage["covered"], 2)
         self.assertGreater(coverage["share"], 0)
+        self.assertEqual(
+            set(coverage["districts_without_recent_data"]),
+            set(config.MOSCOW_DISTRICTS) - {"Арбат", "Тверской"},
+        )
 
     def test_coverage_ignores_old_data(self):
         with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
@@ -157,6 +161,10 @@ class AdminQualityTests(unittest.TestCase):
             )
         coverage = database.get_district_coverage("courier", now=NOW)
         self.assertEqual(coverage["covered"], 1)
+        self.assertEqual(
+            set(coverage["districts_without_recent_data"]),
+            set(config.MOSCOW_DISTRICTS) - {"Арбат"},
+        )
 
     def test_admin_summary_includes_quality_blocks(self):
         self._seed_forecasts()
