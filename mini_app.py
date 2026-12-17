@@ -420,6 +420,21 @@ def _validated_amount(payload: dict, field: str, maximum: float = 1_000_000) -> 
     return round(float(value), 2)
 
 
+def _yookassa_payment_expired(payment: dict) -> bool:
+    expires_at = payment.get("expires_at")
+    if expires_at is None:
+        return False
+    if not isinstance(expires_at, str) or not expires_at:
+        raise ValueError("Invalid YooKassa payment expiration time")
+    try:
+        expires = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("Invalid YooKassa payment expiration time") from exc
+    if expires.tzinfo is None:
+        raise ValueError("YooKassa payment expiration time has no timezone")
+    return expires.timestamp() <= time.time()
+
+
 def _parse_shift_started_at(
     value: object,
     allow_older_than: str | None = None,
@@ -1406,10 +1421,62 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
         raise web.HTTPConflict(text=str(exc))
 
     if local_payment["confirmation_url"]:
-        return web.json_response({
-            "confirmation_url": local_payment["confirmation_url"],
-            "payment_ref": local_payment["payment_ref"],
-        })
+        provider_payment_id = local_payment["provider_payment_id"]
+        if provider_payment_id:
+            try:
+                provider_payment = await asyncio.to_thread(
+                    yookassa.get_payment,
+                    provider_payment_id,
+                )
+            except yookassa.YooKassaError as exc:
+                logger.warning(
+                    "Could not refresh YooKassa payment %s (HTTP %s)",
+                    local_payment["payment_ref"],
+                    exc.status_code,
+                )
+                raise web.HTTPBadGateway(
+                    text="Не удалось проверить статус предыдущего платежа. Попробуй ещё раз."
+                )
+            if provider_payment.get("id") != provider_payment_id:
+                logger.error("YooKassa returned the wrong payment during status refresh")
+                raise web.HTTPBadGateway(text="Не удалось проверить статус платежа.")
+            provider_status = provider_payment.get("status")
+            if provider_status == "succeeded":
+                if not await _confirm_yookassa_payment(provider_payment_id):
+                    raise web.HTTPBadGateway(
+                        text="Не удалось подтвердить статус платежа."
+                    )
+                raise web.HTTPConflict(
+                    text="Платёж уже выполнен. Обнови профиль."
+                )
+            if provider_status not in {"pending", "waiting_for_capture", "canceled"}:
+                logger.error("YooKassa returned an unsupported payment status")
+                raise web.HTTPBadGateway(text="Не удалось проверить статус платежа.")
+            try:
+                payment_expired = _yookassa_payment_expired(provider_payment)
+            except ValueError:
+                logger.error("YooKassa returned an invalid payment expiration time")
+                raise web.HTTPBadGateway(text="Не удалось проверить статус платежа.")
+            if provider_status != "canceled" and not payment_expired:
+                return web.json_response({
+                    "confirmation_url": local_payment["confirmation_url"],
+                    "payment_ref": local_payment["payment_ref"],
+                })
+
+        await asyncio.to_thread(
+            database.cancel_yookassa_payment,
+            local_payment["payment_ref"],
+        )
+        try:
+            local_payment = await asyncio.to_thread(
+                database.start_yookassa_payment,
+                user["id"],
+                "initial",
+                None,
+                promo_code,
+            )
+        except ValueError as exc:
+            raise web.HTTPConflict(text=str(exc))
 
     try:
         payment = await asyncio.to_thread(
