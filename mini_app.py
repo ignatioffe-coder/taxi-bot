@@ -144,7 +144,10 @@ async def api_rate_limit_middleware(
             text="Too many requests; try again shortly",
             headers={"Retry-After": str(retry_after)},
         )
-    return await handler(request)
+    response = await handler(request)
+    if response.status < 400:
+        await asyncio.to_thread(database.record_user_activity, user["id"])
+    return response
 
 
 @web.middleware

@@ -879,9 +879,16 @@
     gamification,
     news,
   ) {
+    const formatRetention = (metric) => (
+      metric && metric.rate_percent !== null && metric.rate_percent !== undefined
+        ? `${metric.rate_percent}% · ${metric.retained_users}/${metric.cohort_users}`
+        : "нет зрелой выборки"
+    );
     const metrics = [
       ["Пользователи", summary.total_users],
       ["Активны за 30 дней", summary.active_30d],
+      ["Удержание D7", formatRetention(summary.retention && summary.retention.day_7)],
+      ["Удержание D30", formatRetention(summary.retention && summary.retention.day_30)],
       ["Такси", summary.taxi_profiles],
       ["Доставка", summary.courier_profiles],
       ["Оба направления", summary.both_direction_users],
