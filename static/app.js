@@ -65,10 +65,37 @@
   let newsCategory = "";
   let currentPartnerRegister = null;
 
+  function updateTelegramSafeAreaInsets() {
+    const safeArea = tg && tg.safeAreaInset;
+    const contentSafeArea = tg && tg.contentSafeAreaInset;
+    ["top", "right", "bottom", "left"].forEach((edge) => {
+      const safeInset = Math.max(0, Number(safeArea && safeArea[edge]) || 0);
+      const contentInset = Math.max(0, Number(contentSafeArea && contentSafeArea[edge]) || 0);
+      document.documentElement.style.setProperty(
+        `--telegram-safe-area-${edge}`,
+        `${Math.max(safeInset, contentInset)}px`,
+      );
+    });
+  }
+
   function updateAppViewportHeight() {
-    const visualHeight = window.visualViewport && window.visualViewport.height;
+    const visualViewport = window.visualViewport;
+    const visualHeight = visualViewport && visualViewport.height;
     const telegramHeight = tg && tg.viewportHeight;
     const height = visualHeight || telegramHeight || window.innerHeight;
+    const activeElement = document.activeElement;
+    const isEditable = activeElement instanceof HTMLElement
+      && activeElement.matches(
+        "input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox]):not([type=radio]), textarea, select",
+      )
+      && !activeElement.disabled
+      && !activeElement.readOnly;
+    const keyboardOpen = Boolean(
+      visualHeight
+      && isEditable
+      && window.innerHeight - visualHeight > 120,
+    );
+    document.documentElement.classList.toggle("keyboard-open", keyboardOpen);
     if (height > 0) {
       document.documentElement.style.setProperty(
         "--app-viewport-height",
@@ -80,19 +107,30 @@
   updateAppViewportHeight();
   window.addEventListener("resize", updateAppViewportHeight);
   window.addEventListener("orientationchange", updateAppViewportHeight);
+  document.addEventListener("focusin", updateAppViewportHeight);
+  document.addEventListener("focusout", () => {
+    window.requestAnimationFrame(updateAppViewportHeight);
+  });
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", updateAppViewportHeight);
+    window.visualViewport.addEventListener("scroll", updateAppViewportHeight);
   }
 
   if (tg) {
     tg.ready();
     tg.expand();
     updateAppViewportHeight();
+    if (typeof tg.requestSafeArea === "function") tg.requestSafeArea();
+    if (typeof tg.requestContentSafeArea === "function") tg.requestContentSafeArea();
+    updateTelegramSafeAreaInsets();
     if (tg.setHeaderColor) tg.setHeaderColor("#11151b");
     if (tg.setBackgroundColor) tg.setBackgroundColor("#11151b");
     if (tg.onEvent) {
+      tg.onEvent("safeAreaChanged", updateTelegramSafeAreaInsets);
+      tg.onEvent("contentSafeAreaChanged", updateTelegramSafeAreaInsets);
       tg.onEvent("viewportChanged", () => {
         updateAppViewportHeight();
+        updateTelegramSafeAreaInsets();
         fitCoefficientMapToViewportIfResized();
       });
     }
@@ -1473,7 +1511,11 @@
     if (view === "news") {
       loadNews().catch(showError);
     }
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    const scrollBehavior = window.matchMedia
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "auto"
+      : "smooth";
+    window.scrollTo({ top: 0, behavior: scrollBehavior });
   }
 
   function fitCoefficientMapToViewport() {
