@@ -1470,6 +1470,34 @@ async def admin_gamification(request: web.Request) -> web.Response:
     return web.json_response({"saved": True, "item": result})
 
 
+def _yookassa_payment_matches_order(
+    payment: dict,
+    local_payment: dict,
+) -> bool:
+    metadata = payment.get("metadata") or {}
+    amount = payment.get("amount") or {}
+    plan_id = local_payment.get("plan_id")
+    try:
+        expected_amount = f"{subscriptions.plan_price(plan_id):.2f}"
+    except (TypeError, ValueError):
+        return False
+    expected_purpose = (
+        "subscription"
+        if local_payment.get("kind") == "initial"
+        else "subscription_renewal"
+    )
+    provider_payment_id = local_payment.get("provider_payment_id")
+    return (
+        (not provider_payment_id or payment.get("id") == provider_payment_id)
+        and metadata.get("payment_ref") == local_payment.get("payment_ref")
+        and str(metadata.get("user_id", "")) == str(local_payment.get("user_id"))
+        and metadata.get("purpose") == expected_purpose
+        and metadata.get("plan_id", "legacy") == plan_id
+        and amount.get("currency") == "RUB"
+        and amount.get("value") == expected_amount
+    )
+
+
 async def create_subscription_payment(request: web.Request) -> web.Response:
     user = _authenticated_user(request)
     if not await asyncio.to_thread(database.is_user_onboarded, user["id"]):
@@ -1533,15 +1561,14 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
                 )
             except yookassa.YooKassaError as exc:
                 logger.warning(
-                    "Could not refresh YooKassa payment %s (HTTP %s)",
-                    local_payment["payment_ref"],
+                    "Could not refresh YooKassa payment (HTTP %s)",
                     exc.status_code,
                 )
                 raise web.HTTPBadGateway(
                     text="Не удалось проверить статус предыдущего платежа. Попробуй ещё раз."
                 )
-            if provider_payment.get("id") != provider_payment_id:
-                logger.error("YooKassa returned the wrong payment during status refresh")
+            if not _yookassa_payment_matches_order(provider_payment, local_payment):
+                logger.error("YooKassa payment does not match the stored order")
                 raise web.HTTPBadGateway(text="Не удалось проверить статус платежа.")
             provider_status = provider_payment.get("status")
             if provider_status == "succeeded":
@@ -1577,6 +1604,7 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
                 "initial",
                 None,
                 promo_code,
+                plan_id,
             )
         except ValueError as exc:
             raise web.HTTPConflict(text=str(exc))
@@ -1592,8 +1620,7 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
         )
     except yookassa.YooKassaError as exc:
         logger.warning(
-            "Could not create YooKassa payment for user %s (HTTP %s)",
-            user["id"],
+            "Could not create YooKassa payment (HTTP %s)",
             exc.status_code,
         )
         if exc.status_code is not None and 400 <= exc.status_code < 500:
@@ -1614,7 +1641,7 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
         payment.get("status", "pending"),
         confirmation_url,
     ):
-        logger.error("Could not persist YooKassa payment %s", local_payment["payment_ref"])
+        logger.error("Could not persist YooKassa payment")
         raise web.HTTPInternalServerError(text="Не удалось сохранить платёж.")
     if payment.get("status") == "succeeded":
         await _confirm_yookassa_payment(payment.get("id", ""))
@@ -1630,7 +1657,7 @@ async def _confirm_yookassa_payment(payment_id: str) -> bool:
     try:
         payment = await asyncio.to_thread(yookassa.get_payment, payment_id)
     except yookassa.YooKassaError:
-        logger.exception("Could not verify YooKassa payment %s", payment_id)
+        logger.error("Could not verify YooKassa payment")
         return False
     payment_ref = (payment.get("metadata") or {}).get("payment_ref")
     metadata = payment.get("metadata") or {}
@@ -1644,7 +1671,11 @@ async def _confirm_yookassa_payment(payment_id: str) -> bool:
         database.get_yookassa_payment,
         payment_ref,
     )
-    if not local_payment or local_payment["user_id"] != int(metadata["user_id"]):
+    if (
+        payment.get("id") != payment_id
+        or not local_payment
+        or not _yookassa_payment_matches_order(payment, local_payment)
+    ):
         return False
     if not await asyncio.to_thread(
         database.update_yookassa_payment,
@@ -1661,7 +1692,7 @@ async def _confirm_yookassa_payment(payment_id: str) -> bool:
             payment,
         )
         if not recorded:
-            logger.error("Could not apply YooKassa payment %s", payment_id)
+            logger.error("Could not apply YooKassa payment")
         return recorded
     if payment.get("status") == "canceled":
         await asyncio.to_thread(database.cancel_yookassa_payment, payment_ref)
@@ -1686,7 +1717,7 @@ async def yookassa_webhook(request: web.Request) -> web.Response:
     try:
         payment = await asyncio.to_thread(yookassa.get_payment, payment_id)
     except yookassa.YooKassaError:
-        logger.exception("Could not retrieve YooKassa payment %s", payment_id)
+        logger.error("Could not retrieve YooKassa payment")
         raise web.HTTPBadGateway(text="Could not verify payment")
     metadata = payment.get("metadata") or {}
     payment_ref = metadata.get("payment_ref")
@@ -1702,15 +1733,7 @@ async def yookassa_webhook(request: web.Request) -> web.Response:
         if (
             payment.get("id") != payment_id
             or payment.get("status") != "canceled"
-            or str(metadata.get("user_id", "")) != str(local_payment["user_id"])
-            or metadata.get("purpose") != (
-                "subscription" if local_payment["kind"] == "initial"
-                else "subscription_renewal"
-            )
-            or (payment.get("amount") or {}).get("currency") != "RUB"
-            or (payment.get("amount") or {}).get("value") != (
-                f"{subscriptions.MONTHLY_PRICE_RUB:.2f}"
-            )
+            or not _yookassa_payment_matches_order(payment, local_payment)
         ):
             raise web.HTTPBadRequest(text="Payment does not match the stored order")
         updated = await asyncio.to_thread(
