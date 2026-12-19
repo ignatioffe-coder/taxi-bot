@@ -1936,13 +1936,41 @@ async def submit_coefficient(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Request body must be valid JSON")
 
     district = payload.get("district") if isinstance(payload, dict) else None
-    coefficient = payload.get("coefficient") if isinstance(payload, dict) else None
+    work_type = payload.get("work_type") if isinstance(payload, dict) else None
+    legacy_submission = work_type is None
+    if legacy_submission:
+        work_type = "taxi"
+    elif work_type not in WORK_TYPES:
+        raise web.HTTPBadRequest(text="Choose taxi or courier")
+    elif work_type not in await asyncio.to_thread(
+        database.get_driver_directions,
+        user["id"],
+    ):
+        raise web.HTTPNotFound(text="This work direction is not set up")
+
+    value_field = (
+        "increase_percent"
+        if work_type == "courier" and not legacy_submission
+        else "coefficient"
+    )
+    coefficient = payload.get(value_field) if isinstance(payload, dict) else None
     weather = payload.get("weather", "") if isinstance(payload, dict) else ""
     if district not in config.MOSCOW_DISTRICTS:
         raise web.HTTPBadRequest(text="Choose a district from the list")
     if isinstance(coefficient, bool) or not isinstance(coefficient, (int, float)):
+        if work_type == "courier" and not legacy_submission:
+            raise web.HTTPBadRequest(
+                text="Coefficient increase must be a percentage from 0 to 400"
+            )
         raise web.HTTPBadRequest(text="Coefficient must be a number from 0.5 to 5")
-    if not math.isfinite(coefficient) or not 0.5 <= coefficient <= 5:
+    if work_type == "courier" and not legacy_submission:
+        if not math.isfinite(coefficient) or not 0 <= coefficient <= 400:
+            raise web.HTTPBadRequest(
+                text="Coefficient increase must be a percentage from 0 to 400"
+            )
+        # Existing consumers store coefficients as multipliers (80% -> 1.8x).
+        coefficient = 1 + coefficient / 100
+    elif not math.isfinite(coefficient) or not 0.5 <= coefficient <= 5:
         raise web.HTTPBadRequest(text="Coefficient must be a number from 0.5 to 5")
     if weather not in WEATHER_OPTIONS:
         raise web.HTTPBadRequest(text="Choose a supported weather option")

@@ -7,7 +7,7 @@
   <title>MOVENTA</title>
   <link rel="stylesheet" href="/static/styles.css?v=68">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script src="/static/app.js?v=50" defer></script>
+  <script src="/static/app.js?v=51" defer></script>
 </head>
 <body>
   <main class="app-shell" data-active-view="overview">
@@ -271,7 +271,7 @@
           <label for="coefficient-district">Район</label>
           <select id="coefficient-district" name="district" required><option value="">Выбери район</option></select>
           <div class="form-row">
-            <div class="field"><label for="coefficient">Коэффициент</label><div class="number-wrap"><input id="coefficient" name="coefficient" type="number" min="0.5" max="5" step="0.1" placeholder="1.8" required><span>x</span></div></div>
+            <div class="field"><label id="coefficient-label" for="coefficient">Коэффициент</label><div class="number-wrap"><input id="coefficient" name="coefficient" type="number" min="0.5" max="5" step="0.1" inputmode="decimal" placeholder="1.8" required><span id="coefficient-unit">x</span></div><p id="coefficient-hint" class="field-hint">Например, 1.8x</p></div>
             <div class="field"><label for="weather">Погода</label><select id="weather" name="weather"><option value="">Не указывать</option><option>Ясно</option><option>Облачно</option><option>Дождь</option><option>Снег</option><option>Туман</option><option>Гроза</option></select></div>
           </div>
           <button class="primary-button" type="submit">Отправить коэффициент <span>→</span></button>

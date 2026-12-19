@@ -3325,6 +3325,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "/api/coefficients",
             headers=headers,
             json={
+                "work_type": "taxi",
                 "district": config.MOSCOW_DISTRICTS[0],
                 "coefficient": 1.8,
                 "weather": "Ясно",
@@ -3336,6 +3337,42 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         import database
 
         self.assertEqual(database.get_user_stats(123456)["total_records"], 1)
+
+    async def test_courier_coefficient_percentage_is_normalized_for_storage(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(
+            headers,
+            work_type="courier",
+            plan_id="premium",
+        )
+        response = await self.client.post(
+            "/api/coefficients",
+            headers=headers,
+            json={
+                "district": config.MOSCOW_DISTRICTS[0],
+                "work_type": "courier",
+                "increase_percent": 80,
+            },
+        )
+        self.assertEqual(response.status, 200)
+
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            coefficient = conn.execute(
+                "SELECT coefficient FROM coefficients WHERE user_id = ?",
+                (123456,),
+            ).fetchone()[0]
+        self.assertAlmostEqual(coefficient, 1.8)
+
+        invalid = await self.client.post(
+            "/api/coefficients",
+            headers=headers,
+            json={
+                "district": config.MOSCOW_DISTRICTS[0],
+                "work_type": "courier",
+                "increase_percent": 401,
+            },
+        )
+        self.assertEqual(invalid.status, 400)
 
     async def test_shift_submission_and_period_totals(self):
         headers = {"X-Telegram-Init-Data": self.init_data}

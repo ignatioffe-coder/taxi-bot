@@ -1515,6 +1515,20 @@
 
   function updateWorkTypeButtons() {
     $("shift-start-field").hidden = workType !== "courier";
+    const coefficientInput = $("coefficient");
+    const courierCoefficient = workType === "courier";
+    $("coefficient-label").textContent = courierCoefficient
+      ? "Повышение коэффициента"
+      : "Коэффициент";
+    $("coefficient-unit").textContent = courierCoefficient ? "%" : "x";
+    $("coefficient-hint").textContent = courierCoefficient
+      ? "Укажи процент повышения: 80% означает +80% к базовой ставке."
+      : "Например, 1.8x";
+    coefficientInput.min = courierCoefficient ? "0" : "0.5";
+    coefficientInput.max = courierCoefficient ? "400" : "5";
+    coefficientInput.step = courierCoefficient ? "1" : "0.1";
+    coefficientInput.inputMode = courierCoefficient ? "numeric" : "decimal";
+    coefficientInput.placeholder = courierCoefficient ? "80" : "1.8";
     document.querySelectorAll("[data-work-type]").forEach((button) => {
       button.hidden = !availableWorkTypes.includes(button.dataset.workType);
       button.classList.toggle("active", button.dataset.workType === workType);
@@ -4215,12 +4229,17 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           district: $("coefficient-district").value,
-          coefficient: Number($("coefficient").value),
+          work_type: workType,
+          ...(workType === "courier"
+            ? { increase_percent: Number($("coefficient").value) }
+            : { coefficient: Number($("coefficient").value) }),
           weather: $("weather").value,
         }),
       });
       $("coefficient").value = "";
-      $("coefficient-message").textContent = "Спасибо! Коэффициент добавлен.";
+      $("coefficient-message").textContent = workType === "courier"
+        ? "Спасибо! Повышение коэффициента добавлено."
+        : "Спасибо! Коэффициент добавлен.";
       if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
       await loadDashboard();
     } catch (error) {
