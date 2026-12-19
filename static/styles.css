@@ -462,6 +462,10 @@ body.has-active-shift .toast { bottom: calc(122px + env(safe-area-inset-bottom))
 .forecast-signal { max-width: 100%; padding: 4px 7px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,.025); color: var(--muted); font-size: 8px; line-height: 1.25; overflow-wrap: anywhere; }
 .forecast-signal-primary { border-color: rgba(124,224,177,.2); background: rgba(124,224,177,.07); color: var(--mint); }
 .score-delta { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; }
+.forecast-upgrade-card { display: grid; gap: 8px; padding: 15px; border: 1px solid rgba(255, 191, 85, .2); border-radius: 15px; background: linear-gradient(135deg, rgba(255, 191, 85, .08), var(--surface)); }
+.forecast-upgrade-card strong { font-size: 14px; }
+.forecast-upgrade-card p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.forecast-upgrade-card .primary-button { width: 100%; margin-top: 2px; }
 @media (min-width: 560px) {
   .app-shell { padding-top: 30px; }
   .metric-card { padding: 15px; }
