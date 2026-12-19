@@ -5,7 +5,89 @@ import config
 TRIAL_DAYS = 7
 TRIAL_SECONDS = TRIAL_DAYS * 24 * 60 * 60
 SUBSCRIPTION_PERIOD_SECONDS = 30 * 24 * 60 * 60
-MONTHLY_PRICE_RUB = 500
+LEGACY_MONTHLY_PRICE_RUB = 500
+MONTHLY_PRICE_RUB = LEGACY_MONTHLY_PRICE_RUB
+
+PLANS = {
+    "free": {
+        "name": "Free",
+        "price_rub": 0,
+        "features": (
+            "profile",
+            "diary",
+            "basic_stats",
+            "progress",
+        ),
+    },
+    "premium": {
+        "name": "Premium",
+        "price_rub": 299,
+        "features": (
+            "profile",
+            "diary",
+            "basic_stats",
+            "progress",
+            "map",
+            "forecast",
+            "observations",
+            "weather",
+        ),
+    },
+    "pro": {
+        "name": "Pro",
+        "price_rub": 499,
+        "features": (
+            "profile",
+            "diary",
+            "basic_stats",
+            "progress",
+            "map",
+            "forecast",
+            "observations",
+            "weather",
+            "long_forecast",
+            "advanced_analytics",
+            "notifications",
+        ),
+    },
+    "legacy": {
+        "name": "Pro",
+        "price_rub": LEGACY_MONTHLY_PRICE_RUB,
+        "features": (
+            "profile",
+            "diary",
+            "basic_stats",
+            "progress",
+            "map",
+            "forecast",
+            "observations",
+            "weather",
+            "long_forecast",
+            "advanced_analytics",
+            "notifications",
+        ),
+    },
+}
+
+
+def plan_price(plan_id: str) -> int:
+    """Return a plan's monthly price or reject an unsupported plan."""
+    plan = PLANS.get(plan_id)
+    if not plan:
+        raise ValueError("Unsupported subscription plan")
+    return plan["price_rub"]
+
+
+def plan_features(plan_id: str) -> tuple[str, ...]:
+    """Return server-enforced features for a plan."""
+    plan = PLANS.get(plan_id)
+    if not plan:
+        raise ValueError("Unsupported subscription plan")
+    return plan["features"]
+
+
+def has_feature(plan_id: str, feature: str) -> bool:
+    return feature in plan_features(plan_id)
 
 _RENEWAL_TERMS = (
     "• Для автопродления способ оплаты сохраняется в ЮKassa с согласия "
@@ -17,13 +99,12 @@ _RENEWAL_TERMS = (
 
 TERMS_TEXT_RU = (
     "Условия MOVENTA\n\n"
-    + "• Пробный доступ действует 7 дней с момента заполнения профиля и "
-    "предоставляется один раз на аккаунт Telegram.\n"
-    + f"• Подписка стоит {MONTHLY_PRICE_RUB} ₽ за 30 дней.\n"
+    + "• Тариф Free предоставляется бесплатно. Тариф Premium стоит "
+    f"{PLANS['premium']['price_rub']} ₽ за 30 дней, Pro — "
+    f"{PLANS['pro']['price_rub']} ₽ за 30 дней.\n"
     + _RENEWAL_TERMS
-    + "• Во время пробного периода списаний нет. Подписку можно оформить сразу: "
-    "оплаченный период начинается после текущего периода доступа, если он ещё "
-    "действует, иначе сразу после оплаты.\n"
+    + "• Оплаченный период начинается после текущего оплаченного периода, "
+    "если он ещё действует, иначе сразу после оплаты.\n"
     + (
         "• После отмены автопродления новых списаний не будет, а доступ "
         "сохранится до оплаченной даты.\n"

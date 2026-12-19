@@ -106,6 +106,21 @@ def init_db():
             PRIMARY KEY (user_id, activity_date)
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_admin_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            admin_user_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            was_active INTEGER NOT NULL,
+            is_active INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_user_admin_actions_user
+        ON user_admin_actions (user_id, created_at)
+    """)
     cursor.execute(
         """
         INSERT OR IGNORE INTO app_settings (setting_key, setting_value)
@@ -667,6 +682,7 @@ def init_db():
             trial_started_at INTEGER NOT NULL,
             trial_expires_at INTEGER NOT NULL,
             paid_until INTEGER NOT NULL DEFAULT 0,
+            plan_id TEXT NOT NULL DEFAULT 'free',
             invoice_payload TEXT NOT NULL DEFAULT '',
             terms_accepted_at INTEGER,
             latest_charge_id TEXT NOT NULL DEFAULT '',
@@ -690,6 +706,22 @@ def init_db():
             "ALTER TABLE user_subscriptions ADD COLUMN "
             "auto_renew INTEGER NOT NULL DEFAULT 0"
         )
+    if "plan_id" not in subscription_columns:
+        cursor.execute(
+            "ALTER TABLE user_subscriptions ADD COLUMN "
+            "plan_id TEXT NOT NULL DEFAULT 'free'"
+        )
+        cursor.execute(
+            "UPDATE user_subscriptions SET plan_id = 'legacy' WHERE paid_until > 0"
+        )
+    cursor.execute(
+        "UPDATE user_subscriptions SET trial_started_at = 0, trial_expires_at = 0 "
+        "WHERE paid_until = 0 AND (trial_started_at <> 0 OR trial_expires_at <> 0)"
+    )
+    cursor.execute(
+        "UPDATE user_subscriptions SET plan_id = 'legacy' "
+        "WHERE paid_until > 0 AND plan_id = 'free'"
+    )
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS telegram_star_payments (
             telegram_payment_charge_id TEXT PRIMARY KEY,
@@ -710,6 +742,7 @@ def init_db():
             provider_payment_id TEXT UNIQUE,
             payment_method_id TEXT NOT NULL DEFAULT '',
             period_start INTEGER NOT NULL,
+            plan_id TEXT NOT NULL DEFAULT 'legacy',
             status TEXT NOT NULL DEFAULT 'pending'
                 CHECK (status IN ('pending', 'waiting_for_capture', 'succeeded', 'canceled')),
             confirmation_url TEXT NOT NULL DEFAULT '',
@@ -729,6 +762,11 @@ def init_db():
     if "applied_at" not in payment_columns:
         cursor.execute(
             "ALTER TABLE yookassa_payments ADD COLUMN applied_at INTEGER"
+        )
+    if "plan_id" not in payment_columns:
+        cursor.execute(
+            "ALTER TABLE yookassa_payments ADD COLUMN "
+            "plan_id TEXT NOT NULL DEFAULT 'legacy'"
         )
     if "promo_code" not in payment_columns:
         cursor.execute(
@@ -874,7 +912,7 @@ def init_db():
             demand_changes INTEGER NOT NULL DEFAULT 1,
             promising_areas INTEGER NOT NULL DEFAULT 1,
             weather_changes INTEGER NOT NULL DEFAULT 1,
-            city_events INTEGER NOT NULL DEFAULT 1,
+            city_events INTEGER NOT NULL DEFAULT 0,
             traffic_events INTEGER NOT NULL DEFAULT 1,
             personal_recommendations INTEGER NOT NULL DEFAULT 1,
             financial_reminders INTEGER NOT NULL DEFAULT 1,
@@ -902,6 +940,12 @@ def init_db():
             cursor.execute(
                 f"ALTER TABLE notification_preferences ADD COLUMN {column} {column_type}"
             )
+    if cursor.execute("PRAGMA user_version").fetchone()[0] < 1:
+        # City-event alerts were unavailable in the UI, so default rows were not opt-ins.
+        cursor.execute(
+            "UPDATE notification_preferences SET city_events = 0"
+        )
+        cursor.execute("PRAGMA user_version = 1")
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS notifications (
@@ -2846,12 +2890,16 @@ def update_gamification_task(
 
 
 def get_subscription_access(user_id: int, now: int | None = None) -> Dict:
-    """Return admin access or create the one-time trial for regular users."""
+    """Return the active server-owned tier for an onboarded account."""
     current_time = int(time.time()) if now is None else now
     if user_id in config.ADMIN_IDS:
         return {
             "status": "admin",
             "active": True,
+            "plan_id": "pro",
+            "plan_name": subscriptions.PLANS["pro"]["name"],
+            "price_rub": subscriptions.PLANS["pro"]["price_rub"],
+            "features": list(subscriptions.plan_features("pro")),
             "trial_started_at": 0,
             "trial_expires_at": 0,
             "paid_until": 0,
@@ -2864,21 +2912,16 @@ def get_subscription_access(user_id: int, now: int | None = None) -> Dict:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO user_subscriptions (
-                    user_id, trial_started_at, trial_expires_at, updated_at
+                    user_id, trial_started_at, trial_expires_at, plan_id, updated_at
                 )
-                VALUES (?, ?, ?, ?)
+                VALUES (?, 0, 0, 'free', ?)
                 """,
-                (
-                    user_id,
-                    current_time,
-                    current_time + subscriptions.TRIAL_SECONDS,
-                    current_time,
-                ),
+                (user_id, current_time),
             )
         row = conn.execute(
             """
-            SELECT trial_started_at, trial_expires_at, paid_until
-                   , yookassa_payment_method_id, auto_renew
+            SELECT trial_started_at, trial_expires_at, paid_until, plan_id,
+                   yookassa_payment_method_id, auto_renew
             FROM user_subscriptions
             WHERE user_id = ?
             """,
@@ -2887,15 +2930,24 @@ def get_subscription_access(user_id: int, now: int | None = None) -> Dict:
 
     trial_expires_at = row["trial_expires_at"]
     paid_until = row["paid_until"]
+    plan_id = row["plan_id"]
     if current_time < paid_until:
         status = "paid"
-    elif current_time < trial_expires_at:
-        status = "trial"
+        active_plan_id = plan_id
     else:
-        status = "expired"
+        status = "free"
+        active_plan_id = "free"
+    if active_plan_id not in subscriptions.PLANS:
+        logger.error("Unsupported stored subscription plan %r for user %s", active_plan_id, user_id)
+        active_plan_id = "free"
+        status = "free"
     return {
         "status": status,
-        "active": status != "expired",
+        "active": True,
+        "plan_id": active_plan_id,
+        "plan_name": subscriptions.PLANS[active_plan_id]["name"],
+        "price_rub": subscriptions.plan_price(active_plan_id),
+        "features": list(subscriptions.plan_features(active_plan_id)),
         "trial_started_at": row["trial_started_at"],
         "trial_expires_at": trial_expires_at,
         "paid_until": paid_until,
@@ -2915,12 +2967,15 @@ def start_yookassa_payment(
     kind: str = "initial",
     now: int | None = None,
     promo_code: str = "",
+    plan_id: str | None = None,
 ) -> Dict:
     current_time = int(time.time()) if now is None else now
     if kind not in {"initial", "renewal"}:
         raise ValueError("Unsupported payment type")
     if not isinstance(promo_code, str) or len(promo_code) > 40:
         raise ValueError("Invalid promo code")
+    if plan_id is not None and plan_id not in {"premium", "pro", "legacy"}:
+        raise ValueError("Choose a paid subscription plan")
     normalized_promo_code = promo_code.strip().upper()
 
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
@@ -2929,7 +2984,7 @@ def start_yookassa_payment(
         subscription = conn.execute(
             """
             SELECT paid_until, terms_accepted_at, yookassa_payment_method_id,
-                   auto_renew
+                   auto_renew, plan_id
             FROM user_subscriptions WHERE user_id = ?
             """,
             (user_id,),
@@ -2938,9 +2993,10 @@ def start_yookassa_payment(
             conn.rollback()
             raise ValueError("Subscription terms have not been accepted")
 
-        paid_until, _, saved_method_id, auto_renew = subscription
+        paid_until, _, saved_method_id, auto_renew, current_plan_id = subscription
         promo = None
         if kind == "initial":
+            selected_plan_id = plan_id or "legacy"
             pending = conn.execute(
                 """
                 SELECT * FROM yookassa_payments
@@ -2951,6 +3007,11 @@ def start_yookassa_payment(
                 (user_id,),
             ).fetchone()
             if pending:
+                if pending["plan_id"] != selected_plan_id:
+                    conn.rollback()
+                    raise ValueError(
+                        "A pending payment already exists for another plan"
+                    )
                 if (
                     normalized_promo_code
                     and pending["promo_code"] != normalized_promo_code
@@ -2982,6 +3043,11 @@ def start_yookassa_payment(
             if paid_until > current_time and auto_renew:
                 conn.rollback()
                 raise ValueError("Subscription is already active with auto-renewal")
+            if paid_until > current_time and selected_plan_id != current_plan_id:
+                conn.rollback()
+                raise ValueError(
+                    "An active subscription can only be extended on its current plan"
+                )
             period_start = max(paid_until, current_time)
             method_id = ""
         else:
@@ -2992,6 +3058,13 @@ def start_yookassa_payment(
             ):
                 conn.rollback()
                 raise ValueError("Auto-renewal is not enabled")
+            selected_plan_id = plan_id or current_plan_id
+            if (
+                selected_plan_id != current_plan_id
+                or subscriptions.plan_price(selected_plan_id) <= 0
+            ):
+                conn.rollback()
+                raise ValueError("Renewal plan does not match the active subscription")
             period_start = paid_until
             pending = conn.execute(
                 """
@@ -3016,10 +3089,10 @@ def start_yookassa_payment(
             """
             INSERT INTO yookassa_payments (
                 payment_ref, user_id, kind, idempotence_key, payment_method_id,
-                period_start, promo_code, promo_ambassador_user_id,
+                period_start, plan_id, promo_code, promo_ambassador_user_id,
                 promo_discount_percent, status, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
             """,
             (
                 payment_ref,
@@ -3028,6 +3101,7 @@ def start_yookassa_payment(
                 idempotence_key,
                 method_id,
                 period_start,
+                selected_plan_id,
                 normalized_promo_code if kind == "initial" else "",
                 promo["ambassador_user_id"] if promo else None,
                 promo["discount_percent"] if promo else None,
@@ -3095,6 +3169,11 @@ def record_yookassa_payment(
         return False
     metadata = payment.get("metadata") or {}
     payment_method = payment.get("payment_method") or {}
+    metadata_plan_id = metadata.get("plan_id", "legacy")
+    try:
+        expected_amount = Decimal(subscriptions.plan_price(metadata_plan_id))
+    except (TypeError, ValueError):
+        return False
     expected_purpose = {
         "initial": "subscription",
         "renewal": "subscription_renewal",
@@ -3104,7 +3183,7 @@ def record_yookassa_payment(
         or payment.get("status") != "succeeded"
         or payment.get("paid") is not True
         or payment.get("currency", payment.get("amount", {}).get("currency")) != "RUB"
-        or amount != Decimal(subscriptions.MONTHLY_PRICE_RUB)
+        or amount != expected_amount
         or metadata.get("payment_ref") != payment_ref
         or not str(metadata.get("user_id", "")).isdigit()
     ):
@@ -3120,6 +3199,7 @@ def record_yookassa_payment(
         if (
             not record
             or int(metadata["user_id"]) != record["user_id"]
+            or metadata_plan_id != record["plan_id"]
             or metadata.get("purpose") != expected_purpose[record["kind"]]
             or (
                 record["provider_payment_id"]
@@ -3160,12 +3240,13 @@ def record_yookassa_payment(
             updated = conn.execute(
                 """
                 UPDATE user_subscriptions
-                SET paid_until = ?, yookassa_payment_method_id = ?,
+                SET paid_until = ?, plan_id = ?, yookassa_payment_method_id = ?,
                     auto_renew = ?, latest_charge_id = ?, updated_at = ?
                 WHERE user_id = ?
                 """,
                 (
                     expires_at,
+                    record["plan_id"],
                     saved_method_id,
                     int(bool(saved_method_id)),
                     payment["id"],
@@ -3177,12 +3258,13 @@ def record_yookassa_payment(
             updated = conn.execute(
                 """
                 UPDATE user_subscriptions
-                SET paid_until = ?, latest_charge_id = ?, updated_at = ?
+                SET paid_until = ?, plan_id = ?, latest_charge_id = ?, updated_at = ?
                 WHERE user_id = ? AND auto_renew = 1
                   AND yookassa_payment_method_id = ?
                 """,
                 (
                     expires_at,
+                    record["plan_id"],
                     payment["id"],
                     current_time,
                     record["user_id"],
@@ -3271,7 +3353,8 @@ def get_due_yookassa_subscriptions(
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             """
-            SELECT s.user_id, s.paid_until, s.yookassa_payment_method_id
+            SELECT s.user_id, s.paid_until, s.yookassa_payment_method_id,
+                   s.plan_id
             FROM user_subscriptions AS s
             WHERE s.auto_renew = 1
               AND s.yookassa_payment_method_id <> ''
@@ -5053,6 +5136,125 @@ def get_user_retention_summary(now: int | None = None) -> Dict:
     }
 
 
+def is_user_active(user_id: int) -> bool:
+    """Unknown accounts remain eligible for initial registration."""
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        row = conn.execute(
+            "SELECT is_active FROM users WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+    return row is None or row[0] is None or bool(row[0])
+
+
+def set_admin_user_active(
+    user_id: int,
+    is_active: bool,
+    admin_user_id: int,
+    reason: str,
+) -> Dict:
+    if type(user_id) is not int or user_id <= 0:
+        raise ValueError("Invalid user ID")
+    if type(is_active) is not bool:
+        raise ValueError("is_active must be a boolean")
+    if type(admin_user_id) is not int or admin_user_id not in config.ADMIN_IDS:
+        raise ValueError("Invalid administrator")
+    if user_id in config.ADMIN_IDS:
+        raise ValueError("Administrator accounts cannot be disabled")
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+        raise ValueError("A reason from 1 to 500 characters is required")
+    reason = reason.strip()
+
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        with conn:
+            row = conn.execute(
+                "SELECT is_active FROM users WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("User not found")
+            was_active = row[0] is None or bool(row[0])
+            if was_active == is_active:
+                return {"user_id": user_id, "is_active": is_active, "changed": False}
+            conn.execute(
+                "UPDATE users SET is_active = ? WHERE user_id = ?",
+                (int(is_active), user_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO user_admin_actions (
+                    admin_user_id, user_id, was_active, is_active, reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    admin_user_id,
+                    user_id,
+                    int(was_active),
+                    int(is_active),
+                    reason,
+                    get_moscow_time().strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            )
+    return {"user_id": user_id, "is_active": is_active, "changed": True}
+
+
+def get_admin_users(
+    user_id: int | None = None,
+    limit: int = 50,
+    now: int | None = None,
+) -> List[Dict]:
+    """Return a minimal, searchable account roster for the admin panel."""
+    if user_id is not None and (type(user_id) is not int or user_id <= 0):
+        raise ValueError("Invalid user ID")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("Limit must be between 1 and 100")
+    current_time = int(time.time()) if now is None else now
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """
+            SELECT u.user_id, u.joined_at, u.last_seen_at, u.is_active,
+                   COALESCE(p.directions, '') AS directions,
+                   CASE
+                       WHEN COALESCE(s.paid_until, 0) > ?
+                           THEN COALESCE(s.plan_id, 'legacy')
+                       ELSE 'free'
+                   END AS plan_id,
+                   CASE
+                       WHEN COALESCE(s.paid_until, 0) > ?
+                           THEN s.paid_until
+                       ELSE 0
+                   END AS paid_until
+            FROM users AS u
+            LEFT JOIN (
+                SELECT user_id, GROUP_CONCAT(DISTINCT work_type) AS directions
+                FROM driver_profiles
+                GROUP BY user_id
+            ) AS p ON p.user_id = u.user_id
+            LEFT JOIN user_subscriptions AS s ON s.user_id = u.user_id
+            WHERE (? IS NULL OR u.user_id = ?)
+            ORDER BY COALESCE(u.last_seen_at, u.joined_at) DESC, u.user_id DESC
+            LIMIT ?
+            """,
+            (current_time, current_time, user_id, user_id, limit),
+        ).fetchall()
+    admins = set(config.ADMIN_IDS)
+    return [
+        {
+            "user_id": int(row["user_id"]),
+            "joined_at": row["joined_at"],
+            "last_seen_at": row["last_seen_at"],
+            "is_active": bool(
+                row["is_active"] if row["is_active"] is not None else 1
+            ),
+            "directions": sorted(filter(None, row["directions"].split(","))),
+            "plan_id": row["plan_id"],
+            "paid_until": int(row["paid_until"] or 0),
+            "is_admin": int(row["user_id"]) in admins,
+        }
+        for row in rows
+    ]
+
+
 def get_admin_summary(now: int | None = None) -> Dict:
     """Return aggregate operational metrics without personal user details."""
     current_time = int(time.time()) if now is None else now
@@ -5728,7 +5930,10 @@ def get_notification_preferences(user_id: int) -> Dict:
         conn.row_factory = sqlite3.Row
         with conn:
             conn.execute(
-                "INSERT OR IGNORE INTO notification_preferences (user_id) VALUES (?)",
+                """
+                INSERT OR IGNORE INTO notification_preferences (user_id, city_events)
+                VALUES (?, 0)
+                """,
                 (user_id,),
             )
         row = conn.execute(
@@ -5793,8 +5998,8 @@ def get_notification_recipients() -> List[Dict]:
         with conn:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO notification_preferences (user_id)
-                SELECT user_id FROM driver_profiles
+                INSERT OR IGNORE INTO notification_preferences (user_id, city_events)
+                SELECT user_id, 0 FROM driver_profiles
                 """
             )
         rows = conn.execute(
@@ -5809,6 +6014,7 @@ def get_notification_recipients() -> List[Dict]:
                    n.work_end AS work_end
             FROM driver_profiles p
             JOIN notification_preferences n ON n.user_id = p.user_id
+            JOIN users u ON u.user_id = p.user_id AND COALESCE(u.is_active, 1) = 1
             """
         ).fetchall()
     recipients = []
@@ -5834,6 +6040,20 @@ def get_last_notification_at(user_id: int, kind: str) -> str | None:
             (user_id, kind),
         ).fetchone()
     return row[0] if row and row[0] else None
+
+
+def notification_was_sent(user_id: int, kind: str, payload: str) -> bool:
+    """Check whether a specific one-time notification payload was sent."""
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        row = conn.execute(
+            """
+            SELECT 1 FROM notifications
+            WHERE user_id = ? AND kind = ? AND payload = ?
+            LIMIT 1
+            """,
+            (user_id, kind, payload),
+        ).fetchone()
+    return row is not None
 
 
 def log_notification(
@@ -5893,6 +6113,13 @@ def export_user_data(user_id: int) -> Dict:
                 (user_id,),
             ).fetchall()
             result[key] = [dict(row) for row in rows]
+        result["account_admin_actions"] = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM user_admin_actions WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+        ]
         runs = conn.execute(
             "SELECT * FROM forecast_runs WHERE user_id = ?",
             (user_id,),
@@ -5924,6 +6151,13 @@ def delete_user_data(user_id: int) -> None:
     )
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         with conn:
+            conn.execute(
+                """
+                DELETE FROM user_admin_actions
+                WHERE user_id = ? OR admin_user_id = ?
+                """,
+                (user_id, user_id),
+            )
             conn.execute(
                 """
                 DELETE FROM forecast_evaluations

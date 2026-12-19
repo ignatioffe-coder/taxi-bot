@@ -101,6 +101,15 @@ def _authenticated_user(request: web.Request) -> dict:
     return validate_init_data(init_data, config.BOT_TOKEN)
 
 
+async def _require_feature(user: dict, feature: str) -> dict:
+    access = await asyncio.to_thread(database.get_subscription_access, user["id"])
+    if not subscriptions.has_feature(access["plan_id"], feature):
+        raise web.HTTPPaymentRequired(
+            text=f"This feature requires a higher plan: {feature}"
+        )
+    return access
+
+
 async def _onboarded_user(request: web.Request) -> dict:
     user = _authenticated_user(request)
     await asyncio.to_thread(
@@ -131,6 +140,8 @@ async def api_rate_limit_middleware(
         return await handler(request)
 
     user = _authenticated_user(request)
+    if not await asyncio.to_thread(database.is_user_active, user["id"]):
+        raise web.HTTPForbidden(text="This account is disabled")
     resource = getattr(request.match_info.route, "resource", None)
     route = getattr(resource, "canonical", request.path)
     retry_after = await asyncio.to_thread(
@@ -251,7 +262,8 @@ def _build_district_groups(
 
 
 async def district_catalog(_request: web.Request) -> web.Response:
-    await _onboarded_user(_request)
+    user = await _onboarded_user(_request)
+    await _require_feature(user, "map")
     work_type = _request.query.get("work_type", "taxi")
     if work_type not in WORK_TYPES:
         raise web.HTTPBadRequest(text="Choose taxi or courier")
@@ -266,7 +278,9 @@ async def district_catalog(_request: web.Request) -> web.Response:
     )
 
 
-async def map_config(_request: web.Request) -> web.Response:
+async def map_config(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    await _require_feature(user, "map")
     return web.json_response(
         {"yandex_maps_api_key": config.YANDEX_MAPS_API_KEY},
         headers={"Cache-Control": "no-store"},
@@ -285,7 +299,8 @@ def _period_start(period: str) -> datetime:
 
 
 async def city_weather(request: web.Request) -> web.Response:
-    await _onboarded_user(request)
+    user = await _onboarded_user(request)
+    await _require_feature(user, "weather")
     conditions = await asyncio.to_thread(weather.get_weather)
     return web.json_response(
         conditions,
@@ -295,12 +310,54 @@ async def city_weather(request: web.Request) -> web.Response:
 
 async def dashboard(request: web.Request) -> web.Response:
     user = await _onboarded_user(request)
+    access = await asyncio.to_thread(database.get_subscription_access, user["id"])
     work_type = request.query.get("work_type", "taxi")
     period = request.query.get("period", "week")
     if work_type not in WORK_TYPES:
         raise web.HTTPBadRequest(text="Choose taxi or courier")
     if period not in PERIODS:
         raise web.HTTPBadRequest(text="Choose day, week, or month")
+
+    if not subscriptions.has_feature(access["plan_id"], "forecast"):
+        summary, profile = await asyncio.gather(
+            asyncio.to_thread(
+                database.get_work_summary,
+                user["id"],
+                work_type,
+                _period_start(period),
+            ),
+            asyncio.to_thread(
+                database.get_driver_profile,
+                user["id"],
+                work_type,
+            ),
+        )
+        weekly_summary = summary
+        if period != "week":
+            weekly_summary = await asyncio.to_thread(
+                database.get_work_summary,
+                user["id"],
+                work_type,
+                _period_start("week"),
+            )
+        summary = _summary_for_plan(summary, access["plan_id"])
+        return web.json_response({
+            "user": {
+                "first_name": profile.get("preferred_name") or user.get("first_name", ""),
+                "username": user.get("username", ""),
+            },
+            "work_type": work_type,
+            "period": period,
+            "summary": summary,
+            "weekly_goal": {
+                "target": profile.get("weekly_income_goal") or 0,
+                "net_income": weekly_summary["net_income"],
+            },
+            "recommendations": None,
+            "forecast": None,
+            "district_groups": [],
+            "plan_access": access,
+        })
 
     (
         summary,
@@ -347,6 +404,13 @@ async def dashboard(request: web.Request) -> web.Response:
         forecast_inputs,
         factors=live_factors,
     )
+    if not subscriptions.has_feature(access["plan_id"], "long_forecast"):
+        forecast["horizons_minutes"] = [30, 60]
+        for item in forecast.get("items", []):
+            horizons = item.get("horizons")
+            if isinstance(horizons, dict):
+                horizons.pop("120", None)
+    summary = _summary_for_plan(summary, access["plan_id"])
     forecast_event_key = (
         f"forecast_view:{user['id']}:{work_type}:"
         f"{config.get_moscow_time().strftime('%Y-%m-%d')}"
@@ -405,7 +469,20 @@ async def dashboard(request: web.Request) -> web.Response:
         "recommendations": recommendations,
         "forecast": forecast,
         "district_groups": district_groups,
+        "plan_access": access,
     })
+
+
+def _summary_for_plan(summary: dict, plan_id: str) -> dict:
+    result = dict(summary)
+    if not subscriptions.has_feature(plan_id, "advanced_analytics"):
+        result["chart"] = []
+        result["weekday_efficiency"] = []
+        result["courier_insights"] = {}
+        result["hourly_income_change"] = None
+        result["previous_period_shifts"] = 0
+        result["previous_period_hours_worked"] = 0
+    return result
 
 
 def _validated_amount(payload: dict, field: str, maximum: float = 1_000_000) -> float:
@@ -929,9 +1006,23 @@ async def get_profile(request: web.Request) -> web.Response:
             database.get_subscription_access, user["id"]
         )
         subscription_access.update({
-            "price_rub": subscriptions.MONTHLY_PRICE_RUB,
             "period_days": subscriptions.SUBSCRIPTION_PERIOD_SECONDS // (24 * 60 * 60),
             "auto_renew_available": config.YOOKASSA_RECURRING_ENABLED,
+            "plans": [
+                {
+                    "id": plan_id,
+                    "name": plan["name"],
+                    "price_rub": plan["price_rub"],
+                    "period_days": (
+                        subscriptions.SUBSCRIPTION_PERIOD_SECONDS
+                        // (24 * 60 * 60)
+                        if plan["price_rub"] else 0
+                    ),
+                    "features": list(plan["features"]),
+                }
+                for plan_id, plan in subscriptions.PLANS.items()
+                if plan_id != "legacy"
+            ],
         })
     notifications = (
         await asyncio.to_thread(database.get_notification_preferences, user["id"])
@@ -966,6 +1057,7 @@ async def add_profile_direction(request: web.Request) -> web.Response:
 
 async def save_notification_preferences(request: web.Request) -> web.Response:
     user = await _onboarded_user(request)
+    await _require_feature(user, "notifications")
     try:
         payload = await request.json()
     except (json.JSONDecodeError, web.HTTPException):
@@ -1389,6 +1481,17 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Request body must be valid JSON")
     if not isinstance(payload, dict) or payload.get("accept_terms") is not True:
         raise web.HTTPBadRequest(text="Accept the subscription terms before paying")
+    plan_id = payload.get("plan_id", "premium")
+    access = await asyncio.to_thread(database.get_subscription_access, user["id"])
+    is_legacy_extension = (
+        plan_id == "legacy"
+        and access["status"] == "paid"
+        and access["plan_id"] == "legacy"
+    )
+    if not isinstance(plan_id, str) or (
+        plan_id not in {"premium", "pro"} and not is_legacy_extension
+    ):
+        raise web.HTTPBadRequest(text="Choose Premium or Pro")
     promo_code = payload.get("promo_code", "")
     if not isinstance(promo_code, str) or len(promo_code) > 40:
         raise web.HTTPBadRequest(text="Invalid promo code")
@@ -1401,7 +1504,6 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
         if not promo_preview["valid"]:
             raise web.HTTPBadRequest(text=promo_preview["reason"])
 
-    access = await asyncio.to_thread(database.get_subscription_access, user["id"])
     if access["status"] == "paid" and access["auto_renew"]:
         raise web.HTTPConflict(text="Your subscription is already active")
     if not yookassa.is_configured():
@@ -1416,6 +1518,7 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
             "initial",
             None,
             promo_code,
+            plan_id,
         )
     except ValueError as exc:
         raise web.HTTPConflict(text=str(exc))
@@ -1485,6 +1588,7 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
             user["id"],
             f"{config.WEBAPP_URL}/?payment=return",
             local_payment["idempotence_key"],
+            local_payment["plan_id"],
         )
     except yookassa.YooKassaError as exc:
         logger.warning(
@@ -1730,6 +1834,7 @@ async def save_profile(request: web.Request) -> web.Response:
 
 async def submit_coefficient(request: web.Request) -> web.Response:
     user = await _onboarded_user(request)
+    await _require_feature(user, "observations")
     try:
         payload = await request.json()
     except (json.JSONDecodeError, web.HTTPException):
@@ -1762,6 +1867,7 @@ async def submit_coefficient(request: web.Request) -> web.Response:
 
 async def submit_driver_report(request: web.Request) -> web.Response:
     user = await _onboarded_user(request)
+    await _require_feature(user, "observations")
     try:
         payload = await request.json()
     except (json.JSONDecodeError, web.HTTPException):
@@ -1803,7 +1909,8 @@ async def submit_driver_report(request: web.Request) -> web.Response:
 
 
 async def get_driver_reports(request: web.Request) -> web.Response:
-    await _onboarded_user(request)
+    user = await _onboarded_user(request)
+    await _require_feature(user, "observations")
     work_type = request.query.get("work_type", "taxi")
     if work_type not in WORK_TYPES:
         raise web.HTTPBadRequest(text="Choose taxi or courier")
@@ -1817,9 +1924,54 @@ async def get_driver_reports(request: web.Request) -> web.Response:
     )
 
 
+async def admin_users(request: web.Request) -> web.Response:
+    _admin_user(request)
+    raw_user_id = request.query.get("user_id", "").strip()
+    user_id = None
+    if raw_user_id:
+        try:
+            user_id = int(raw_user_id)
+        except ValueError:
+            raise web.HTTPBadRequest(text="user_id must be a positive integer")
+        if user_id <= 0:
+            raise web.HTTPBadRequest(text="user_id must be a positive integer")
+    users = await asyncio.to_thread(database.get_admin_users, user_id)
+    return web.json_response(
+        {"users": users},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def admin_user_status(request: web.Request) -> web.Response:
+    admin = _admin_user(request)
+    user_id = int(request.match_info["user_id"])
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, web.HTTPException):
+        raise web.HTTPBadRequest(text="Request body must be valid JSON")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Request body must be a JSON object")
+    if set(payload) != {"is_active", "reason"}:
+        raise web.HTTPBadRequest(text="Expected is_active and reason")
+    try:
+        result = await asyncio.to_thread(
+            database.set_admin_user_active,
+            user_id,
+            payload["is_active"],
+            admin["id"],
+            payload["reason"],
+        )
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc))
+    return web.json_response(result, headers={"Cache-Control": "no-store"})
+
+
 async def admin_summary(request: web.Request) -> web.Response:
     _admin_user(request)
     summary = await asyncio.to_thread(database.get_admin_summary)
+    summary["data_sources"] = await asyncio.to_thread(
+        external_factors.get_data_source_status
+    )
     return web.json_response(summary, headers={"Cache-Control": "no-store"})
 
 
@@ -2126,6 +2278,11 @@ def create_app() -> web.Application:
     app.router.add_get("/api/admin/news", admin_news)
     app.router.add_post("/api/admin/news", admin_news)
     app.router.add_get("/api/admin/summary", admin_summary)
+    app.router.add_get("/api/admin/users", admin_users)
+    app.router.add_patch(
+        "/api/admin/users/{user_id:\\d+}",
+        admin_user_status,
+    )
     app.router.add_get("/api/admin/reports", admin_reports)
     app.router.add_patch(
         "/api/admin/reports/{report_id:\\d+}",

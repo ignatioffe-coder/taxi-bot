@@ -15,6 +15,7 @@ import logging
 import math
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import requests
@@ -24,6 +25,7 @@ import config
 ROOT = Path(__file__).resolve().parent
 POI_PATH = ROOT / "static" / "district-poi.json"
 COMMUNITY_SIGNALS_PATH = ROOT / "static" / "telegram-community-signals.json"
+DISTRICT_CENTERS_PATH = ROOT / "static" / "district-centers.json"
 LOGGER = logging.getLogger(__name__)
 
 MOSCOW_LAT = 55.7558
@@ -259,6 +261,165 @@ def community_demand_impacts(now=None) -> tuple[dict[str, float], dict[str, dict
             "categories": row.get("categories") or {},
         }
     return impacts, details
+
+
+def _read_source_snapshot(path: Path) -> tuple[str, dict | None]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "missing", None
+    except (OSError, json.JSONDecodeError):
+        return "invalid", None
+    if not isinstance(payload, dict):
+        return "invalid", None
+    return "available", payload
+
+
+def _snapshot_age_days(value, now: datetime) -> int | None:
+    if not value:
+        return None
+    try:
+        raw = str(value)
+        if "T" in raw:
+            moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if moment.tzinfo is not None:
+                moment = moment.astimezone(config.MOSCOW_TZ).replace(tzinfo=None)
+        else:
+            moment = datetime.strptime(raw, "%d.%m.%Y")
+    except (TypeError, ValueError):
+        return None
+    return (now.date() - moment.date()).days
+
+
+def get_data_source_status(now: datetime | None = None) -> list[dict]:
+    """Describe configured sources and local snapshots without network requests."""
+    moment = now or config.get_moscow_time()
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(config.MOSCOW_TZ).replace(tzinfo=None)
+    sources = [
+        {
+            "name": "Погода · Open-Meteo",
+            "status": "Без API-ключа",
+            "details": "Подключение проверяется при запросе погоды.",
+        },
+        {
+            "name": "Пробки · TomTom",
+            "status": (
+                "Настроен" if config.TOMTOM_TRAFFIC_API_KEY else "Не настроен"
+            ),
+            "details": "Ключ не отображается; проверка API выполняется при прогнозе.",
+        },
+    ]
+
+    import airports
+
+    sources.append({
+        "name": "Расписание прилётов",
+        "status": (
+            "Настроено" if airports.FLIGHTS_API_URL else "Не настроено"
+        ),
+        "details": "Используется только при задании FLIGHTS_API_URL.",
+    })
+
+    poi_status, poi = _read_source_snapshot(POI_PATH)
+    poi_districts = (poi or {}).get("districts") or {}
+    if not isinstance(poi_districts, dict):
+        poi_districts = {}
+    poi_generated = (poi or {}).get("generated_at")
+    poi_age = _snapshot_age_days(poi_generated, moment)
+    poi_details = f"Районов: {len(poi_districts)}."
+    if poi_generated:
+        poi_details += f" Снимок от {poi_generated}."
+    if poi_age is not None:
+        poi_details += f" Возраст: {poi_age} дн."
+    sources.append({
+        "name": "Плотность точек · OpenStreetMap",
+        "status": (
+            "Готов" if poi_status == "available" and poi_districts
+            else "Нет снимка" if poi_status == "missing"
+            else "Ошибка снимка"
+        ),
+        "details": poi_details,
+    })
+
+    centers_status, centers = _read_source_snapshot(
+        DISTRICT_CENTERS_PATH
+    )
+    center_districts = (centers or {}).get("districts") or {}
+    if not isinstance(center_districts, dict):
+        center_districts = {}
+    sources.append({
+        "name": "Центры районов · OpenStreetMap",
+        "status": (
+            "Готов" if centers_status == "available" and center_districts
+            else "Нет снимка" if centers_status == "missing"
+            else "Ошибка снимка"
+        ),
+        "details": f"Районов: {len(center_districts)}.",
+    })
+
+    import events
+
+    events_status, event_snapshot = _read_source_snapshot(events.EVENTS_PATH)
+    event_list = (event_snapshot or {}).get("events")
+    if not isinstance(event_list, list):
+        event_list = []
+        events_status = "invalid"
+
+    local_now = moment
+    upcoming = 0
+    for event in event_list:
+        if not isinstance(event, dict):
+            continue
+        _, end = events.event_window(event)
+        if end is not None and end >= local_now:
+            upcoming += 1
+    checked_dates = [
+        str(event.get("source_checked_at"))
+        for event in event_list
+        if isinstance(event, dict) and event.get("source_checked_at")
+    ]
+    events_details = (
+        f"Ручной список: {len(event_list)} событий, будущих или текущих: {upcoming}."
+    )
+    if checked_dates:
+        events_details += f" Последняя проверка источника: {max(checked_dates)}."
+    sources.append({
+        "name": "Городские события",
+        "status": (
+            "Нет снимка" if events_status == "missing"
+            else "Ошибка снимка" if events_status == "invalid"
+            else "Нет актуальных событий" if upcoming == 0
+            else "Есть актуальные события"
+        ),
+        "details": events_details,
+    })
+
+    community_status, community = _read_source_snapshot(COMMUNITY_SIGNALS_PATH)
+    if (
+        community_status == "available"
+        and not ((community or {}).get("date_from") and (community or {}).get("date_to"))
+    ):
+        community_status = "invalid"
+    period_end = (community or {}).get("date_to")
+    community_age = _snapshot_age_days(period_end, moment)
+    community_details = "Агрегированный обезличенный снимок."
+    if (community or {}).get("date_from") and period_end:
+        community_details += (
+            f" Период: {(community or {}).get('date_from')} — {period_end}."
+        )
+    if community_age is not None:
+        community_details += f" Возраст данных: {community_age} дн."
+    sources.append({
+        "name": "Сигналы сообщества",
+        "status": (
+            "Готов" if community_status == "available"
+            else "Нет снимка" if community_status == "missing"
+            else "Ошибка снимка"
+        ),
+        "details": community_details,
+    })
+    return sources
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

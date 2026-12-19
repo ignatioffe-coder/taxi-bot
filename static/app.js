@@ -54,6 +54,8 @@
   let coefficientMapViewportSize = "";
   let preferredName = "";
   let currentSubscription = null;
+  let selectedPlanId = "premium";
+  let paymentBaselinePaidUntil = 0;
   let watchedDistricts = [];
   let paymentInProgress = false;
   let activeShift = null;
@@ -85,57 +87,122 @@
     window.setTimeout(() => toast.classList.remove("visible"), 3000);
   }
 
-  function showSubscriptionScreen(subscription = currentSubscription) {
-    const access = subscription || {};
-    const title = $("subscription-title");
-    const status = $("subscription-status");
+  const planDescriptions = {
+    free: "Профиль, дневник смен и базовая статистика",
+    premium: "Карта, прогнозы на 30/60 минут и наблюдения",
+    pro: "Всё из Premium, прогноз на 120 минут, аналитика и уведомления",
+    legacy: "Действующий тариф сохранён на прежних условиях",
+  };
+
+  function getAvailableSubscriptionPlans(access) {
+    const plans = (access.plans || []).filter((plan) =>
+      ["free", "premium", "pro"].includes(plan.id)
+    );
+    if (access.status === "paid" && access.plan_id === "legacy") {
+      plans.push({
+        id: "legacy",
+        name: "Pro — прежние условия",
+        price_rub: access.price_rub,
+        period_days: access.period_days || 30,
+      });
+    }
+    return plans;
+  }
+
+  function renderSubscriptionPlans(access) {
+    const container = $("subscription-plans");
+    container.replaceChildren();
+    const plans = getAvailableSubscriptionPlans(access);
+    if (!plans.length) return;
+    selectedPlanId = ["premium", "pro", "legacy"].includes(access.plan_id)
+      ? access.plan_id
+      : "premium";
+    plans.forEach((plan) => {
+      const card = document.createElement("article");
+      card.className = "subscription-plan";
+      card.dataset.planId = plan.id;
+      const heading = document.createElement("div");
+      heading.className = "subscription-plan-heading";
+      const name = document.createElement("strong");
+      name.textContent = plan.name;
+      const price = document.createElement("span");
+      price.textContent = plan.price_rub ? `${plan.price_rub} ₽ / 30 дней` : "0 ₽";
+      heading.append(name, price);
+      const description = document.createElement("p");
+      description.textContent = planDescriptions[plan.id];
+      const action = document.createElement("button");
+      action.className = "subscription-plan-action";
+      action.type = "button";
+      action.dataset.planId = plan.id;
+      action.disabled = plan.id === "free" || access.status === "paid";
+      action.textContent = plan.id === "free"
+        ? (access.plan_id === "free" ? "Текущий тариф" : "Free после периода")
+        : (plan.id === access.plan_id && access.status === "paid"
+          ? "Текущий тариф"
+          : access.status === "paid" ? "После окончания" : "Выбрать");
+      card.append(heading, description, action);
+      container.appendChild(card);
+      if (plan.id !== "free") {
+        action.addEventListener("click", () => {
+          selectedPlanId = plan.id;
+          $("subscription-consent").checked = false;
+          updateSubscriptionSelection(access);
+        });
+      }
+    });
+    updateSubscriptionSelection(access);
+  }
+
+  function updateSubscriptionSelection(access) {
+    const plans = getAvailableSubscriptionPlans(access);
+    const selected = plans.find((plan) => plan.id === selectedPlanId);
+    if (!selected || selected.price_rub <= 0) return;
+    document.querySelectorAll(".subscription-plan").forEach((card) => {
+      const isSelected = card.dataset.planId === selectedPlanId;
+      card.classList.toggle("selected", isSelected);
+      const action = card.querySelector(".subscription-plan-action");
+      action.setAttribute("aria-pressed", String(isSelected));
+      if (!action.disabled) action.textContent = isSelected ? "Выбран" : "Выбрать";
+    });
+    const price = selected.price_rub;
+    const period = selected.period_days || 30;
     const recurringAvailable = Boolean(access.auto_renew_available);
-    $("subscription-price-amount").textContent = `${access.price_rub || 500} ₽`;
+    $("subscription-price-amount").textContent = `${price} ₽`;
     $("subscription-period-label").textContent =
-      access.status === "paid" && !access.auto_renew
-        ? `${access.period_days || 30} дней после текущего периода`
-        : recurringAvailable
-          ? `за ${access.period_days || 30} дней · автопродление`
-          : `за ${access.period_days || 30} дней · продление вручную`;
+      access.status === "paid" && access.paid_until
+        ? `${period} дней после текущего периода`
+        : `${period} дней · ${recurringAvailable ? "автопродление" : "продление вручную"}`;
     $("subscription-price-note").textContent = recurringAvailable
-      ? "Первый платёж — 500 ₽. Способ оплаты сохраняется в ЮKassa для списания раз в 30 дней; автопродление можно отключить в профиле."
-      : "Оплата разовая — 500 ₽ за 30 дней. Автоматических списаний нет; новый период можно оплатить вручную.";
+      ? `Первый платёж — ${price} ₽. Автопродление списывает эту сумму раз в 30 дней; его можно отключить в профиле.`
+      : `Разовая оплата ${price} ₽ через защищённую страницу ЮKassa. Автоматических списаний нет.`;
     $("subscription-renewal-term").textContent = recurringAvailable
-      ? "Подписка стоит 500 ₽ за 30 дней. Подтверждая оплату, я соглашаюсь сохранить выбранный способ оплаты в ЮKassa и автоматически списывать 500 ₽ каждые 30 дней."
-      : "Подписка стоит 500 ₽ за 30 дней. Оплата разовая; новый период оформляется вручную.";
+      ? `${selected.name} стоит ${price} ₽ за 30 дней. Подтверждая оплату, я соглашаюсь сохранить способ оплаты и разрешить списания этой суммы раз в 30 дней.`
+      : `${selected.name} стоит ${price} ₽ за 30 дней. Оплата разовая; новый период оформляется вручную.`;
     $("subscription-cancel-term").hidden = !recurringAvailable;
     $("subscription-consent-detail").textContent = recurringAvailable
-      ? "согласен(на) на сохранение способа оплаты и автосписание 500 ₽ раз в 30 дней."
-      : "подтверждаю разовую оплату 500 ₽ за 30 дней.";
-    $("subscription-cancel-button").hidden =
-      !(recurringAvailable && access.status === "paid" && access.auto_renew);
-    $("subscribe-button").hidden =
-      access.status === "paid" && access.auto_renew;
+      ? `подтверждаю тариф ${selected.name} за ${price} ₽ и условия автопродления.`
+      : `подтверждаю разовую оплату тарифа ${selected.name} за ${price} ₽.`;
+    $("subscribe-button-label").textContent =
+      access.status === "paid" ? `Продлить ${selected.name}` : `Оформить ${selected.name}`;
+    $("subscribe-button").disabled =
+      !access || (access.status === "paid" && access.auto_renew)
+      || !$("subscription-consent").checked;
+    $("subscribe-button").hidden = access.status === "paid" && access.auto_renew;
     $("subscription-consent").closest(".subscription-consent").hidden =
       access.status === "paid" && access.auto_renew;
-    $("subscribe-button").disabled =
-      !access || !(access.status === "paid" && access.auto_renew)
-        ? !$("subscription-consent").checked
-        : true;
-    $("subscribe-button-label").textContent =
-      access.status === "trial" ? "Оплатить сейчас" : "Оплатить подписку";
-    if (access.status === "paid" && access.paid_until) {
-      title.textContent = "Подписка активна";
-      status.textContent = access.auto_renew
-        ? `Доступ до ${new Date(access.paid_until * 1000).toLocaleDateString("ru-RU")}. Следующее списание — 500 ₽ за 30 дней.`
-        : `Доступ до ${new Date(access.paid_until * 1000).toLocaleDateString("ru-RU")}. ${recurringAvailable ? "Автопродление отключено" : "Автоматических списаний нет"}; если оплатить сейчас, новый период начнётся после этой даты.`;
-    } else if (access.status === "trial" && access.trial_expires_at) {
-      title.textContent = "Оплатить подписку сейчас";
-      status.textContent = `Пробный период бесплатный до ${new Date(access.trial_expires_at * 1000).toLocaleDateString("ru-RU")}. При оплате сейчас 30-дневная подписка начнётся сразу.`;
-    } else if (access.trial_expires_at) {
-      title.textContent = "Пробный период закончился";
-      status.textContent = `Бесплатный период завершился ${new Date(access.trial_expires_at * 1000).toLocaleDateString("ru-RU")}. Оформи подписку, чтобы продолжить.`;
-    } else {
-      title.textContent = "Подписка MOVENTA";
-      status.textContent = "После 7 дней бесплатно оформи подписку, чтобы пользоваться MOVENTA.";
-    }
-    $("subscribe-button-label").textContent =
-      access.status === "trial" ? "Оплатить сейчас" : "Оплатить подписку";
+    $("subscription-cancel-button").hidden =
+      !(recurringAvailable && access.status === "paid" && access.auto_renew);
+  }
+
+  function showSubscriptionScreen(subscription = currentSubscription) {
+    const access = subscription || {};
+    $("subscription-title").textContent =
+      access.status === "paid" ? "Тариф активен" : "Выбери тариф MOVENTA";
+    $("subscription-status").textContent =
+      access.status === "paid" && access.paid_until
+        ? `${access.plan_name} активен до ${new Date(access.paid_until * 1000).toLocaleDateString("ru-RU")}.`
+        : "На Free доступны профиль, дневник смен и базовая статистика.";
+    renderSubscriptionPlans(access);
     $("subscription-screen").hidden = false;
   }
 
@@ -147,7 +214,7 @@
     button.hidden = !access;
     if (!access) {
       badge.textContent = "Недоступно";
-      info.textContent = "Заполни профиль, чтобы начать пробный период.";
+      info.textContent = "Выбери Free, Premium или Pro.";
       return;
     }
 
@@ -156,24 +223,19 @@
       badge.className = "subscription-badge";
       info.textContent = "У тебя постоянный доступ ко всем функциям MOVENTA.";
       button.hidden = true;
-    } else if (access.status === "trial") {
-      badge.textContent = "Пробный доступ";
-      badge.className = "subscription-badge trial";
-      info.textContent = `Бесплатно до ${endDate(access.trial_expires_at)}. Можно оплатить подписку сразу — 30-дневный период начнётся после оплаты.`;
-      $("profile-subscription-button-label").textContent = "Оплатить сейчас";
     } else if (access.status === "paid") {
-      badge.textContent = "Активна";
+      badge.textContent = access.plan_name || "Активна";
       badge.className = "subscription-badge";
       info.textContent = access.auto_renew
-        ? `Доступ до ${endDate(access.paid_until)}. Следующее списание — 500 ₽ за 30 дней. Автопродление можно отключить здесь.`
-        : `Доступ до ${endDate(access.paid_until)}. ${access.auto_renew_available ? "Автопродление отключено" : "Продление — вручную"}.`;
+        ? `Доступ до ${endDate(access.paid_until)}. Автопродление — ${access.price_rub} ₽ за 30 дней.`
+        : `Доступ до ${endDate(access.paid_until)}. Продление — вручную.`;
       $("profile-subscription-button-label").textContent =
-        access.auto_renew ? "Управлять подпиской" : "Продлить подписку";
+        access.auto_renew ? "Управлять тарифом" : "Сменить тариф";
     } else {
-      badge.textContent = "Не активна";
-      badge.className = "subscription-badge expired";
-      info.textContent = `Пробный период завершился ${endDate(access.trial_expires_at)}. Оформи подписку за ${access.price_rub || 500} ₽ на 30 дней.`;
-      $("profile-subscription-button-label").textContent = "Оформить подписку";
+      badge.textContent = "Free";
+      badge.className = "subscription-badge trial";
+      info.textContent = "Бесплатно: профиль, дневник смен и базовая статистика.";
+      $("profile-subscription-button-label").textContent = "Смотреть тарифы";
     }
   }
 
@@ -277,6 +339,17 @@
     badge.classList.toggle("unavailable", !data.ok);
   }
 
+  async function loadAdminUsers(userId = "") {
+    const suffix = userId
+      ? `?user_id=${encodeURIComponent(userId)}`
+      : "";
+    const response = await fetch(`/api/admin/users${suffix}`, { headers });
+    if (!response.ok) {
+      throw new Error("Не удалось загрузить список пользователей.");
+    }
+    return (await response.json()).users || [];
+  }
+
   async function loadAdminPanel() {
     if (!hasTelegramAuth) return;
     const response = await fetch("/api/admin/summary", { headers });
@@ -286,6 +359,7 @@
     }
     if (!response.ok) throw new Error("Не удалось загрузить панель администратора.");
     const summary = await response.json();
+    const users = await loadAdminUsers();
     const reportsResponse = await fetch("/api/admin/reports", { headers });
     if (!reportsResponse.ok) {
       throw new Error("Не удалось загрузить сообщения для модерации.");
@@ -318,6 +392,7 @@
       partnerRegister,
       gamification,
       news,
+      users,
     );
   }
 
@@ -872,6 +947,67 @@
     });
   }
 
+  function renderAdminUsers(users) {
+    const container = $("admin-users-list");
+    container.replaceChildren();
+    if (!users.length) {
+      const empty = document.createElement("p");
+      empty.className = "admin-config-note";
+      empty.textContent = "Пользователи не найдены.";
+      container.appendChild(empty);
+      return;
+    }
+    const planNames = {
+      free: "Free",
+      premium: "Premium",
+      pro: "Pro",
+      legacy: "Legacy",
+    };
+    users.forEach((user) => {
+      const row = document.createElement("div");
+      row.className = "admin-report";
+      const heading = document.createElement("strong");
+      heading.textContent = `Telegram ID ${user.user_id}${
+        user.is_admin ? " · администратор" : ""
+      }`;
+      const status = document.createElement("p");
+      const directions = user.directions.length
+        ? user.directions.map((type) => type === "taxi" ? "Такси" : "Доставка").join(", ")
+        : "Направление не выбрано";
+      status.textContent = [
+        user.is_active ? "Активен" : "Отключён",
+        directions,
+        planNames[user.plan_id] || "Неизвестный тариф",
+      ].join(" · ");
+      const dates = document.createElement("p");
+      dates.textContent = `Регистрация: ${user.joined_at || "—"} · Последняя активность: ${user.last_seen_at || "—"}`;
+      row.append(heading, status, dates);
+      if (!user.is_admin) {
+        const actionForm = document.createElement("form");
+        actionForm.className = "admin-user-action";
+        actionForm.dataset.adminUserStatus = "true";
+        actionForm.dataset.userId = String(user.user_id);
+        actionForm.dataset.isActive = String(!user.is_active);
+        const reasonLabel = document.createElement("label");
+        reasonLabel.textContent = "Причина";
+        const reason = document.createElement("input");
+        reason.name = "reason";
+        reason.maxLength = 500;
+        reason.required = true;
+        reasonLabel.appendChild(reason);
+        const action = document.createElement("button");
+        action.className = "text-button";
+        action.type = "submit";
+        action.textContent = user.is_active
+          ? "Ограничить доступ"
+          : "Возобновить доступ";
+        actionForm.append(reasonLabel, action);
+        row.appendChild(actionForm);
+      }
+      container.appendChild(row);
+    });
+  }
+
   function renderAdminPanel(
     summary,
     reports,
@@ -879,6 +1015,7 @@
     partnerRegister,
     gamification,
     news,
+    users,
   ) {
     const formatRetention = (metric) => (
       metric && metric.rate_percent !== null && metric.rate_percent !== undefined
@@ -909,8 +1046,26 @@
       card.append(title, amount);
       metricsContainer.appendChild(card);
     });
+    const sources = $("admin-data-sources");
+    sources.replaceChildren();
+    (summary.data_sources || []).forEach((source) => {
+      const card = document.createElement("div");
+      card.className = "admin-source-card";
+      const heading = document.createElement("div");
+      heading.className = "admin-source-heading";
+      const title = document.createElement("strong");
+      title.textContent = source.name;
+      const status = document.createElement("span");
+      status.textContent = source.status;
+      const details = document.createElement("p");
+      details.textContent = source.details;
+      heading.append(title, status);
+      card.append(heading, details);
+      sources.appendChild(card);
+    });
     renderPartnerManagement(partnerOverview);
     renderAdminNews(news);
+    renderAdminUsers(users);
 
     const quality = $("admin-forecast-quality");
     quality.replaceChildren();
@@ -977,6 +1132,7 @@
             ? `нет проверенных прогнозов за последние ${trend.window_days || 30} дней; в предыдущем периоде: ${item.previous_evaluated}`
             : `нет проверенных прогнозов за ${2 * (trend.window_days || 30)} дней`;
         }
+
         row.append(title, result);
         quality.appendChild(row);
       });
@@ -1205,8 +1361,15 @@
     document.querySelectorAll(".view").forEach((section) => {
       section.classList.toggle("active", section.id === `view-${view}`);
     });
+    const activeNavigationView = view === "shifts" ? "diary" : view;
     document.querySelectorAll(".nav-button").forEach((button) => {
-      button.classList.toggle("active", button.dataset.view === view);
+      const isActive = button.dataset.view === activeNavigationView;
+      button.classList.toggle("active", isActive);
+      if (isActive) {
+        button.setAttribute("aria-current", "page");
+      } else {
+        button.removeAttribute("aria-current");
+      }
     });
     if (tg) {
       const swipeMethod = view === "districts"
@@ -2544,8 +2707,36 @@
     const params = new URLSearchParams({ kind: newsKind });
     if (workType) params.set("work_type", workType);
     if (newsCategory) params.set("category", newsCategory);
-    const response = await api(`/api/news?${params}`);
-    const data = await response.json();
+    const list = $("news-list");
+    list.setAttribute("aria-busy", "true");
+    list.replaceChildren();
+    const loading = document.createElement("p");
+    loading.className = "loading";
+    loading.textContent = "Загружаем новости…";
+    list.appendChild(loading);
+
+    let data;
+    try {
+      const response = await api(`/api/news?${params}`);
+      data = await response.json();
+    } catch (error) {
+      list.replaceChildren();
+      list.setAttribute("aria-busy", "false");
+      const state = document.createElement("div");
+      state.className = "news-load-error";
+      const message = document.createElement("p");
+      message.className = "empty-note";
+      message.textContent = "Не удалось загрузить публикации.";
+      const retry = document.createElement("button");
+      retry.className = "text-button";
+      retry.type = "button";
+      retry.textContent = "Повторить";
+      retry.addEventListener("click", () => loadNews().catch(showError));
+      state.append(message, retry);
+      list.appendChild(state);
+      throw error;
+    }
+
     const filter = $("news-category-filter");
     filter.replaceChildren();
     $("news-submit-category").replaceChildren();
@@ -2572,8 +2763,8 @@
       const option = new Option(category.title, category.slug);
       $("news-submit-category").append(option);
     });
-    const list = $("news-list");
     list.replaceChildren();
+    list.setAttribute("aria-busy", "false");
     if (!data.posts.length) {
       list.innerHTML = '<p class="empty-note">По этому фильтру публикаций пока нет.</p>';
       return;
@@ -2901,14 +3092,20 @@
     for (let attempt = 0; attempt < 15; attempt += 1) {
       await new Promise((resolve) => window.setTimeout(resolve, 1000));
       const profile = await loadProfile(workType);
-      if (profile.subscription && profile.subscription.status === "paid") {
+      if (
+        profile.subscription
+        && profile.subscription.status === "paid"
+        && Number(profile.subscription.paid_until) > paymentBaselinePaidUntil
+      ) {
         paymentInProgress = false;
+        paymentBaselinePaidUntil = 0;
         $("subscription-screen").hidden = true;
         await loadDashboard();
         return;
       }
     }
     paymentInProgress = false;
+    paymentBaselinePaidUntil = 0;
     $("subscription-message").textContent =
       "Если платёж прошёл, дождись подтверждения ЮKassa и обнови профиль.";
   }
@@ -2934,13 +3131,15 @@
   });
 
   $("subscription-consent").addEventListener("change", (event) => {
-    $("subscribe-button").disabled = !event.currentTarget.checked;
+    updateSubscriptionSelection(currentSubscription || {});
   });
   document.querySelector(".subscription-consent a").addEventListener("click", () => {
     $("subscription-terms").open = true;
   });
   async function startSubscriptionPayment(button) {
     button.disabled = true;
+    paymentBaselinePaidUntil =
+      Number(currentSubscription && currentSubscription.paid_until) || 0;
     $("subscription-message").textContent = "Переходим к защищённой оплате ЮKassa…";
     try {
       const result = await (await api("/api/subscription/payment", {
@@ -2948,6 +3147,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           accept_terms: $("subscription-consent").checked,
+          plan_id: selectedPlanId,
           promo_code: $("subscription-promo-code").value.trim(),
         }),
       })).json();
@@ -2960,9 +3160,10 @@
         window.location.assign(result.confirmation_url);
       }
     } catch (error) {
+      paymentBaselinePaidUntil = 0;
       showError(error);
       $("subscription-message").textContent = error.message || "Не удалось создать счёт.";
-      button.disabled = !$("subscription-consent").checked;
+      updateSubscriptionSelection(currentSubscription || {});
     }
   }
 
@@ -3177,6 +3378,66 @@
     loadAdminPanel().catch((error) => {
       $("admin-message").textContent = error.message || "Не удалось обновить данные.";
     });
+  });
+  $("admin-users-search").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      const users = await loadAdminUsers(form.elements.user_id.value.trim());
+      renderAdminUsers(users);
+      $("admin-message").textContent = users.length
+        ? `Найдено пользователей: ${users.length}.`
+        : "Пользователь не найден.";
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось найти пользователя.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("admin-users-reset").addEventListener("click", async () => {
+    const form = $("admin-users-search");
+    form.elements.user_id.value = "";
+    $("admin-message").textContent = "";
+    try {
+      const users = await loadAdminUsers();
+      renderAdminUsers(users);
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось загрузить пользователей.";
+    }
+  });
+  $("admin-users-list").addEventListener("submit", async (event) => {
+    const form = event.target.closest("form[data-admin-user-status]");
+    if (!form) return;
+    event.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      const response = await fetch(
+        `/api/admin/users/${encodeURIComponent(form.dataset.userId)}`,
+        {
+          method: "PATCH",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            is_active: form.dataset.isActive === "true",
+            reason: form.elements.reason.value.trim(),
+          }),
+        },
+      );
+      if (!response.ok) {
+        throw new Error((await response.text()) || "Не удалось изменить доступ.");
+      }
+      const userId = $("admin-users-search").elements.user_id.value.trim();
+      renderAdminUsers(await loadAdminUsers(userId));
+      $("admin-message").textContent = "Доступ пользователя обновлён.";
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось изменить доступ.";
+    } finally {
+      button.disabled = false;
+    }
   });
   $("admin-news-category-form").addEventListener("submit", async (event) => {
     event.preventDefault();

@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#11151b">
   <title>MOVENTA</title>
-  <link rel="stylesheet" href="/static/styles.css?v=52">
+  <link rel="stylesheet" href="/static/styles.css?v=54">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script src="/static/app.js?v=44" defer></script>
+  <script src="/static/app.js?v=46" defer></script>
 </head>
 <body>
   <main class="app-shell" data-active-view="overview">
@@ -30,11 +30,11 @@
     </div>
 
     <nav class="bottom-nav" aria-label="Разделы приложения">
-      <button class="nav-button active" data-view="overview"><span>◫</span>Обзор</button>
-      <button class="nav-button" data-view="districts"><span>⌖</span>Карта</button>
-      <button class="nav-button" data-view="diary"><span>▦</span>Дневник</button>
-      <button class="nav-button" data-view="news"><span>◫</span>Новости</button>
-      <button class="nav-button" data-view="profile"><span>◉</span>Профиль</button>
+      <button type="button" class="nav-button active" data-view="overview" aria-current="page"><span aria-hidden="true">◫</span>Обзор</button>
+      <button type="button" class="nav-button" data-view="districts"><span aria-hidden="true">⌖</span>Карта</button>
+      <button type="button" class="nav-button" data-view="diary"><span aria-hidden="true">▦</span>Дневник</button>
+      <button type="button" class="nav-button" data-view="news"><span aria-hidden="true">▤</span>Новости</button>
+      <button type="button" class="nav-button" data-view="profile"><span aria-hidden="true">◉</span>Профиль</button>
     </nav>
     <aside id="active-shift-dock" class="active-shift-dock" hidden aria-label="Текущая смена">
       <button class="active-shift-dock-summary" type="button" data-open-view="diary">
@@ -202,7 +202,7 @@
       </div>
       <div id="news-category-filter" class="horizon-switch" role="group" aria-label="Категория новостей"></div>
       <section class="section-block">
-        <div id="news-list" class="recent-list">
+        <div id="news-list" class="recent-list" aria-live="polite" aria-busy="true">
           <p class="loading">Загружаем новости…</p>
         </div>
       </section>
@@ -359,6 +359,20 @@
         <div class="section-heading"><div><p class="eyebrow">УПРАВЛЕНИЕ MOVENTA</p><h3>Панель администратора</h3></div><button id="admin-refresh" class="text-button" type="button">Обновить</button></div>
         <div id="admin-metrics" class="admin-metrics"></div>
         <div id="admin-forecast-quality" class="admin-forecast-quality"></div>
+        <p class="eyebrow admin-reports-label">ИСТОЧНИКИ ДАННЫХ</p>
+        <div id="admin-data-sources" class="admin-source-list"></div>
+        <details id="admin-user-management" class="admin-gamification-config">
+          <summary><strong>Пользователи</strong></summary>
+          <p class="admin-config-note">Поиск по точному Telegram ID. В общем списке — 50 последних аккаунтов. Показываются только направления, тариф и даты активности; личные поля профиля не раскрываются. Ограничение доступа не отменяет подписку или автопродление.</p>
+          <form id="admin-users-search" class="admin-config-form">
+            <label class="admin-config-field">Telegram ID
+              <input name="user_id" type="number" min="1" step="1" inputmode="numeric">
+            </label>
+            <button class="text-button" type="submit">Найти</button>
+            <button id="admin-users-reset" class="text-button" type="button">Последние 50</button>
+          </form>
+          <div id="admin-users-list" class="admin-reports"></div>
+        </details>
         <details id="admin-news-management" class="admin-gamification-config">
           <summary><strong>Новости, обновления и медиа</strong></summary>
           <p class="admin-config-note">Публикуйте новости и обновления, добавляйте изображения по HTTPS-ссылке и проверяйте предложения пользователей.</p>
@@ -556,7 +570,7 @@
           <label class="notification-option"><span>Изменения спроса</span><input type="checkbox" name="demand_changes"></label>
           <label class="notification-option"><span>Перспективные районы</span><input type="checkbox" name="promising_areas"></label>
           <label class="notification-option"><span>Погода</span><input type="checkbox" name="weather_changes"></label>
-          <label class="notification-option"><span>Уведомления о мероприятиях <span class="optional">пока недоступны</span></span><input type="checkbox" name="city_events" disabled></label>
+          <label class="notification-option"><span>События рядом с рабочими районами</span><input type="checkbox" name="city_events"></label>
           <label class="notification-option"><span>Сообщения водителей о дорогах</span><input type="checkbox" name="traffic_events"></label>
           <label class="notification-option"><span>Персональные рекомендации</span><input type="checkbox" name="personal_recommendations"></label>
           <label class="notification-option"><span>Напоминания о документах</span><input type="checkbox" name="financial_reminders"></label>
@@ -591,31 +605,25 @@
     <div class="subscription-card">
       <div class="brand-mark" aria-hidden="true">M</div>
       <p class="eyebrow">ПОДПИСКА MOVENTA</p>
-      <h1 id="subscription-title">Пробный период закончился</h1>
-      <p id="subscription-status" class="subscription-intro">Полный доступ на 7 дней бесплатно, затем подписка.</p>
-      <ul class="subscription-benefits">
-        <li>Прогноз по 132 районам на 30, 60 и 120 минут</li>
-        <li>В одном балле: коэффициенты, погода, сообщения водителей и плотность заведений</li>
-        <li>Деньги под контролем: чистая прибыль, доход в час и расходы на километр</li>
-        <li>Карта коэффициентов и сообщения сообщества</li>
-        <li>Уведомления, когда спрос начинает расти</li>
-      </ul>
-      <div class="subscription-price"><strong id="subscription-price-amount">500 ₽</strong><span id="subscription-period-label">за 30 дней · продление вручную</span></div>
-      <p id="subscription-price-note" class="subscription-price-note">Оплата разовая — 500 ₽ за 30 дней на защищённой странице ЮKassa. Автоматических списаний нет; новый период можно оплатить вручную.</p>
+      <h1 id="subscription-title">Выбери тариф MOVENTA</h1>
+      <p id="subscription-status" class="subscription-intro">Выбери тариф MOVENTA — доступ меняется после подтверждения оплаты.</p>
+      <div id="subscription-plans" class="subscription-plans" role="group" aria-label="Тарифы MOVENTA"></div>
+      <div class="subscription-price"><strong id="subscription-price-amount">299 ₽</strong><span id="subscription-period-label">за 30 дней · продление вручную</span></div>
+      <p id="subscription-price-note" class="subscription-price-note">Оплата на защищённой странице ЮKassa.</p>
       <div class="field"><label for="subscription-promo-code">Промокод партнёра <span class="optional">необязательно</span></label><input id="subscription-promo-code" name="promo_code" type="text" maxlength="40" autocomplete="off" placeholder="Например, MOVENTA15"><p id="subscription-promo-preview" class="field-hint"></p></div>
       <details id="subscription-terms" class="subscription-help">
         <summary>Условия подписки</summary>
         <ul>
-          <li>Пробный доступ — 7 дней с момента заполнения профиля, один раз на аккаунт Telegram.</li>
-          <li>Подписку можно оплатить в любой момент. Если текущий оплаченный период ещё действует, новый период начнётся после него; во время пробного периода или после его окончания — после оплаты.</li>
-          <li id="subscription-renewal-term">Подписка стоит 500 ₽ за 30 дней. Оплата разовая; новый период оформляется вручную.</li>
+          <li>Free бесплатен. Premium стоит 299 ₽ за 30 дней, Pro — 499 ₽ за 30 дней.</li>
+          <li>Если тариф уже оплачен, повторная оплата продлит именно этот тариф после текущего периода. Сменить его можно после окончания доступа.</li>
+          <li id="subscription-renewal-term">Оплата разовая; новый период оформляется вручную.</li>
           <li id="subscription-cancel-term" hidden>Автопродление можно отключить в профиле MOVENTA. Новых списаний не будет, доступ останется до конца оплаченного периода.</li>
           <li>По вопросам оплаты отправь команду /paysupport боту MOVENTA.</li>
         </ul>
       </details>
       <label class="subscription-consent" for="subscription-consent">
         <input id="subscription-consent" type="checkbox">
-        <span>Я принимаю <a href="#subscription-terms">условия</a>, <span id="subscription-consent-detail">подтверждаю разовую оплату 500 ₽ за 30 дней.</span></span>
+        <span>Я принимаю <a href="#subscription-terms">условия</a>, <span id="subscription-consent-detail">подтверждаю выбранный тариф.</span></span>
       </label>
       <button id="subscribe-button" class="primary-button" type="button" disabled>
         <span id="subscribe-button-label">Оплатить подписку</span><span>→</span>

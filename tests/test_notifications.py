@@ -232,5 +232,78 @@ class TrafficMessageTests(unittest.TestCase):
         self.assertEqual(messages, [])
 
 
+class EventNotificationTests(unittest.TestCase):
+    NOW = datetime(2026, 1, 7, 12, 0)
+    CENTERS = {
+        "Лужники": {"lat": 55.7158, "lon": 37.5531},
+        "Арбат": {"lat": 55.7520, "lon": 37.5920},
+    }
+
+    def _event(self, start_offset_hours=1):
+        start = self.NOW + timedelta(hours=start_offset_hours)
+        return {
+            "title": "Матч",
+            "venue": "Лужники",
+            "lat": self.CENTERS["Лужники"]["lat"],
+            "lon": self.CENTERS["Лужники"]["lon"],
+            "start": start.isoformat(),
+            "end": (start + timedelta(hours=3)).isoformat(),
+            "attendance": 25000,
+        }
+
+    def test_upcoming_local_event_is_alerted_once_for_matching_area(self):
+        alerts = notifications.build_event_alerts(
+            [self._event()], self.NOW, self.CENTERS
+        )
+        messages = notifications.build_event_messages(
+            "taxi", alerts, ["Лужники"], self.NOW
+        )
+
+        self.assertEqual(len(messages), 1)
+        kind, text = messages[0]
+        self.assertTrue(kind.startswith("city_event:"))
+        self.assertIn("Матч", text)
+        self.assertIn("Лужники", text)
+        self.assertIn("не гарантия заказов", text)
+        self.assertEqual(
+            notifications.build_event_messages(
+                "courier", alerts, ["Арбат"], self.NOW
+            ),
+            [],
+        )
+
+    def test_city_events_preference_controls_event_messages(self):
+        alerts = notifications.build_event_alerts(
+            [self._event()], self.NOW, self.CENTERS
+        )
+        forecast = {"items": []}
+        enabled = notifications.collect_messages(
+            {"work_type": "taxi", "city_events": True},
+            forecast,
+            None,
+            now=self.NOW,
+            event_alerts=alerts,
+        )
+        disabled = notifications.collect_messages(
+            {"work_type": "taxi", "city_events": False},
+            forecast,
+            None,
+            now=self.NOW,
+            event_alerts=alerts,
+        )
+
+        self.assertEqual(len(enabled), 1)
+        self.assertTrue(enabled[0][0].startswith("city_event:"))
+        self.assertEqual(disabled, [])
+
+    def test_expired_or_distant_events_are_not_alerted(self):
+        expired = self._event(-5)
+        distant = self._event(6)
+        alerts = notifications.build_event_alerts(
+            [expired, distant], self.NOW, self.CENTERS
+        )
+        self.assertEqual(alerts, [])
+
+
 if __name__ == "__main__":
     unittest.main()
