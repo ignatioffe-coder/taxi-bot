@@ -496,3 +496,111 @@ body.has-active-shift .toast { bottom: calc(122px + env(safe-area-inset-bottom))
 .subscription-benefits { margin: 14px 0 0; padding: 0 0 0 2px; list-style: none; }
 .subscription-benefits li { position: relative; margin: 7px 0 0; padding-left: 16px; color: var(--muted); font-size: 10px; line-height: 1.45; }
 .subscription-benefits li::before { content: '✓'; position: absolute; left: 0; color: var(--green, #6ad38a); font-weight: 700; }
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 560px) {
+    .app-shell {
+      padding-right: max(16px, env(safe-area-inset-right));
+      padding-left: max(16px, env(safe-area-inset-left));
+    }
+
+    .bottom-nav {
+      padding-right: max(9px, env(safe-area-inset-right));
+      padding-left: max(9px, env(safe-area-inset-left));
+    }
+
+    button,
+    summary,
+    .profile-section-summary,
+    .profile-documents > summary {
+      min-height: 44px;
+    }
+
+    .icon-button { width: 44px; height: 44px; }
+    .nav-button { font-size: 11px; }
+    input:not([type=checkbox]):not([type=radio]),
+    select,
+    textarea { min-height: 44px; }
+    .period-button, .horizon-button { min-height: 44px; font-size: 14px; }
+    .text-button { min-height: 44px; padding-right: 10px; padding-left: 10px; font-size: 14px; }
+    .primary-button { min-height: 50px; font-size: 14px; }
+    .subscription-plan-action { min-height: 44px; font-size: 12px; }
+    .active-shift-dock-complete { min-height: 44px; font-size: 13px; }
+
+    .subscription-badge,
+    .active-shift-status,
+    .map-badge,
+    .report-confidence,
+    .forecast-chip,
+    .forecast-signal {
+      min-height: 28px;
+      padding: 6px 9px;
+      font-size: 11px;
+      line-height: 1.35;
+    }
+
+    .profile-direction-chip { min-height: 36px; padding: 8px 11px; font-size: 12px; }
+    .map-legend span { min-height: 24px; font-size: 11px; }
+    .eyebrow, .profit-topline { font-size: 11px; }
+    .brand-city, .brand-weather, .brand-weather-outlook,
+    .metric-label, .weekly-goal-caption, .profit-meta,
+    .period-comparison, .recommendation-note, .forecast-metric,
+    .forecast-note, .field-hint, .data-form label, .small-label,
+    .shift-subtitle, .district-name, .district-stat, .map-attribution,
+    .reports-disclaimer, .driver-report-heading strong,
+    .driver-report-details, .driver-report-meta, .admin-config-note,
+    .admin-metric span, .admin-quality-row, .admin-source-heading,
+    .admin-source-card p, .admin-report-meta, .admin-config-field,
+    .notification-card > p:not(.form-message),
+    .notification-option, .profile-subscription-info,
+    .document-status-item, .reminder-toggle strong,
+    .reminder-toggle small, .news-body, .privacy-card > p:not(.form-message),
+    .active-shift-dock-copy small, .active-shift-clock-label,
+    .active-shift-clock-state, .active-shift-pause-row,
+    .chart-value, .chart-label, .okrug-meta, .map-layer-control,
+    .subscription-plan-heading span, .subscription-plan p,
+    .subscription-price-note, .subscription-support,
+    .subscription-help ol, .subscription-help ul, .subscription-help p,
+    .app-footer, .shift-gross, .score-delta {
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .page-intro > p:last-child, .empty-note, .loading,
+    .driver-report-details, .news-body {
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .notification-option { min-height: 48px; padding: 7px 12px; }
+    .admin-config-toggle { min-height: 44px; font-size: 12px; }
+    .admin-config-toggle input,
+    .notification-option input,
+    .reminder-toggle input,
+    .onboarding-options input {
+      width: 24px;
+      height: 24px;
+    }
+    .subscription-consent { min-height: 44px; align-items: center; font-size: 12px; }
+    .onboarding-options label { min-height: 52px; font-size: 14px; }
+    .profile-section-summary { min-height: 48px; }
+    .profile-documents > summary { min-height: 52px; }
+    .profile-documents > summary small { font-size: 10px; }
+    .profile-documents > summary strong,
+    .profile-section-summary strong { font-size: 14px; }
+    .shift-title { font-size: 13px; }
+    .map-legend { gap: 5px 9px; }
+    .map-legend span { white-space: normal; }
+    #news-category-filter { display: flex; width: 100%; flex-wrap: wrap; }
+    #news-category-filter .horizon-button { flex: 1 1 auto; }
+  }
+
+  @media (max-width: 380px) {
+    .app-shell { padding-right: 14px; padding-left: 14px; }
+    .form-row { grid-template-columns: minmax(0, 1fr); }
+    .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .admin-config-form { grid-template-columns: minmax(0, 1fr); }
+    .admin-config-title { grid-column: auto; }
+    .profit-card { padding: 17px; }
+    .profit-meta { flex-wrap: wrap; }
+  }
+}
