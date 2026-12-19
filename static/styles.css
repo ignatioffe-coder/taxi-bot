@@ -1,5 +1,6 @@
 :root {
   color-scheme: dark;
+  --app-viewport-height: 100vh;
   --bg: #11151b;
   --surface: #191f28;
   --surface-raised: #202833;
@@ -471,6 +472,19 @@ body.has-active-shift .toast { bottom: calc(122px + env(safe-area-inset-bottom))
   .notification-form .form-row { grid-template-columns: minmax(0, 1fr); }
   .native-time-field { width: 100%; }
   #shift-start-field { width: 100%; max-width: 100%; }
+}
+@supports (-webkit-touch-callout: none) {
+  html { -webkit-text-size-adjust: 100%; }
+  body { min-height: 100vh; min-height: 100dvh; }
+  input, select, textarea { font-size: 16px !important; }
+  button, input, select, textarea { -webkit-tap-highlight-color: transparent; }
+  .onboarding-screen, .subscription-screen {
+    inset: 0 0 auto;
+    height: var(--app-viewport-height, 100vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
 }
 .admin-quality-districts { margin-top: 10px; }
 .admin-quality-line { margin: 4px 0 0; color: var(--muted); font-size: 10px; }
