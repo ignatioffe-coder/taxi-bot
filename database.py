@@ -3123,6 +3123,21 @@ def get_yookassa_payment(payment_ref: str) -> Dict | None:
     return dict(row) if row else None
 
 
+def get_pending_yookassa_payment(user_id: int) -> Dict | None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            """
+            SELECT * FROM yookassa_payments
+            WHERE user_id = ? AND kind = 'initial'
+              AND status IN ('pending', 'waiting_for_capture')
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (user_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
 def update_yookassa_payment(
     payment_ref: str,
     provider_payment_id: str,

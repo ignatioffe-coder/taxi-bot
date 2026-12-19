@@ -344,7 +344,7 @@
       const [centersResponse, boundariesResponse, mapConfigResponse] = await Promise.all([
         fetch("/static/district-centers.json"),
         fetch("/static/district-boundaries.json"),
-        fetch("/api/map-config"),
+        api("/api/map-config"),
       ]);
       if (!centersResponse.ok || !boundariesResponse.ok || !mapConfigResponse.ok) {
         throw new Error("Не удалось загрузить настройки карты.");
@@ -360,6 +360,7 @@
       renderCoefficientMap(districtGroups);
       if (currentForecast) renderAfterDeliveryRecommendation(currentForecast);
     } catch (error) {
+      if (error.status === 401 || error.status === 402) throw error;
       showMapError(
         "Не удалось загрузить данные карты. Проверь интернет и попробуй снова.",
         () => loadMapResources().catch(showError),
@@ -1176,10 +1177,21 @@
         const row = document.createElement("div");
         row.className = "admin-quality-row";
         const title = document.createElement("span");
-        title.textContent = `${metricLabels[metric] || label} · тренд за ${trend.window_days || 30} дней`;
+        const windowDays = trend.window_days || 30;
+        title.textContent = `${metricLabels[metric] || label} · тренд за ${windowDays} дней`;
         const result = document.createElement("strong");
-        const recent = item.recent_mean_absolute_error;
-        const previous = item.previous_mean_absolute_error;
+        if (!item || typeof item !== "object") {
+          result.textContent = `нет проверенных прогнозов за ${2 * windowDays} дней`;
+          row.append(title, result);
+          quality.appendChild(row);
+          return;
+        }
+        const recent = typeof item.recent_mean_absolute_error === "number"
+          ? item.recent_mean_absolute_error
+          : null;
+        const previous = typeof item.previous_mean_absolute_error === "number"
+          ? item.previous_mean_absolute_error
+          : null;
         if (recent !== null && previous !== null) {
           const change = item.change_percent;
           const changeLabel = change === null
@@ -3260,7 +3272,7 @@
       }
     } catch (error) {
       paymentBaselinePaidUntil = 0;
-      showError(error);
+      if (error.status !== 409) showError(error);
       $("subscription-message").textContent = error.message || "Не удалось создать счёт.";
       updateSubscriptionSelection(currentSubscription || {});
     }

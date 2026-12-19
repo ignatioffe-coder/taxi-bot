@@ -1498,6 +1498,61 @@ def _yookassa_payment_matches_order(
     )
 
 
+async def _refresh_conflicting_yookassa_payment(user_id: int) -> bool:
+    local_payment = await asyncio.to_thread(
+        database.get_pending_yookassa_payment,
+        user_id,
+    )
+    if not local_payment or not local_payment.get("provider_payment_id"):
+        return False
+
+    provider_payment_id = local_payment["provider_payment_id"]
+    try:
+        provider_payment = await asyncio.to_thread(
+            yookassa.get_payment,
+            provider_payment_id,
+        )
+    except yookassa.YooKassaError as exc:
+        logger.warning(
+            "Could not refresh conflicting YooKassa payment (HTTP %s)",
+            exc.status_code,
+        )
+        raise web.HTTPBadGateway(
+            text="Не удалось проверить статус предыдущего платежа. Попробуй ещё раз."
+        )
+    if not _yookassa_payment_matches_order(provider_payment, local_payment):
+        logger.error("Conflicting YooKassa payment does not match the stored order")
+        raise web.HTTPBadGateway(text="Не удалось проверить статус платежа.")
+
+    provider_status = provider_payment.get("status")
+    if provider_status == "succeeded":
+        if not await _confirm_yookassa_payment(provider_payment_id):
+            raise web.HTTPBadGateway(text="Не удалось подтвердить статус платежа.")
+        raise web.HTTPConflict(text="Платёж уже выполнен. Обнови профиль.")
+    if provider_status not in {"pending", "waiting_for_capture", "canceled"}:
+        logger.error("YooKassa returned an unsupported payment status")
+        raise web.HTTPBadGateway(text="Не удалось проверить статус платежа.")
+    try:
+        payment_expired = _yookassa_payment_expired(provider_payment)
+    except ValueError:
+        logger.error("YooKassa returned an invalid payment expiration time")
+        raise web.HTTPBadGateway(text="Не удалось проверить статус платежа.")
+    if provider_status != "canceled" and not payment_expired:
+        return False
+
+    updated = await asyncio.to_thread(
+        database.update_yookassa_payment,
+        local_payment["payment_ref"],
+        provider_payment_id,
+        "canceled",
+        local_payment.get("confirmation_url", ""),
+    )
+    if not updated:
+        logger.error("Could not sync canceled YooKassa payment")
+        raise web.HTTPBadGateway(text="Не удалось обновить статус предыдущего платежа.")
+    return True
+
+
 async def create_subscription_payment(request: web.Request) -> web.Response:
     user = _authenticated_user(request)
     if not await asyncio.to_thread(database.is_user_onboarded, user["id"]):
@@ -1549,7 +1604,24 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
             plan_id,
         )
     except ValueError as exc:
-        raise web.HTTPConflict(text=str(exc))
+        if str(exc) not in {
+            "A pending payment already exists for another plan",
+            "A pending payment already exists with another promo code",
+        }:
+            raise web.HTTPConflict(text=str(exc))
+        if not await _refresh_conflicting_yookassa_payment(user["id"]):
+            raise web.HTTPConflict(text=str(exc))
+        try:
+            local_payment = await asyncio.to_thread(
+                database.start_yookassa_payment,
+                user["id"],
+                "initial",
+                None,
+                promo_code,
+                plan_id,
+            )
+        except ValueError as retry_exc:
+            raise web.HTTPConflict(text=str(retry_exc))
 
     if local_payment["confirmation_url"]:
         provider_payment_id = local_payment["provider_payment_id"]

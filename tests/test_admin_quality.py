@@ -121,6 +121,12 @@ class AdminQualityTests(unittest.TestCase):
         self.assertEqual(taxi["previous_mean_absolute_error"], 0.2)
         self.assertEqual(taxi["change_percent"], 25)
 
+    def test_quality_trend_returns_null_for_metrics_without_evaluations(self):
+        trend = database.get_forecast_quality_trend(now=NOW)
+        self.assertIsNone(trend["taxi"]["coefficient"])
+        self.assertIsNone(trend["courier"]["net_income_per_hour"])
+        self.assertIsNone(trend["courier"]["orders_per_hour"])
+
     def test_coverage_counts_only_districts_with_data(self):
         with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
             conn.executemany(
