@@ -2199,18 +2199,28 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             first_response = await self.client.post(
                 "/api/subscription/payment",
                 headers=headers,
-                json={"accept_terms": True},
+                json={"accept_terms": True, "plan_id": "pro"},
             )
             first_payment = await first_response.json()
 
             with patch(
                 "yookassa.get_payment",
-                return_value={"id": "yk-expired-1", "status": "canceled"},
+                return_value={
+                    "id": "yk-expired-1",
+                    "status": "canceled",
+                    "amount": {"value": "499.00", "currency": "RUB"},
+                    "metadata": {
+                        "payment_ref": first_payment["payment_ref"],
+                        "user_id": "123456",
+                        "purpose": "subscription",
+                        "plan_id": "pro",
+                    },
+                },
             ):
                 second_response = await self.client.post(
                     "/api/subscription/payment",
                     headers=headers,
-                    json={"accept_terms": True},
+                    json={"accept_terms": True, "plan_id": "pro"},
                 )
 
         self.assertEqual(second_response.status, 200)
@@ -2225,6 +2235,11 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "canceled",
         )
         self.assertEqual(create_payment.call_count, 2)
+        self.assertEqual(create_payment.call_args.args[4], "pro")
+        self.assertEqual(
+            database.get_yookassa_payment(replacement["payment_ref"])["plan_id"],
+            "pro",
+        )
 
     async def test_yookassa_replaces_pending_payment_after_expiration_time(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
@@ -2249,17 +2264,25 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "yookassa.create_subscription_payment",
             side_effect=provider_payments,
         ) as create_payment:
-            await self.client.post(
+            first_response = await self.client.post(
                 "/api/subscription/payment",
                 headers=headers,
                 json={"accept_terms": True},
             )
+            first_payment = await first_response.json()
             with patch(
                 "yookassa.get_payment",
                 return_value={
                     "id": "yk-expired-time-1",
                     "status": "pending",
                     "expires_at": "2000-01-01T00:00:00+00:00",
+                    "amount": {"value": "299.00", "currency": "RUB"},
+                    "metadata": {
+                        "payment_ref": first_payment["payment_ref"],
+                        "user_id": "123456",
+                        "purpose": "subscription",
+                        "plan_id": "premium",
+                    },
                 },
             ):
                 response = await self.client.post(
@@ -2275,6 +2298,52 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "https://yookassa.example/replacement",
         )
         self.assertEqual(create_payment.call_count, 2)
+
+    async def test_yookassa_status_refresh_rejects_mismatched_amount(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        with patch("yookassa.is_configured", return_value=True), patch(
+            "yookassa.create_subscription_payment",
+            return_value={
+                "id": "yk-wrong-amount",
+                "status": "pending",
+                "confirmation": {
+                    "confirmation_url": "https://yookassa.example/checkout",
+                },
+            },
+        ) as create_payment:
+            first_response = await self.client.post(
+                "/api/subscription/payment",
+                headers=headers,
+                json={"accept_terms": True, "plan_id": "premium"},
+            )
+            first_payment = await first_response.json()
+            provider_payment = {
+                "id": "yk-wrong-amount",
+                "status": "pending",
+                "amount": {"value": "500.00", "currency": "RUB"},
+                "metadata": {
+                    "payment_ref": first_payment["payment_ref"],
+                    "user_id": "123456",
+                    "purpose": "subscription",
+                    "plan_id": "premium",
+                },
+            }
+            with patch("yookassa.get_payment", return_value=provider_payment):
+                response = await self.client.post(
+                    "/api/subscription/payment",
+                    headers=headers,
+                    json={"accept_terms": True, "plan_id": "premium"},
+                )
+
+        self.assertEqual(response.status, 502)
+        self.assertEqual(create_payment.call_count, 1)
+        self.assertEqual(
+            database.get_subscription_access(123456)["status"],
+            "free",
+        )
 
     async def test_yookassa_one_time_payment_does_not_save_payment_method(self):
         import database
@@ -2344,6 +2413,34 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 "idempotence-key",
             )
         self.assertFalse(request.call_args.kwargs["payload"]["save_payment_method"])
+
+    def test_yookassa_payment_amount_matches_selected_plan(self):
+        import yookassa
+
+        for plan_id, amount in (("premium", "299.00"), ("pro", "499.00")):
+            with self.subTest(plan_id=plan_id):
+                with patch("yookassa._request", return_value={}) as request:
+                    yookassa.create_subscription_payment(
+                        "payment-ref",
+                        123456,
+                        "https://moventa.example/return",
+                        "idempotence-key",
+                        plan_id,
+                    )
+
+                payload = request.call_args.kwargs["payload"]
+                self.assertEqual(
+                    payload["amount"],
+                    {"value": amount, "currency": "RUB"},
+                )
+                self.assertEqual(
+                    payload["confirmation"],
+                    {
+                        "type": "redirect",
+                        "return_url": "https://moventa.example/return",
+                    },
+                )
+                self.assertEqual(payload["metadata"]["plan_id"], plan_id)
 
     async def test_yookassa_webhook_verifies_payment_and_can_cancel_auto_renewal(self):
         import database
@@ -2424,6 +2521,99 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(access["status"], "paid")
         self.assertFalse(access["auto_renew"])
         self.assertFalse(access["payment_method_saved"])
+
+    async def test_yookassa_canceled_and_pending_payments_do_not_activate_subscription(
+        self,
+    ):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        provider_payments = [
+            {
+                "id": "yk-canceled-pro",
+                "status": "pending",
+                "confirmation": {
+                    "confirmation_url": "https://yookassa.example/pro",
+                },
+            },
+            {
+                "id": "yk-pending-premium",
+                "status": "pending",
+                "confirmation": {
+                    "confirmation_url": "https://yookassa.example/premium",
+                },
+            },
+        ]
+        with patch("yookassa.is_configured", return_value=True), patch(
+            "yookassa.create_subscription_payment",
+            side_effect=provider_payments,
+        ):
+            response = await self.client.post(
+                "/api/subscription/payment",
+                headers=headers,
+                json={"accept_terms": True, "plan_id": "pro"},
+            )
+            canceled_ref = (await response.json())["payment_ref"]
+            canceled_payment = {
+                "id": "yk-canceled-pro",
+                "status": "canceled",
+                "amount": {"value": "499.00", "currency": "RUB"},
+                "metadata": {
+                    "payment_ref": canceled_ref,
+                    "user_id": "123456",
+                    "purpose": "subscription",
+                    "plan_id": "pro",
+                },
+            }
+            with patch("yookassa.get_payment", return_value=canceled_payment):
+                canceled_response = await self.client.post(
+                    "/api/yookassa/webhook",
+                    json={
+                        "event": "payment.canceled",
+                        "object": {"id": "yk-canceled-pro"},
+                    },
+                )
+
+            response = await self.client.post(
+                "/api/subscription/payment",
+                headers=headers,
+                json={"accept_terms": True, "plan_id": "premium"},
+            )
+            pending_ref = (await response.json())["payment_ref"]
+            pending_payment = {
+                "id": "yk-pending-premium",
+                "status": "pending",
+                "amount": {"value": "299.00", "currency": "RUB"},
+                "metadata": {
+                    "payment_ref": pending_ref,
+                    "user_id": "123456",
+                    "purpose": "subscription",
+                    "plan_id": "premium",
+                },
+            }
+            with patch("yookassa.get_payment", return_value=pending_payment):
+                pending_response = await self.client.post(
+                    "/api/yookassa/webhook",
+                    json={
+                        "event": "payment.succeeded",
+                        "object": {"id": "yk-pending-premium"},
+                    },
+                )
+
+        self.assertEqual(canceled_response.status, 200)
+        self.assertEqual(pending_response.status, 502)
+        self.assertEqual(
+            database.get_yookassa_payment(canceled_ref)["status"],
+            "canceled",
+        )
+        self.assertEqual(
+            database.get_yookassa_payment(pending_ref)["status"],
+            "pending",
+        )
+        access = database.get_subscription_access(123456)
+        self.assertEqual(access["status"], "free")
+        self.assertEqual(access["paid_until"], 0)
 
     async def test_yookassa_webhook_rejects_wrong_amount(self):
         import database

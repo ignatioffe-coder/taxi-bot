@@ -236,10 +236,7 @@ async def notify_yookassa_renewal_failure(user_id: int) -> None:
             reply_markup=get_main_keyboard(),
         )
     except TelegramAPIError:
-        logger.exception(
-            "Could not notify user %s about renewal failure",
-            user_id,
-        )
+        logger.error("Could not notify user about renewal failure")
 
 
 async def yookassa_renewal_loop():
@@ -279,10 +276,7 @@ async def yookassa_renewal_loop():
                                 provider_payment.get("status", "pending"),
                             )
                             if not updated:
-                                logger.error(
-                                    "Could not save YooKassa renewal %s",
-                                    payment["payment_ref"],
-                                )
+                                logger.error("Could not save YooKassa renewal")
                                 continue
                         if provider_payment.get("status") == "succeeded":
                             recorded = await asyncio.to_thread(
@@ -291,10 +285,7 @@ async def yookassa_renewal_loop():
                                 provider_payment,
                             )
                             if not recorded:
-                                logger.error(
-                                    "Could not apply YooKassa renewal %s",
-                                    payment["payment_ref"],
-                                )
+                                logger.error("Could not apply YooKassa renewal")
                         elif provider_payment.get("status") == "canceled":
                             canceled_user = await asyncio.to_thread(
                                 database.cancel_yookassa_payment,
@@ -303,9 +294,9 @@ async def yookassa_renewal_loop():
                             if canceled_user is not None:
                                 await notify_yookassa_renewal_failure(canceled_user)
                     except yookassa.YooKassaError as exc:
-                        logger.exception(
-                            "YooKassa renewal failed for user %s",
-                            user_id,
+                        logger.warning(
+                            "YooKassa renewal failed (HTTP %s)",
+                            exc.status_code,
                         )
                         if exc.status_code == 400:
                             canceled_user = await asyncio.to_thread(
@@ -315,10 +306,7 @@ async def yookassa_renewal_loop():
                             if canceled_user is not None:
                                 await notify_yookassa_renewal_failure(canceled_user)
                     except ValueError:
-                        logger.exception(
-                            "Invalid YooKassa renewal state for user %s",
-                            user_id,
-                        )
+                        logger.exception("Invalid YooKassa renewal state")
             except Exception:
                 logger.exception("YooKassa renewal cycle failed")
         await asyncio.sleep(60 * 15)
