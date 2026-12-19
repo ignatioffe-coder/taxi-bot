@@ -323,7 +323,9 @@ h3 { margin: 0; font-size: 15px; }
 .data-form .onboarding-options input { width: 16px; height: 16px; padding: 0; border: 0; background: transparent; }
 .optional { color: var(--muted); font-weight: 400; }
 .data-form input, .data-form select { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; min-height: 43px; padding: 0 11px; border: 1px solid var(--line); border-radius: var(--radius-control); outline: none; background: var(--surface-raised); color: var(--text); font-size: 11px; }
-.data-form input[type=date], .data-form input[type=time], .data-form input[type=datetime-local], .notification-form input[type=time] { display: block; box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; }
+.data-form input[type=date], .data-form input[type=time], .data-form input[type=datetime-local] { display: block; box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; height: 43px; min-height: 43px; padding: 0 11px; line-height: normal; color-scheme: dark; -webkit-appearance: none; appearance: none; }
+.data-form input[type=date]::-webkit-date-and-time-value, .data-form input[type=datetime-local]::-webkit-date-and-time-value { text-align: left; }
+.data-form input[type=date]::-webkit-calendar-picker-indicator, .data-form input[type=datetime-local]::-webkit-calendar-picker-indicator { margin: 0; opacity: .75; }
 .data-form input::placeholder { color: #65717e; }
 .data-form textarea { width: 100%; min-width: 0; min-height: 88px; resize: vertical; padding: 11px; border: 1px solid var(--line); border-radius: var(--radius-control); outline: none; background: var(--surface-raised); color: var(--text); font-size: 11px; line-height: 1.45; }
 .data-form textarea::placeholder { color: #65717e; }
