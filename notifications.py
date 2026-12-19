@@ -11,6 +11,7 @@
 """
 
 import asyncio
+import hashlib
 import logging
 from datetime import datetime, timedelta
 
@@ -18,6 +19,7 @@ import config
 import crowd_signals
 import database
 import demand_forecasting
+import events
 import external_factors
 
 logger = logging.getLogger(__name__)
@@ -30,6 +32,7 @@ KIND_PREFERENCES = {
     "demand": ("demand_changes", "promising_areas"),
     "weather": ("weather_changes",),
     "traffic": ("traffic_events",),
+    "events": ("city_events",),
 }
 
 # Сообщения о дорожной обстановке (ТЗ, п. 14)
@@ -198,12 +201,103 @@ def build_traffic_message(
     )
 
 
+def build_event_alerts(
+    event_list: list[dict],
+    now: datetime,
+    centers: dict[str, dict],
+) -> list[dict]:
+    """Prepare only upcoming or in-progress events that affect mapped districts."""
+    alerts = []
+    for event in event_list:
+        start, end = events.event_window(event)
+        if start is None or end is None or now > end:
+            continue
+        impacts = {
+            district: impact
+            for district, impact in events.event_impacts([event], now, centers).items()
+            if impact > 0
+        }
+        title = (
+            str(event.get("title") or "")
+            .strip()
+            .replace("\n", " ")
+            .replace("\r", " ")[:120]
+        )
+        if not title or not impacts:
+            continue
+        venue = (
+            str(event.get("venue") or "")
+            .strip()
+            .replace("\n", " ")
+            .replace("\r", " ")[:80]
+        )
+        event_key = hashlib.sha256(
+            f"{title}\0{start.isoformat()}\0{venue}".encode("utf-8")
+        ).hexdigest()[:16]
+        alerts.append({
+            "key": event_key,
+            "title": title,
+            "venue": venue,
+            "start": start,
+            "district_impacts": impacts,
+        })
+    alerts.sort(
+        key=lambda alert: (
+            -max(alert["district_impacts"].values()),
+            alert["start"],
+        )
+    )
+    return alerts
+
+
+def build_event_messages(
+    work_type: str,
+    alerts: list[dict],
+    watched_districts: list[str] | None = None,
+    now: datetime | None = None,
+) -> list[tuple[str, str]]:
+    """Build event alerts relevant to a recipient's working areas."""
+    watched = set(watched_districts or [])
+    moment = now or config.get_moscow_time()
+    messages = []
+    for alert in alerts:
+        impacts = alert["district_impacts"]
+        relevant = {
+            district: impact
+            for district, impact in impacts.items()
+            if not watched or district in watched
+        }
+        if not relevant:
+            continue
+        districts = [
+            district for district, _ in sorted(
+                relevant.items(), key=lambda item: item[1], reverse=True
+            )[:2]
+        ]
+        start = alert["start"]
+        start_text = (
+            "Событие уже идёт."
+            if start <= moment
+            else f"Начало {start.strftime('%d.%m в %H:%M')}."
+        )
+        activity = "спроса на такси" if work_type == "taxi" else "активности доставки"
+        venue = f" · {alert['venue']}" if alert["venue"] else ""
+        text = (
+            f"🎟 Рядом событие: {alert['title']}{venue}.\n"
+            f"{start_text} Затронутые районы: {', '.join(districts)}.\n"
+            f"Оно может повлиять на {activity}; это ориентир, не гарантия заказов."
+        )
+        messages.append((f"city_event:{alert['key']}", text))
+    return messages
+
+
 def collect_messages(
     recipient: dict,
     forecast: dict,
     weather: dict | None,
     report_stats: dict | None = None,
     now: datetime | None = None,
+    event_alerts: list[dict] | None = None,
 ) -> list[tuple[str, str]]:
     """Что и в каком виде отправлять этому пользователю с учётом его настроек."""
     work_type = recipient.get("work_type") or "taxi"
@@ -228,6 +322,14 @@ def collect_messages(
         if text:
             messages.append(("traffic", text))
 
+    if any(recipient.get(field) for field in KIND_PREFERENCES["events"]):
+        messages.extend(build_event_messages(
+            work_type,
+            event_alerts or [],
+            watched_districts,
+            now,
+        ))
+
     return messages
 
 
@@ -239,6 +341,14 @@ async def send_due_notifications(bot) -> int:
     recipients = await asyncio.to_thread(database.get_notification_recipients)
     # Свежие сообщения о дорожной обстановке считаем один раз на направление
     report_stats_cache: dict[str, dict] = {}
+    event_alerts = []
+    if any(recipient.get("city_events") for recipient in recipients):
+        import airports
+
+        centers = await asyncio.to_thread(airports.load_centers)
+        if centers:
+            event_list = await asyncio.to_thread(events.load_events)
+            event_alerts = build_event_alerts(event_list, now, centers)
     sent = 0
 
     for recipient in recipients:
@@ -272,10 +382,26 @@ async def send_due_notifications(bot) -> int:
         report_stats = report_stats_cache.get(work_type)
 
         for kind, text in collect_messages(
-            recipient, forecast, weather, report_stats, now
+            recipient, forecast, weather, report_stats, now, event_alerts
         ):
+            log_kind = kind
+            payload = f"work_type={work_type}"
+            if kind.startswith("city_event:"):
+                event_key = kind.split(":", 1)[1]
+                log_kind = "city_events"
+                payload = event_key
+                already_sent = await asyncio.to_thread(
+                    database.notification_was_sent,
+                    recipient["user_id"],
+                    log_kind,
+                    payload,
+                )
+                if already_sent:
+                    continue
             last_raw = await asyncio.to_thread(
-                database.get_last_notification_at, recipient["user_id"], kind
+                database.get_last_notification_at,
+                recipient["user_id"],
+                log_kind,
             )
             if not is_due(recipient.get("frequency"), now, _parse_datetime(last_raw)):
                 continue
@@ -291,10 +417,10 @@ async def send_due_notifications(bot) -> int:
             await asyncio.to_thread(
                 database.log_notification,
                 recipient["user_id"],
-                kind,
+                log_kind,
                 text,
                 now.strftime(DATETIME_FORMAT),
-                f"work_type={work_type}",
+                payload,
             )
             sent += 1
 

@@ -69,7 +69,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             int(time.time()),
         )
 
-    async def complete_onboarding(self, headers=None, name="Driver", work_type="taxi"):
+    async def complete_onboarding(
+        self, headers=None, name="Driver", work_type="taxi", plan_id=None
+    ):
         headers = headers or {"X-Telegram-Init-Data": self.init_data}
         await self.client.get("/api/profile", headers=headers)
         response = await self.client.post(
@@ -78,6 +80,17 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             json={"name": name, "work_type": work_type},
         )
         self.assertEqual(response.status, 200)
+        if plan_id:
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                conn.execute(
+                    """
+                    UPDATE user_subscriptions
+                    SET plan_id = ?, paid_until = ?
+                    WHERE user_id = ?
+                    """,
+                    (plan_id, int(time.time()) + 30 * 24 * 60 * 60, 123456),
+                )
+                conn.commit()
 
     async def asyncTearDown(self):
         await self.client.close()
@@ -95,7 +108,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             headers=headers,
         )
         self.assertEqual(response.status, 403)
-        await self.complete_onboarding(headers)
+        await self.complete_onboarding(headers, plan_id="premium")
         response = await self.client.get(
             "/api/dashboard?work_type=taxi&period=week",
             headers=headers,
@@ -114,7 +127,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dashboard_forecast_scopes_courier_data_to_current_user(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
-        await self.complete_onboarding(headers)
+        await self.complete_onboarding(headers, plan_id="premium")
         import database
 
         district = config.MOSCOW_DISTRICTS[0]
@@ -175,7 +188,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_driver_reports_expire_and_are_rate_limited(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
-        await self.complete_onboarding(headers)
+        await self.complete_onboarding(headers, plan_id="premium")
         district = config.MOSCOW_DISTRICTS[0]
         payload = {
             "work_type": "taxi",
@@ -241,7 +254,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pickup_delay_reports_are_courier_only_private_and_expire(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
-        await self.complete_onboarding(headers, work_type="courier")
+        await self.complete_onboarding(
+            headers, work_type="courier", plan_id="premium"
+        )
         district = config.MOSCOW_DISTRICTS[0]
         payload = {
             "work_type": "courier",
@@ -334,6 +349,74 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary_response.status, 200)
         summary = await summary_response.json()
         self.assertEqual(summary["active_reports"], 2)
+        self.assertIn("data_sources", summary)
+        self.assertTrue(summary["data_sources"])
+
+        users_response = await self.client.get(
+            "/api/admin/users?user_id=123456",
+            headers=admin_headers,
+        )
+        self.assertEqual(users_response.status, 200)
+        users = (await users_response.json())["users"]
+        self.assertEqual(len(users), 1)
+        self.assertEqual(users[0]["user_id"], 123456)
+        self.assertEqual(users[0]["directions"], ["taxi"])
+        self.assertNotIn("first_name", users[0])
+
+        invalid_search = await self.client.get(
+            "/api/admin/users?user_id=not-a-number",
+            headers=admin_headers,
+        )
+        self.assertEqual(invalid_search.status, 400)
+        denied_users = await self.client.get(
+            "/api/admin/users",
+            headers={"X-Telegram-Init-Data": self.init_data},
+        )
+        self.assertEqual(denied_users.status, 403)
+
+        blocked = await self.client.patch(
+            "/api/admin/users/123456",
+            headers=admin_headers,
+            json={"is_active": False, "reason": "Проверка доступа"},
+        )
+        self.assertEqual(blocked.status, 200)
+        self.assertEqual((await blocked.json())["is_active"], False)
+        self.assertEqual(
+            (await self.client.get("/api/profile", headers=headers)).status,
+            403,
+        )
+        self.assertFalse(
+            any(
+                item["user_id"] == 123456
+                for item in database.get_notification_recipients()
+            )
+        )
+
+        protected_admin = await self.client.patch(
+            f"/api/admin/users/{config.ADMIN_IDS[0]}",
+            headers=admin_headers,
+            json={"is_active": False, "reason": "Проверка"},
+        )
+        self.assertEqual(protected_admin.status, 400)
+        reactivated = await self.client.patch(
+            "/api/admin/users/123456",
+            headers=admin_headers,
+            json={"is_active": True, "reason": "Доступ восстановлен"},
+        )
+        self.assertEqual(reactivated.status, 200)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            actions = conn.execute(
+                """
+                SELECT was_active, is_active FROM user_admin_actions
+                WHERE user_id = ? ORDER BY id
+                """,
+                (123456,),
+            ).fetchall()
+        self.assertEqual(actions, [(1, 0), (0, 1)])
+        self.assertEqual(
+            len(database.export_user_data(123456)["account_admin_actions"]),
+            2,
+        )
 
         moderation_response = await self.client.patch(
             f"/api/admin/reports/{first['report_id']}",
@@ -606,12 +689,25 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             quality["courier"]["metrics"]["orders_per_hour"]["evaluated"], 1
         )
 
-    async def test_district_catalog_requires_an_active_trial_or_subscription(self):
+    async def test_district_catalog_requires_paid_map_entitlement(self):
         response = await self.client.get("/api/districts")
         self.assertEqual(response.status, 401)
 
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)
+        response = await self.client.get("/api/districts", headers=headers)
+        self.assertEqual(response.status, 402)
+
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            conn.execute(
+                """
+                UPDATE user_subscriptions
+                SET plan_id = 'premium', paid_until = ?
+                WHERE user_id = ?
+                """,
+                (int(time.time()) + 3600, 123456),
+            )
+            conn.commit()
         response = await self.client.get("/api/districts", headers=headers)
         self.assertEqual(response.status, 200)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
@@ -622,44 +718,29 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             132,
         )
 
-    async def test_trial_expires_once_and_blocks_paid_features(self):
+    async def test_free_plan_allows_basic_stats_and_gates_forecast(self):
         import database
 
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)
         access = database.get_subscription_access(123456)
-        self.assertEqual(access["status"], "trial")
-        self.assertEqual(
-            access["trial_expires_at"] - access["trial_started_at"],
-            subscriptions.TRIAL_SECONDS,
-        )
-
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            conn.execute(
-                "UPDATE user_subscriptions SET trial_expires_at = ? WHERE user_id = ?",
-                (int(time.time()) - 1, 123456),
-            )
-            conn.commit()
+        self.assertEqual(access["status"], "free")
+        self.assertEqual(access["plan_id"], "free")
+        self.assertTrue(access["active"])
         profile_response = await self.client.get("/api/profile", headers=headers)
         profile = await profile_response.json()
-        self.assertEqual(profile["subscription"]["status"], "expired")
-        self.assertFalse(profile["subscription"]["active"])
+        self.assertEqual(profile["subscription"]["status"], "free")
 
         dashboard_response = await self.client.get(
             "/api/dashboard?work_type=taxi&period=week",
             headers=headers,
         )
-        self.assertEqual(dashboard_response.status, 402)
+        self.assertEqual(dashboard_response.status, 200)
+        dashboard = await dashboard_response.json()
+        self.assertIsNone(dashboard["forecast"])
+        self.assertEqual(dashboard["district_groups"], [])
         districts_response = await self.client.get("/api/districts", headers=headers)
         self.assertEqual(districts_response.status, 402)
-
-        later_access = database.get_subscription_access(
-            123456, now=int(time.time()) + subscriptions.TRIAL_SECONDS
-        )
-        self.assertEqual(later_access["status"], "expired")
-        self.assertEqual(
-            later_access["trial_started_at"], access["trial_started_at"]
-        )
 
     async def test_news_feed_and_user_submission_require_moderation(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
@@ -1545,7 +1626,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_gamification_events_are_server_verified_and_idempotent(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
-        await self.complete_onboarding(headers)
+        await self.complete_onboarding(headers, plan_id="premium")
         response = await self.client.post(
             "/api/gamification/action",
             headers=headers,
@@ -1992,13 +2073,13 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(dashboard_response.status, 200)
 
-    async def test_yookassa_payment_requires_terms_and_creates_fixed_price_payment(self):
+    async def test_yookassa_payment_requires_terms_and_persists_selected_plan(self):
         import database
 
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)
         self.assertEqual(
-            database.get_subscription_access(123456)["status"], "trial"
+            database.get_subscription_access(123456)["status"], "free"
         )
 
         with patch("yookassa.is_configured", return_value=True), patch(
@@ -2022,7 +2103,15 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.post(
                 "/api/subscription/payment",
                 headers=headers,
-                json={"accept_terms": True},
+                json={"accept_terms": True, "plan_id": []},
+            )
+            self.assertEqual(response.status, 400)
+            create_payment.assert_not_called()
+
+            response = await self.client.post(
+                "/api/subscription/payment",
+                headers=headers,
+                json={"accept_terms": True, "plan_id": "premium"},
             )
 
         self.assertEqual(response.status, 200)
@@ -2033,11 +2122,54 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         create_payment.assert_called_once()
         self.assertEqual(create_payment.call_args.args[1], 123456)
+        self.assertEqual(create_payment.call_args.args[4], "premium")
         self.assertEqual(
             database.get_yookassa_payment(payment_response["payment_ref"])["status"],
             "pending",
         )
-        self.assertEqual(database.get_subscription_access(123456)["status"], "trial")
+        self.assertEqual(
+            database.get_yookassa_payment(payment_response["payment_ref"])["plan_id"],
+            "premium",
+        )
+        self.assertEqual(database.get_subscription_access(123456)["status"], "free")
+
+    async def test_active_subscription_cannot_switch_plans_before_expiry(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers, plan_id="premium")
+        with patch("yookassa.is_configured", return_value=True), patch(
+            "yookassa.create_subscription_payment"
+        ) as create_payment:
+            response = await self.client.post(
+                "/api/subscription/payment",
+                headers=headers,
+                json={"accept_terms": True, "plan_id": "pro"},
+            )
+
+        self.assertEqual(response.status, 409)
+        self.assertIn("current plan", (await response.text()).lower())
+        create_payment.assert_not_called()
+
+    async def test_active_legacy_subscription_can_extend_legacy_plan(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers, plan_id="legacy")
+        with patch("yookassa.is_configured", return_value=True), patch(
+            "yookassa.create_subscription_payment",
+            return_value={
+                "id": "yk-legacy-payment",
+                "status": "pending",
+                "confirmation": {
+                    "confirmation_url": "https://yookassa.example/legacy",
+                },
+            },
+        ) as create_payment:
+            response = await self.client.post(
+                "/api/subscription/payment",
+                headers=headers,
+                json={"accept_terms": True, "plan_id": "legacy"},
+            )
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(create_payment.call_args.args[4], "legacy")
 
     async def test_yookassa_replaces_expired_confirmation_link(self):
         import database
@@ -2171,12 +2303,13 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "id": "yk-one-time-1",
             "status": "succeeded",
             "paid": True,
-            "amount": {"value": "500.00", "currency": "RUB"},
+            "amount": {"value": "299.00", "currency": "RUB"},
             "currency": "RUB",
             "metadata": {
                 "payment_ref": (await response.json())["payment_ref"],
                 "user_id": "123456",
                 "purpose": "subscription",
+                "plan_id": "premium",
             },
             "payment_method": {"id": "pm-must-not-be-saved", "saved": True},
         }
@@ -2238,12 +2371,13 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "id": "yk-payment-2",
             "status": "succeeded",
             "paid": True,
-            "amount": {"value": "500.00", "currency": "RUB"},
+            "amount": {"value": "299.00", "currency": "RUB"},
             "currency": "RUB",
             "metadata": {
                 "payment_ref": payment_ref,
                 "user_id": "123456",
                 "purpose": "subscription",
+                "plan_id": "premium",
             },
             "payment_method": {"id": "pm-saved", "saved": True},
         }
@@ -2316,12 +2450,13 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "id": "yk-payment-3",
             "status": "succeeded",
             "paid": True,
-            "amount": {"value": "499.00", "currency": "RUB"},
+            "amount": {"value": "500.00", "currency": "RUB"},
             "currency": "RUB",
             "metadata": {
                 "payment_ref": payment_ref,
                 "user_id": "123456",
                 "purpose": "subscription",
+                "plan_id": "premium",
             },
         }
         with patch("yookassa.is_configured", return_value=True), patch(
@@ -2336,7 +2471,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(response.status, 502)
         access = database.get_subscription_access(123456)
-        self.assertEqual(access["status"], "trial")
+        self.assertEqual(access["status"], "free")
         self.assertEqual(access["paid_until"], 0)
 
     async def test_yookassa_renewal_is_not_charged_before_paid_period_ends(self):
@@ -2349,7 +2484,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             conn.execute(
                 """
                 UPDATE user_subscriptions
-                SET paid_until = ?, yookassa_payment_method_id = ?,
+                SET paid_until = ?, plan_id = 'legacy', yookassa_payment_method_id = ?,
                     auto_renew = 1
                 WHERE user_id = ?
                 """,
@@ -2376,6 +2511,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 "payment_ref": payment["payment_ref"],
                 "user_id": "123456",
                 "purpose": "subscription_renewal",
+                "plan_id": "legacy",
             },
         }
         self.assertTrue(database.update_yookassa_payment(
@@ -2412,7 +2548,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         html = await response.text()
         self.assertIn("MOVENTA", html)
-        self.assertIn("500 ₽", html)
+        self.assertIn("299 ₽", html)
+        self.assertIn("499 ₽", html)
+        self.assertIn('name="city_events"></label>', html)
         self.assertIn("ЮKassa", html)
         self.assertIn("продление вручную", html)
         self.assertNotIn("PremiumBot", html)
@@ -2464,11 +2602,26 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["avg_coefficient"], 1.7)
         self.assertEqual(len(database.get_stats_by_district(district)), 2)
 
-    async def test_yandex_maps_config_is_public_for_browser_loader(self):
+    async def test_yandex_maps_config_requires_map_entitlement(self):
         previous_api_key = config.YANDEX_MAPS_API_KEY
         config.YANDEX_MAPS_API_KEY = "browser-restricted-test-key"
         try:
-            response = await self.client.get("/api/map-config")
+            headers = {"X-Telegram-Init-Data": self.init_data}
+            await self.complete_onboarding(headers)
+            response = await self.client.get("/api/map-config", headers=headers)
+            self.assertEqual(response.status, 402)
+
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                conn.execute(
+                    """
+                    UPDATE user_subscriptions
+                    SET plan_id = 'premium', paid_until = ?
+                    WHERE user_id = ?
+                    """,
+                    (int(time.time()) + 30 * 24 * 60 * 60, 123456),
+                )
+                conn.commit()
+            response = await self.client.get("/api/map-config", headers=headers)
             self.assertEqual(response.status, 200)
             self.assertEqual(
                 (await response.json())["yandex_maps_api_key"],
@@ -2595,11 +2748,12 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_notification_preferences_validate_and_disable_document_reminders(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
-        await self.complete_onboarding(headers)
+        await self.complete_onboarding(headers, plan_id="pro")
         profile = await (
             await self.client.get("/api/profile", headers=headers)
         ).json()
         self.assertTrue(profile["notifications"]["financial_reminders"])
+        self.assertFalse(profile["notifications"]["city_events"])
         import database
 
         profile_data = database.get_driver_profile(123456)
@@ -2615,7 +2769,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "demand_changes": True,
             "promising_areas": False,
             "weather_changes": True,
-            "city_events": False,
+            "city_events": True,
             "traffic_events": True,
             "personal_recommendations": True,
             "financial_reminders": False,
@@ -2636,6 +2790,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             await self.client.get("/api/profile", headers=headers)
         ).json()
         self.assertFalse(saved["notifications"]["financial_reminders"])
+        self.assertTrue(saved["notifications"]["city_events"])
         self.assertEqual(saved["notifications"]["frequency"], "hourly")
         self.assertEqual(
             saved["notifications"]["watched_districts"],
@@ -2651,6 +2806,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             recipient["watched_districts"], [config.MOSCOW_DISTRICTS[0]]
         )
+
         legacy_payload = {
             key: value for key, value in payload.items()
             if key not in {"watched_districts", "work_start", "work_end"}
@@ -2698,6 +2854,24 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(invalid_hours.status, 400)
 
+    async def test_event_notification_deduplication_is_scoped_to_event_key(self):
+        import database
+
+        database.log_notification(
+            123456,
+            "city_events",
+            "Событие рядом",
+            "2026-01-07 12:00:00",
+            "event-key-1",
+        )
+
+        self.assertTrue(
+            database.notification_was_sent(123456, "city_events", "event-key-1")
+        )
+        self.assertFalse(
+            database.notification_was_sent(123456, "city_events", "event-key-2")
+        )
+
     async def test_notification_preferences_migrate_legacy_sqlite_schema(self):
         import database
 
@@ -2719,15 +2893,22 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                         quiet_end TEXT NOT NULL DEFAULT ''
                     )
                 """)
+                conn.execute(
+                    "INSERT INTO notification_preferences (user_id, city_events) "
+                    "VALUES (123456, 1)"
+                )
+                conn.execute("PRAGMA user_version = 0")
         database.init_db()
         preferences = database.get_notification_preferences(123456)
+        self.assertFalse(preferences["city_events"])
+        self.assertFalse(database.get_notification_preferences(654321)["city_events"])
         self.assertEqual(preferences["watched_districts"], [])
         self.assertEqual(preferences["work_start"], "")
         self.assertEqual(preferences["work_end"], "")
 
     async def test_weather_endpoint_marks_real_source_status(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
-        await self.complete_onboarding(headers)
+        await self.complete_onboarding(headers, plan_id="premium")
         with patch(
             "mini_app.weather.get_weather",
             return_value={
@@ -2824,7 +3005,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_submission_validates_district_and_saves_for_verified_user(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
-        await self.complete_onboarding(headers)
+        await self.complete_onboarding(headers, plan_id="premium")
         response = await self.client.post(
             "/api/coefficients",
             headers=headers,
@@ -2850,7 +3031,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_shift_submission_and_period_totals(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
-        await self.complete_onboarding(headers)
+        await self.complete_onboarding(headers, plan_id="pro")
         payload = {
             "work_type": "taxi",
             "district": config.MOSCOW_DISTRICTS[0],
@@ -3055,7 +3236,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_successful_authenticated_api_request_records_activity(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
-        await self.complete_onboarding(headers)
+        await self.complete_onboarding(headers, plan_id="premium")
 
         with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
             conn.execute(
@@ -3072,7 +3253,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_courier_shift_stores_start_time_and_profile_transport(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
-        await self.complete_onboarding(headers, work_type="courier")
+        await self.complete_onboarding(
+            headers, work_type="courier", plan_id="pro"
+        )
         import database
 
         profile = database.get_driver_profile(123456, "courier")

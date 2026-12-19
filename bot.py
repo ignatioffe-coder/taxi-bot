@@ -270,6 +270,7 @@ async def yookassa_renewal_loop():
                                 user_id,
                                 payment["payment_method_id"],
                                 payment["idempotence_key"],
+                                payment["plan_id"],
                             )
                             updated = await asyncio.to_thread(
                                 database.update_yookassa_payment,

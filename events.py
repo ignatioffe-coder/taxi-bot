@@ -13,6 +13,7 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import config
 from external_factors import haversine_km
 
 EVENTS_PATH = Path(__file__).resolve().parent / "static" / "events.json"
@@ -44,26 +45,37 @@ def load_events(path: Path | None = None) -> list[dict]:
 
 def _parse_moment(value) -> datetime | None:
     if isinstance(value, datetime):
-        return value.replace(tzinfo=None)
-    if not value:
+        parsed = value
+    elif not value:
         return None
-    try:
-        parsed = datetime.fromisoformat(
-            str(value).replace("Z", "+00:00")  # noqa: FURB162 - совместимость с 3.9/3.10
-        )
-    except (TypeError, ValueError):
-        return None
+    else:
+        try:
+            parsed = datetime.fromisoformat(
+                str(value).replace("Z", "+00:00")  # noqa: FURB162 - совместимость с 3.9/3.10
+            )
+        except (TypeError, ValueError):
+            return None
     if parsed.tzinfo is not None:
-        parsed = parsed.astimezone().replace(tzinfo=None)
+        return parsed.astimezone(config.MOSCOW_TZ).replace(tzinfo=None)
     return parsed
+
+
+def event_window(event: dict) -> tuple[datetime | None, datetime | None]:
+    """Return event start and end in the Moscow wall-clock used by the app."""
+    start = _parse_moment(event.get("start"))
+    if start is None:
+        return None, None
+    end = _parse_moment(event.get("end")) or (start + timedelta(hours=3))
+    return start, end
 
 
 def _event_weight(event: dict, now: datetime) -> float:
     """0..1 — насколько событие актуально прямо сейчас."""
-    start = _parse_moment(event.get("start"))
+    start, end = event_window(event)
     if start is None:
         return 0.0
-    end = _parse_moment(event.get("end")) or (start + timedelta(hours=3))
+    if end is None:
+        return 0.0
 
     if now < start - timedelta(hours=LEAD_HOURS):
         return 0.0

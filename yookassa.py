@@ -60,14 +60,18 @@ def create_subscription_payment(
     user_id: int,
     return_url: str,
     idempotence_key: str,
+    plan_id: str = "legacy",
 ) -> dict:
+    price = subscriptions.plan_price(plan_id)
+    if price <= 0:
+        raise ValueError("A paid subscription plan is required")
     return _request(
         "POST",
         "/payments",
         idempotence_key=idempotence_key,
         payload={
             "amount": {
-                "value": f"{subscriptions.MONTHLY_PRICE_RUB:.2f}",
+                "value": f"{price:.2f}",
                 "currency": "RUB",
             },
             "capture": True,
@@ -78,6 +82,7 @@ def create_subscription_payment(
                 "payment_ref": payment_ref,
                 "user_id": str(user_id),
                 "purpose": "subscription",
+                "plan_id": plan_id,
             },
         },
     )
@@ -88,14 +93,18 @@ def create_recurring_payment(
     user_id: int,
     payment_method_id: str,
     idempotence_key: str,
+    plan_id: str = "legacy",
 ) -> dict:
+    price = subscriptions.plan_price(plan_id)
+    if price <= 0:
+        raise ValueError("A paid subscription plan is required")
     return _request(
         "POST",
         "/payments",
         idempotence_key=idempotence_key,
         payload={
             "amount": {
-                "value": f"{subscriptions.MONTHLY_PRICE_RUB:.2f}",
+                "value": f"{price:.2f}",
                 "currency": "RUB",
             },
             "capture": True,
@@ -105,6 +114,7 @@ def create_recurring_payment(
                 "payment_ref": payment_ref,
                 "user_id": str(user_id),
                 "purpose": "subscription_renewal",
+                "plan_id": plan_id,
             },
         },
     )

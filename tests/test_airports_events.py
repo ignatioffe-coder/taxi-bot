@@ -109,6 +109,10 @@ class EventImpactTests(unittest.TestCase):
             self.assertLessEqual(event["attendance_min"], event["attendance"])
             self.assertLessEqual(event["attendance"], event["attendance_max"])
 
+    def test_timezone_aware_event_times_are_normalized_to_moscow(self):
+        parsed = events._parse_moment("2026-01-07T12:00:00+03:00")
+        self.assertEqual(parsed, datetime(2026, 1, 7, 12, 0))
+
 
 class LocationFactorIntegrationTests(unittest.TestCase):
     def _taxi_inputs(self):

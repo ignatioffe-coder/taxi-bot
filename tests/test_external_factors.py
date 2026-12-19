@@ -1,6 +1,9 @@
+import json
 import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("BOT_TOKEN", "test-bot-token")
@@ -342,6 +345,56 @@ class LiveFactorsTests(unittest.TestCase):
         self.assertIn("Тверской", density)
         scores = external_factors.poi_scores(density)
         self.assertGreater(scores["Тверской"], scores["Арбат"])
+
+    def test_data_source_status_reports_configuration_and_snapshot_age(self):
+        now = datetime(2026, 12, 19, 12, 0)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            poi_path = root / "poi.json"
+            centers_path = root / "centers.json"
+            events_path = root / "events.json"
+            community_path = root / "community.json"
+            poi_path.write_text(json.dumps({
+                "generated_at": "2026-11-12T22:19:52+00:00",
+                "districts": {"Тверской": {}},
+            }), encoding="utf-8")
+            centers_path.write_text(json.dumps({
+                "districts": {"Тверской": {"lat": 55.76, "lon": 37.61}},
+            }), encoding="utf-8")
+            events_path.write_text(json.dumps({
+                "events": [{
+                    "title": "Прошедшее событие",
+                    "start": "2026-11-14T20:00:00+03:00",
+                    "end": "2026-11-14T23:00:00+03:00",
+                    "source_checked_at": "2026-11-14",
+                }],
+            }), encoding="utf-8")
+            community_path.write_text(json.dumps({
+                "date_from": "01.11.2026",
+                "date_to": "23.11.2026",
+            }), encoding="utf-8")
+            with (
+                patch.object(external_factors, "POI_PATH", poi_path),
+                patch.object(external_factors, "DISTRICT_CENTERS_PATH", centers_path),
+                patch.object(external_factors, "COMMUNITY_SIGNALS_PATH", community_path),
+                patch("events.EVENTS_PATH", events_path),
+                patch("airports.FLIGHTS_API_URL", ""),
+                patch.object(config, "TOMTOM_TRAFFIC_API_KEY", ""),
+                patch("requests.get", side_effect=AssertionError("network call")),
+            ):
+                status = external_factors.get_data_source_status(now)
+
+        by_name = {source["name"]: source for source in status}
+        self.assertEqual(by_name["Расписание прилётов"]["status"], "Не настроено")
+        self.assertEqual(by_name["Пробки · TomTom"]["status"], "Не настроен")
+        self.assertIn("36 дн.", by_name["Плотность точек · OpenStreetMap"]["details"])
+        self.assertEqual(
+            by_name["Городские события"]["status"], "Нет актуальных событий"
+        )
+        self.assertIn(
+            "Возраст данных: 26 дн.",
+            by_name["Сигналы сообщества"]["details"],
+        )
 
 
 if __name__ == "__main__":
