@@ -65,13 +65,34 @@
   let newsCategory = "";
   let currentPartnerRegister = null;
 
+  function updateAppViewportHeight() {
+    const visualHeight = window.visualViewport && window.visualViewport.height;
+    const telegramHeight = tg && tg.viewportHeight;
+    const height = visualHeight || telegramHeight || window.innerHeight;
+    if (height > 0) {
+      document.documentElement.style.setProperty(
+        "--app-viewport-height",
+        `${Math.round(height)}px`,
+      );
+    }
+  }
+
+  updateAppViewportHeight();
+  window.addEventListener("resize", updateAppViewportHeight);
+  window.addEventListener("orientationchange", updateAppViewportHeight);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", updateAppViewportHeight);
+  }
+
   if (tg) {
     tg.ready();
     tg.expand();
+    updateAppViewportHeight();
     if (tg.setHeaderColor) tg.setHeaderColor("#11151b");
     if (tg.setBackgroundColor) tg.setBackgroundColor("#11151b");
     if (tg.onEvent) {
       tg.onEvent("viewportChanged", () => {
+        updateAppViewportHeight();
         fitCoefficientMapToViewportIfResized();
       });
     }
