@@ -587,15 +587,25 @@ body.has-active-shift .toast { bottom: calc(122px + env(safe-area-inset-bottom))
     .subscription-consent { min-height: 44px; align-items: center; font-size: 12px; }
     .onboarding-options label { min-height: 52px; font-size: 14px; }
     .profile-section-summary { min-height: 48px; }
-    .profile-documents > summary { min-height: 52px; }
+    .profile-documents > summary { min-height: 52px; gap: 8px; }
     .profile-documents > summary small { font-size: 10px; }
     .profile-documents > summary strong,
     .profile-section-summary strong { font-size: 14px; }
+    .profile-documents > summary strong,
+    .profile-documents .small-label {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .profile-documents .small-label { line-height: 1.45; }
     .shift-title { font-size: 13px; }
     .map-legend { gap: 5px 9px; }
     .map-legend span { white-space: normal; }
     #news-category-filter { display: flex; width: 100%; flex-wrap: wrap; }
     #news-category-filter .horizon-button { flex: 1 1 auto; }
+  }
+
+  @media (max-width: 420px) {
+    #shift-form .form-row { grid-template-columns: minmax(0, 1fr); }
   }
 
   @media (max-width: 380px) {

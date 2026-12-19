@@ -279,6 +279,25 @@
     }
   }
 
+  function subscriptionPaymentConflictMessage(responseText) {
+    const messages = {
+      "Your subscription is already active":
+        "По данным сервера, подписка уже активна. Обнови профиль и проверь срок действия тарифа.",
+      "Subscription is already active with auto-renewal":
+        "Автопродление уже включено. Управляй подпиской в профиле.",
+      "A pending payment already exists for another plan":
+        "Уже создан неоплаченный счёт на другой тариф. Заверши его или дождись истечения, затем повтори попытку.",
+      "A pending payment already exists with another promo code":
+        "Уже создан неоплаченный счёт с другим промокодом. Заверши его или дождись истечения, затем повтори попытку.",
+      "An active subscription can only be extended on its current plan":
+        "Активную подписку можно продлить только на текущем тарифе.",
+      "Платёж уже выполнен. Обнови профиль.":
+        "Платёж уже прошёл. Обнови профиль, чтобы проверить доступ.",
+    };
+    return messages[responseText.trim()]
+      || "Не удалось создать счёт из-за текущего состояния подписки. Обнови профиль и попробуй снова.";
+  }
+
   async function api(path, options = {}) {
     if (!hasTelegramAuth) {
       const error = new Error("Telegram authorization is required");
@@ -290,6 +309,9 @@
       headers: { ...headers, ...(options.headers || {}) },
     });
     if (!response.ok) {
+      const paymentConflict = response.status === 409
+        && path === "/api/subscription/payment";
+      const responseText = paymentConflict ? await response.text() : "";
       const error = new Error(
         response.status === 400
           ? "Проверь данные и обязательные поля."
@@ -303,8 +325,10 @@
             ? "Дождись окончания оплаченного периода, прежде чем удалять данные."
           : response.status === 409 && path === "/api/subscription/cancel-renewal"
             ? "Автопродление уже отключено."
+          : paymentConflict
+            ? subscriptionPaymentConflictMessage(responseText)
           : response.status === 409
-            ? "Подписка уже активна."
+            ? "Не удалось выполнить действие из-за текущего состояния аккаунта."
           : "Сервис временно недоступен. Попробуй ещё раз.",
       );
       error.status = response.status;
