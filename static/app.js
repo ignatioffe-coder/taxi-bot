@@ -130,6 +130,14 @@
     return plans;
   }
 
+  function hasPlanFeature(feature) {
+    return Boolean(
+      currentSubscription
+      && Array.isArray(currentSubscription.features)
+      && currentSubscription.features.includes(feature)
+    );
+  }
+
   function renderSubscriptionPlans(access) {
     const container = $("subscription-plans");
     container.replaceChildren();
@@ -307,6 +315,7 @@
   }
 
   async function loadMapResources() {
+    if (!hasPlanFeature("map")) return;
     try {
       const [centersResponse, boundariesResponse, mapConfigResponse] = await Promise.all([
         fetch("/static/district-centers.json"),
@@ -336,6 +345,7 @@
   }
 
   async function refreshMarketStats() {
+    if (!hasPlanFeature("map")) return;
     const query = new URLSearchParams({ work_type: workType });
     const response = await api(`/api/districts?${query}`, { cache: "no-store" });
     const data = await response.json();
@@ -343,6 +353,10 @@
   }
 
   async function loadDriverReports() {
+    if (!hasPlanFeature("observations")) {
+      renderDriverReports([]);
+      return;
+    }
     const query = new URLSearchParams({ work_type: workType });
     const response = await api(`/api/reports?${query}`, { cache: "no-store" });
     const data = await response.json();
@@ -350,6 +364,12 @@
   }
 
   async function loadCityWeather() {
+    if (!hasPlanFeature("weather")) {
+      const badge = $("city-weather");
+      badge.textContent = "Погода · Premium";
+      badge.classList.add("unavailable");
+      return;
+    }
     const data = await (await api("/api/weather", { cache: "no-store" })).json();
     // Если прогноз уже показал погоду из Open-Meteo, не перетираем её
     if (forecastWeatherApplied) return;
@@ -1378,6 +1398,10 @@
   }
 
   function setView(view) {
+    if (view === "districts" && !hasPlanFeature("map")) {
+      showSubscriptionScreen(currentSubscription);
+      return;
+    }
     document.querySelector(".app-shell").dataset.activeView = view;
     document.querySelectorAll(".view").forEach((section) => {
       section.classList.toggle("active", section.id === `view-${view}`);
@@ -1992,8 +2016,38 @@
 
   function renderRecommendations(forecast) {
     const container = $("recommendations");
+    if (!forecast) {
+      currentForecast = null;
+      $("horizon-switch").hidden = true;
+      $("forecast-chip").hidden = true;
+      $("forecast-eyebrow").textContent = "РАСШИРЕННЫЙ ПРОГНОЗ";
+      $("forecast-title").textContent = "Спрос по районам";
+      $("forecast-note").textContent =
+        "Базовая статистика доступна бесплатно. Прогноз, карта и наблюдения входят в Premium и Pro.";
+      $("open-all-districts").hidden = true;
+      $("after-delivery").hidden = true;
+      $("pickup-delay-panel").hidden = true;
+      container.replaceChildren();
+      const card = document.createElement("article");
+      card.className = "forecast-upgrade-card";
+      const title = document.createElement("strong");
+      title.textContent = "Узнавай, где выше спрос";
+      const description = document.createElement("p");
+      description.textContent =
+        "Открой тариф Premium или Pro, чтобы смотреть прогноз и коэффициенты по районам.";
+      const action = document.createElement("button");
+      action.className = "primary-button";
+      action.type = "button";
+      action.textContent = "Смотреть тарифы";
+      action.addEventListener("click", () => showSubscriptionScreen(currentSubscription));
+      card.append(title, description, action);
+      container.appendChild(card);
+      return;
+    }
+
     const items = forecast.items || [];
     currentForecast = forecast;
+    $("open-all-districts").hidden = false;
     updateWeatherBadge(forecast.weather);
     const hasHorizons = items.some((item) => item.horizons);
     $("horizon-switch").hidden = !hasHorizons;
@@ -4284,7 +4338,10 @@
   }
   const refreshVisibleMarketStats = () => {
     if (hasTelegramAuth && !document.hidden) {
-      Promise.all([refreshMarketStats(), loadDriverReports()]).catch(showError);
+      const refreshes = [];
+      if (hasPlanFeature("map")) refreshes.push(refreshMarketStats());
+      if (hasPlanFeature("observations")) refreshes.push(loadDriverReports());
+      if (refreshes.length) Promise.all(refreshes).catch(showError);
     }
   };
   window.setInterval(refreshVisibleMarketStats, 60_000);
