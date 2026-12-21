@@ -2780,7 +2780,7 @@
     const form = $("profile-form");
     const profileFields = [
       "work_type", "vehicle_type", "vehicle_make", "vehicle_model", "city", "vehicle_year",
-      "fuel_type", "weekly_income_goal", "medical_book_expiry", "license_expiry",
+      "fuel_type", "base_bonus_level", "weekly_income_goal", "medical_book_expiry", "license_expiry",
       "osago_expiry", "inspection_expiry", "taxi_permit_expiry",
     ];
     profileFields.forEach((field) => {
@@ -4222,6 +4222,7 @@
     const payload = {
       work_type: value("work_type"),
       vehicle_type: value("vehicle_type"),
+      base_bonus_level: value("base_bonus_level"),
       vehicle_make: value("vehicle_make"),
       vehicle_model: value("vehicle_model"),
       city: value("city"),

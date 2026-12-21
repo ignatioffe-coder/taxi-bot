@@ -542,6 +542,17 @@
         <div class="form-heading"><span class="form-icon">◉</span><div><p class="eyebrow">О ТЕБЕ</p><h3>Работа и транспорт</h3></div></div>
         <label for="profile-work-type">Основной вид работы</label>
         <select id="profile-work-type" name="work_type"><option value="taxi">Такси</option><option value="courier">Курьер</option></select>
+        <div class="field">
+          <label for="base-bonus-level">Уровень базовой доплаты</label>
+          <select id="base-bonus-level" name="base_bonus_level">
+            <option value="">Не указан</option>
+            <option value="bronze">Бронза · 10%</option>
+            <option value="silver">Серебро · 15%</option>
+            <option value="gold">Золото · 20%</option>
+            <option value="platinum">Платинум · 25%</option>
+          </select>
+          <small class="field-hint">Нужен, чтобы отделять базовую доплату от повышенного спроса.</small>
+        </div>
         <div class="form-row">
           <div class="field"><label for="vehicle-type">Транспорт</label><select id="vehicle-type" name="vehicle_type"><option value="">Не указывать</option><option value="car">Автомобиль</option><option value="motorcycle">Мотоцикл</option><option value="bicycle">Велосипед</option><option value="scooter">Самокат</option><option value="foot">Пешком</option><option value="other">Другое</option></select></div>
           <div class="field"><label for="fuel-type">Топливо</label><select id="fuel-type" name="fuel_type"><option value="">Не указывать</option><option value="petrol">Бензин</option><option value="diesel">Дизель</option><option value="electric">Электро</option><option value="hybrid">Гибрид</option><option value="other">Другое</option></select></div>

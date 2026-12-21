@@ -173,9 +173,11 @@ def _order_confirmation_text(parsed: dict) -> str:
             + (f" ({percent:g}%)" if percent is not None else "")
         )
     elif parsed.get("unidentified_bonus_amount_kopeks") is not None:
+        percent = parsed.get("unidentified_bonus_percent")
         lines.append(
             "Доплата неопределённого типа: "
             + _ruble_text(parsed["unidentified_bonus_amount_kopeks"])
+            + (f" ({percent:g}%)" if percent is not None else "")
         )
     if parsed.get("paid_delivery_kopeks") is not None:
         lines.append(
@@ -356,6 +358,16 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     work_type = await asyncio.to_thread(database.get_active_work_profile, user.id)
     if work_type not in {"taxi", "courier"}:
         work_type = "taxi"
+    profile = await asyncio.to_thread(
+        database.get_driver_profile,
+        user.id,
+        work_type,
+    )
+    parsed = await asyncio.to_thread(
+        screenshot_orders.classify_bonus_for_profile,
+        parsed,
+        profile.get("base_bonus_level"),
+    )
     image_hash = screenshot_orders.sha256_images(image_bytes_list)
     duplicate = await asyncio.to_thread(
         database.find_work_order_duplicate,

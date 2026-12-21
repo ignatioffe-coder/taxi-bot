@@ -71,10 +71,9 @@ class ScreenshotOrderParserTests(unittest.TestCase):
         self.assertEqual(parsed["gross_payment_amount_kopeks"], 11100)
         self.assertEqual(parsed["paid_delivery_kopeks"], 11900)
         self.assertEqual(parsed["base_cost_kopeks"], 9250)
-        self.assertEqual(parsed["base_level_bonus_percent"], 20.0)
-        self.assertEqual(parsed["base_level_bonus_amount_kopeks"], 1850)
-        self.assertEqual(parsed["user_level_at_order"], "Золото")
-        self.assertIsNone(parsed["unidentified_bonus_amount_kopeks"])
+        self.assertEqual(parsed["unidentified_bonus_percent"], 20.0)
+        self.assertEqual(parsed["unidentified_bonus_amount_kopeks"], 1850)
+        self.assertIsNone(parsed["base_level_bonus_amount_kopeks"])
         self.assertEqual(parsed["high_demand_bonus_amount_kopeks"], None)
         self.assertEqual(parsed["distance_km"], 1.0)
         self.assertEqual(parsed["weight_kg"], 0.3)
@@ -99,7 +98,7 @@ class ScreenshotOrderParserTests(unittest.TestCase):
         self.assertEqual(parsed["high_demand_bonus_percent"], 30.0)
         self.assertEqual(parsed["high_demand_bonus_amount_kopeks"], 3000)
         self.assertEqual(parsed["total_bonus_amount_kopeks"], 4850)
-        self.assertEqual(parsed["user_level_at_order"], "Золото")
+        self.assertIsNone(parsed["user_level_at_order"])
         self.assertEqual(parsed["started_at"], "2026-12-19 10:15:00")
         self.assertEqual(parsed["completed_at"], "2026-12-19 10:45:00")
 
@@ -131,10 +130,9 @@ class ScreenshotOrderParserTests(unittest.TestCase):
         self.assertEqual(parsed["paid_delivery_kopeks"], 11900)
         self.assertEqual(parsed["gross_payment_amount_kopeks"], 11100)
         self.assertEqual(parsed["base_cost_kopeks"], 9250)
-        self.assertEqual(parsed["base_level_bonus_percent"], 20.0)
-        self.assertEqual(parsed["base_level_bonus_amount_kopeks"], 1850)
-        self.assertEqual(parsed["user_level_at_order"], "Золото")
-        self.assertIsNone(parsed["unidentified_bonus_amount_kopeks"])
+        self.assertEqual(parsed["unidentified_bonus_percent"], 20.0)
+        self.assertEqual(parsed["unidentified_bonus_amount_kopeks"], 1850)
+        self.assertIsNone(parsed["base_level_bonus_amount_kopeks"])
         self.assertIsNone(parsed["high_demand_bonus_amount_kopeks"])
         self.assertEqual(parsed["distance_km"], 1.0)
         self.assertEqual(parsed["weight_kg"], 0.3)
@@ -167,25 +165,59 @@ class ScreenshotOrderParserTests(unittest.TestCase):
         self.assertEqual(parsed["started_at"], "2026-12-20 21:58:00")
         self.assertEqual(parsed["completed_at"], "2026-12-20 22:19:00")
         self.assertEqual(parsed["gross_payment_amount_kopeks"], 11100)
-        self.assertEqual(parsed["base_level_bonus_percent"], 20.0)
-        self.assertEqual(parsed["base_level_bonus_amount_kopeks"], 1850)
+        self.assertEqual(parsed["unidentified_bonus_percent"], 20.0)
+        self.assertEqual(parsed["unidentified_bonus_amount_kopeks"], 1850)
 
-    def test_maps_known_base_bonus_levels_without_reclassifying_demand_bonus(self):
+    def test_splits_total_bonus_using_profile_base_level(self):
         expected_levels = {
-            10: "Бронза",
-            15: "Серебро",
-            20: "Золото",
-            25: "Платинум",
+            "bronze": (10, "Бронза"),
+            "silver": (15, "Серебро"),
+            "gold": (20, "Золото"),
+            "platinum": (25, "Платинум"),
         }
-        for percent, level in expected_levels.items():
-            with self.subTest(percent=percent):
-                parsed = screenshot_orders.parse_order_text(
-                    f"Оплата за заказ: 100 ₽\nДоплата {percent}%: 10 ₽"
+        for level_key, (base_percent, level_title) in expected_levels.items():
+            with self.subTest(level=level_key):
+                parsed = screenshot_orders.classify_bonus_for_profile(
+                    screenshot_orders.parse_order_text(
+                        "Стоимость заказа: 100 ₽\nДоплата 25%: 25 ₽"
+                    ),
+                    level_key,
                 )
-                self.assertEqual(parsed["base_level_bonus_percent"], percent)
-                self.assertEqual(parsed["base_level_bonus_amount_kopeks"], 1000)
-                self.assertEqual(parsed["user_level_at_order"], level)
+                self.assertEqual(parsed["base_level_bonus_percent"], base_percent)
+                self.assertEqual(
+                    parsed["high_demand_bonus_percent"],
+                    25 - base_percent,
+                )
+                self.assertEqual(
+                    parsed["base_level_bonus_amount_kopeks"],
+                    base_percent * 100,
+                )
+                self.assertEqual(
+                    parsed["high_demand_bonus_amount_kopeks"],
+                    (25 - base_percent) * 100,
+                )
+                self.assertEqual(parsed["user_level_at_order"], level_title)
                 self.assertIsNone(parsed["unidentified_bonus_amount_kopeks"])
+
+    def test_unknown_level_and_explicit_demand_are_not_misclassified(self):
+        unknown = screenshot_orders.classify_bonus_for_profile(
+            screenshot_orders.parse_order_text(
+                "Оплата за заказ: 100 ₽\nДоплата 25%: 25 ₽"
+            ),
+            "",
+        )
+        self.assertEqual(unknown["unidentified_bonus_percent"], 25)
+        self.assertIsNone(unknown["base_level_bonus_percent"])
+
+        under_base = screenshot_orders.classify_bonus_for_profile(
+            screenshot_orders.parse_order_text(
+                "Оплата за заказ: 100 ₽\nДоплата 15%: 15 ₽"
+            ),
+            "gold",
+        )
+        self.assertEqual(under_base["unidentified_bonus_percent"], 15)
+        self.assertEqual(under_base["user_level_at_order"], "Золото")
+        self.assertIsNone(under_base["high_demand_bonus_percent"])
 
         demand = screenshot_orders.parse_order_text(
             "Оплата за заказ: 100 ₽\nДоплата за повышенный спрос 20%: 10 ₽"
@@ -213,11 +245,15 @@ class ScreenshotOrderParserTests(unittest.TestCase):
             Завершение: 2026.12.20 10:15
             """
         )
-        merged = screenshot_orders.merge_order_parses([top, bottom])
+        merged = screenshot_orders.classify_bonus_for_profile(
+            screenshot_orders.merge_order_parses([top, bottom]),
+            "bronze",
+        )
         self.assertEqual(merged["origin_address"], "улица Ленина, 10")
         self.assertEqual(merged["external_order_number"], "TEST-100")
         self.assertEqual(merged["gross_payment_amount_kopeks"], 11100)
-        self.assertEqual(merged["base_level_bonus_amount_kopeks"], 1850)
+        self.assertEqual(merged["base_level_bonus_amount_kopeks"], 925)
+        self.assertEqual(merged["high_demand_bonus_amount_kopeks"], 925)
         self.assertEqual(merged["total_bonus_amount_kopeks"], 1850)
 
     def test_conflicting_order_values_require_confirmation(self):
@@ -293,6 +329,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             Доплата 20%: 18,50 ₽
             """
         )
+        parsed = screenshot_orders.classify_bonus_for_profile(parsed, "bronze")
         candidate = await asyncio.to_thread(
             database.create_work_order_candidate,
             123456,
@@ -325,7 +362,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         payload = await response.json()
         self.assertEqual(payload["summary"]["order_count"], 1)
         self.assertEqual(payload["summary"]["gross_payment_kopeks"], 11100)
-        self.assertEqual(payload["summary"]["base_bonus_kopeks"], 1850)
+        self.assertEqual(payload["summary"]["base_bonus_kopeks"], 925)
+        self.assertEqual(payload["summary"]["high_demand_bonus_kopeks"], 925)
+        self.assertEqual(payload["summary"]["unidentified_bonus_kopeks"], 0)
         self.assertEqual(len(payload["orders"]), 1)
 
     async def test_screenshot_order_income_is_added_on_upload_day(self):
@@ -3263,6 +3302,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         profile = await response.json()
         self.assertEqual(profile["work_type"], "taxi")
+        self.assertEqual(profile["base_bonus_level"], "")
         self.assertTrue(profile["reminders_enabled"])
         self.assertFalse(profile["onboarding_complete"])
         await self.complete_onboarding(headers, name="Анна", work_type="courier")
@@ -3275,6 +3315,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         payload = {
             "work_type": "courier",
             "vehicle_type": "bicycle",
+            "base_bonus_level": "gold",
             "vehicle_make": "Test",
             "vehicle_model": "Bike",
             "city": "Москва",
@@ -3298,6 +3339,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["work_type"], "courier")
         self.assertEqual(saved["medical_book_expiry"], expiry_week)
         self.assertEqual(saved["weekly_income_goal"], 45000)
+        self.assertEqual(saved["base_bonus_level"], "gold")
 
         due = database.get_due_document_reminders(today)
         self.assertEqual({reminder["days_left"] for reminder in due}, {0, 1, 7})
@@ -3334,6 +3376,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         courier_profile = {
             "work_type": "courier",
             "vehicle_type": "bicycle",
+            "base_bonus_level": "silver",
             "vehicle_make": "Test",
             "vehicle_model": "Bike",
             "city": "Москва",
@@ -3367,7 +3410,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             )
         ).json()
         self.assertEqual(taxi["vehicle_type"], "")
+        self.assertEqual(taxi["base_bonus_level"], "")
         self.assertEqual(courier["vehicle_type"], "bicycle")
+        self.assertEqual(courier["base_bonus_level"], "silver")
         self.assertEqual(courier["weekly_income_goal"], 25000)
 
     async def test_notification_preferences_validate_and_disable_document_reminders(self):
@@ -3596,6 +3641,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         profile = database.get_driver_profile(123456, "courier")
         self.assertEqual(profile["vehicle_type"], "bicycle")
         self.assertEqual(profile["vehicle_make"], "Example")
+        self.assertEqual(profile["base_bonus_level"], "")
 
     async def test_profile_rejects_invalid_document_dates_and_flags(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
@@ -3603,6 +3649,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         payload = {
             "work_type": "taxi",
             "vehicle_type": "",
+            "base_bonus_level": "",
             "vehicle_make": "",
             "vehicle_model": "",
             "city": "",
@@ -3621,6 +3668,12 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status, 400)
         payload["medical_book_expiry"] = ""
+        payload["reminders_enabled"] = True
+        payload["base_bonus_level"] = "diamond"
+        response = await self.client.put(
+            "/api/profile", headers=headers, json=payload
+        )
+        self.assertEqual(response.status, 400)
         payload["reminders_enabled"] = 1
         response = await self.client.put(
             "/api/profile", headers=headers, json=payload

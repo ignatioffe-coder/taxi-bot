@@ -31,6 +31,7 @@ WEATHER_OPTIONS = {"", "Ясно", "Облачно", "Дождь", "Снег", "
 WORK_TYPES = {"taxi", "courier"}
 VEHICLE_TYPES = {"", "car", "motorcycle", "bicycle", "scooter", "foot", "other"}
 FUEL_TYPES = {"", "petrol", "diesel", "electric", "hybrid", "other"}
+BASE_BONUS_LEVELS = {"", "bronze", "silver", "gold", "platinum"}
 PERIODS = {"day", "week", "month"}
 REPORT_CATEGORIES = {
     "taxi": {
@@ -1000,7 +1001,8 @@ def _profile_response(
 ) -> dict:
     fields = (
         "work_type", "vehicle_type", "vehicle_make", "vehicle_model", "city",
-        "vehicle_year", "fuel_type", "weekly_income_goal", "reminders_enabled",
+        "base_bonus_level", "vehicle_year", "fuel_type", "weekly_income_goal",
+        "reminders_enabled",
         *database.DOCUMENT_FIELDS,
     )
     result = {}
@@ -1903,7 +1905,8 @@ async def save_profile(request: web.Request) -> web.Response:
 
     required_fields = {
         "work_type", "vehicle_type", "vehicle_make", "vehicle_model", "city",
-        "vehicle_year", "fuel_type", "weekly_income_goal", "reminders_enabled",
+        "base_bonus_level", "vehicle_year", "fuel_type", "weekly_income_goal",
+        "reminders_enabled",
         *database.DOCUMENT_FIELDS,
     }
     if set(payload) != required_fields:
@@ -1926,12 +1929,18 @@ async def save_profile(request: web.Request) -> web.Response:
         or payload["fuel_type"] not in FUEL_TYPES
     ):
         raise web.HTTPBadRequest(text="Choose a supported fuel type")
+    if (
+        not isinstance(payload["base_bonus_level"], str)
+        or payload["base_bonus_level"] not in BASE_BONUS_LEVELS
+    ):
+        raise web.HTTPBadRequest(text="Choose a supported base bonus level")
     if not isinstance(payload["reminders_enabled"], bool):
         raise web.HTTPBadRequest(text="reminders_enabled must be true or false")
 
     profile = {
         "work_type": payload["work_type"],
         "vehicle_type": payload["vehicle_type"],
+        "base_bonus_level": payload["base_bonus_level"],
         "fuel_type": payload["fuel_type"],
         "reminders_enabled": int(payload["reminders_enabled"] is True),
         "weekly_income_goal": _validated_amount(
