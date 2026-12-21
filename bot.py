@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+from datetime import timezone
 
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types
@@ -27,6 +28,9 @@ logger = logging.getLogger(__name__)
 
 bot = Bot(token=config.BOT_TOKEN)
 dp = Dispatcher()
+_pending_order_albums: dict[tuple[int, str], list[types.Message]] = {}
+_pending_order_album_tasks: dict[tuple[int, str], asyncio.Task] = {}
+ORDER_ALBUM_DEBOUNCE_SECONDS = 1.0
 
 
 def get_main_keyboard() -> InlineKeyboardMarkup:
@@ -154,8 +158,11 @@ def _order_confirmation_text(parsed: dict) -> str:
     if parsed.get("base_level_bonus_amount_kopeks") is not None:
         base_text = _ruble_text(parsed["base_level_bonus_amount_kopeks"])
         percent = parsed.get("base_level_bonus_percent")
+        level = parsed.get("user_level_at_order")
         lines.append(
-            f"Базовая доплата: {base_text}"
+            f"Базовая доплата"
+            + (f" · {level}" if level else "")
+            + f": {base_text}"
             + (f" ({percent:g}%)" if percent is not None else "")
         )
     if parsed.get("high_demand_bonus_amount_kopeks") is not None:
@@ -222,6 +229,41 @@ async def handle_work_order_confirmation(callback: types.CallbackQuery):
 
 @dp.message(lambda message: bool(message.photo))
 async def handle_order_screenshot(message: types.Message):
+    if message.media_group_id:
+        key = (message.chat.id, message.media_group_id)
+        _pending_order_albums.setdefault(key, []).append(message)
+        previous_task = _pending_order_album_tasks.get(key)
+        if previous_task and not previous_task.done():
+            previous_task.cancel()
+        _pending_order_album_tasks[key] = asyncio.create_task(
+            _process_order_album_after_pause(key)
+        )
+        return
+    await _process_order_screenshots([message])
+
+
+async def _process_order_album_after_pause(key: tuple[int, str]) -> None:
+    messages = []
+    try:
+        await asyncio.sleep(ORDER_ALBUM_DEBOUNCE_SECONDS)
+        messages = _pending_order_albums.pop(key, [])
+        _pending_order_album_tasks.pop(key, None)
+        if messages:
+            await _process_order_screenshots(messages)
+    except asyncio.CancelledError:
+        return
+    except Exception:
+        logger.exception("Could not process Telegram screenshot album")
+        _pending_order_album_tasks.pop(key, None)
+        if messages:
+            await messages[0].answer(
+                "Не удалось обработать альбом скриншотов. Попробуй отправить "
+                "изображения ещё раз одним альбомом."
+            )
+
+
+async def _process_order_screenshots(messages: list[types.Message]) -> None:
+    message = messages[0]
     user = message.from_user
     if user is None:
         return
@@ -231,37 +273,73 @@ async def handle_order_screenshot(message: types.Message):
         user.first_name or "",
         user.last_name or "",
     )
-    photo = message.photo[-1]
-    if photo.file_size and photo.file_size > 20 * 1024 * 1024:
+    if any(
+        photo.file_size and photo.file_size > 20 * 1024 * 1024
+        for item in messages
+        for photo in [item.photo[-1]]
+    ):
         await message.answer(
-            "Изображение слишком большое. Отправь скриншот размером до 20 МБ."
+            "Один из скриншотов слишком большой. Отправь изображения размером "
+            "до 20 МБ каждое."
         )
         return
 
-    await message.answer("Распознаю заказ…")
+    await message.answer(
+        f"Распознаю заказ по {len(messages)} "
+        f"{'скриншотам' if len(messages) != 1 else 'скриншоту'}…"
+    )
+    image_bytes_list = []
     try:
-        telegram_file = await bot.get_file(photo.file_id)
-        downloaded = await bot.download_file(telegram_file.file_path)
-        image_bytes = downloaded.getvalue() if hasattr(downloaded, "getvalue") else bytes(downloaded)
+        for item in messages:
+            photo = item.photo[-1]
+            telegram_file = await bot.get_file(photo.file_id)
+            downloaded = await bot.download_file(telegram_file.file_path)
+            image_bytes_list.append(
+                downloaded.getvalue()
+                if hasattr(downloaded, "getvalue")
+                else bytes(downloaded)
+            )
     except Exception:
-        logger.exception("Could not download Telegram screenshot")
+        logger.exception("Could not download Telegram order screenshot")
         await message.answer(
-            "Не удалось обработать изображение. Попробуй отправить скриншот ещё раз."
+            "Не удалось обработать изображения. Попробуй отправить скриншоты "
+            "ещё раз одним альбомом."
         )
         return
 
-    ocr = await asyncio.to_thread(screenshot_orders.run_ocr, image_bytes)
-    if not ocr["available"]:
+    ocr_results = []
+    for image_bytes in image_bytes_list:
+        ocr_results.append(
+            await asyncio.to_thread(screenshot_orders.run_ocr, image_bytes)
+        )
+    available_ocr = [
+        result for result in ocr_results
+        if result.get("available") and result.get("text", "").strip()
+    ]
+    if not available_ocr:
         await message.answer(
             "Не удалось распознать изображение. Попробуй отправить более чёткий "
             "скриншот. Если проблема повторяется, сообщи в поддержку."
         )
         return
-    parsed = await asyncio.to_thread(screenshot_orders.parse_order_text, ocr["text"])
+    parsed_screenshots = [
+        await asyncio.to_thread(screenshot_orders.parse_order_text, result["text"])
+        for result in available_ocr
+    ]
+    parsed = screenshot_orders.merge_order_parses(parsed_screenshots)
     parsed["confidence"] = round(
-        min(1.0, (parsed["confidence"] + ocr["confidence"]) / 2),
+        min(
+            1.0,
+            (
+                parsed["confidence"]
+                + sum(result["confidence"] for result in available_ocr)
+                / len(available_ocr)
+            ) / 2,
+        ),
         3,
     )
+    if len(available_ocr) != len(messages):
+        parsed["confidence"] = min(parsed["confidence"], 0.7)
     gross = parsed.get("gross_payment_amount_kopeks")
     if gross is None or gross <= 0:
         await message.answer(
@@ -278,7 +356,7 @@ async def handle_order_screenshot(message: types.Message):
     work_type = await asyncio.to_thread(database.get_active_work_profile, user.id)
     if work_type not in {"taxi", "courier"}:
         work_type = "taxi"
-    image_hash = screenshot_orders.sha256_image(image_bytes)
+    image_hash = screenshot_orders.sha256_images(image_bytes_list)
     duplicate = await asyncio.to_thread(
         database.find_work_order_duplicate,
         user.id,
@@ -289,6 +367,10 @@ async def handle_order_screenshot(message: types.Message):
         await message.answer("Похоже, этот заказ уже добавлен в MOVENTA.")
         return
 
+    uploaded_at = message.date
+    if uploaded_at.tzinfo is None:
+        uploaded_at = uploaded_at.replace(tzinfo=timezone.utc)
+    uploaded_at = uploaded_at.astimezone(config.MOSCOW_TZ).replace(tzinfo=None)
     candidate = await asyncio.to_thread(
         database.create_work_order_candidate,
         user.id,
@@ -296,6 +378,7 @@ async def handle_order_screenshot(message: types.Message):
         image_hash,
         parsed,
         message.message_id,
+        uploaded_at.strftime("%Y-%m-%d %H:%M:%S"),
     )
     if parsed["confidence"] >= 0.85:
         result = await asyncio.to_thread(
@@ -326,8 +409,16 @@ async def handle_order_screenshot(message: types.Message):
             ),
         ]]
     )
+    preview = _order_confirmation_text(parsed)
+    preview = preview.replace(
+        "Заказ успешно добавлен!",
+        "Проверь распознанные данные:",
+    ).replace(
+        "\nЗаказ добавлен в твою статистику MOVENTA.",
+        "\nПосле подтверждения сумма попадёт в доход дня отправки.",
+    )
     await message.answer(
-        "Распознавание требует проверки ключевых данных.",
+        preview + "\n\nПодтверди, если распознанные показатели верны.",
         reply_markup=keyboard,
     )
 

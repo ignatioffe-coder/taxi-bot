@@ -3910,10 +3910,12 @@ def create_work_order_candidate(
     image_sha256: str,
     parsed_data: Dict,
     telegram_message_id: int,
+    created_at: str | None = None,
 ) -> Dict:
     now = get_moscow_time()
     expires_at = (now + timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
     now_text = now.strftime("%Y-%m-%d %H:%M:%S")
+    uploaded_at = created_at or now_text
     duplicate = find_work_order_duplicate(user_id, parsed_data, image_sha256)
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         with conn:
@@ -3933,7 +3935,7 @@ def create_work_order_candidate(
                     json.dumps(parsed_data, ensure_ascii=False),
                     telegram_message_id,
                     int(bool(duplicate)),
-                    now_text,
+                    uploaded_at,
                     expires_at,
                 ),
             )
@@ -4032,7 +4034,7 @@ def confirm_work_order_candidate(candidate_id: int, user_id: int) -> Dict:
     gross = parsed.get("gross_payment_amount_kopeks")
     if gross is None or gross <= 0:
         return {"saved": False, "reason": "missing_payment"}
-    now_text = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+    registered_at = candidate["created_at"]
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
         with conn:
@@ -4083,7 +4085,7 @@ def confirm_work_order_candidate(candidate_id: int, user_id: int) -> Dict:
                     parsed.get("confidence"),
                     json.dumps(parsed.get("field_confidence", {}), ensure_ascii=False),
                     parsed.get("ocr_text", ""),
-                    now_text,
+                    registered_at,
                     int(bool(candidate["possible_duplicate"])),
                 ),
             )
@@ -4156,12 +4158,19 @@ def get_work_orders(user_id: int, work_type: str | None = None, limit: int = 100
     return [dict(row) for row in rows]
 
 
-def get_work_orders_summary(user_id: int, work_type: str | None = None) -> Dict:
+def get_work_orders_summary(
+    user_id: int,
+    work_type: str | None = None,
+    since: datetime | None = None,
+) -> Dict:
     params: list[object] = [user_id]
     work_filter = ""
     if work_type in {"taxi", "courier"}:
         work_filter = "AND work_type = ?"
         params.append(work_type)
+    if since is not None:
+        work_filter += " AND registered_at >= ?"
+        params.append(since.strftime("%Y-%m-%d %H:%M:%S"))
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         row = conn.execute(
             f"""
@@ -4600,6 +4609,7 @@ def update_work_shift(
 
 def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     """Return period totals, a seven-day net-income chart, and recent shifts."""
+    since_text = since.strftime("%Y-%m-%d %H:%M:%S")
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
         totals = conn.execute(
@@ -4624,7 +4634,18 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             WHERE user_id = ? AND work_type = ?
               AND {SHIFT_PERIOD_SQL} >= ?
             """,
-            (user_id, work_type, since.strftime("%Y-%m-%d %H:%M:%S")),
+            (user_id, work_type, since_text),
+        ).fetchone()
+        screenshot_order_totals = conn.execute(
+            """
+            SELECT COUNT(*) AS order_count,
+                   COALESCE(SUM(gross_payment_amount_kopeks), 0) AS gross_kopeks
+            FROM work_orders
+            WHERE user_id = ? AND work_type = ?
+              AND verification_status = 'confirmed'
+              AND registered_at >= ?
+            """,
+            (user_id, work_type, since_text),
         ).fetchone()
 
         today = get_moscow_time().date()
@@ -4643,6 +4664,18 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             """,
             (user_id, work_type, chart_start.strftime("%Y-%m-%d")),
         ).fetchall()
+        order_chart_rows = conn.execute(
+            """
+            SELECT substr(registered_at, 1, 10) AS day,
+                   COALESCE(SUM(gross_payment_amount_kopeks), 0) AS gross_kopeks
+            FROM work_orders
+            WHERE user_id = ? AND work_type = ?
+              AND verification_status = 'confirmed'
+              AND registered_at >= ?
+            GROUP BY substr(registered_at, 1, 10)
+            """,
+            (user_id, work_type, chart_start.isoformat()),
+        ).fetchall()
         recent = conn.execute(
             f"""
             SELECT id, district, gross_income, tips, fuel_cost, commission_cost,
@@ -4657,7 +4690,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             ORDER BY {SHIFT_PERIOD_SQL} DESC, id DESC
             LIMIT 8
             """,
-            (user_id, work_type, since.strftime("%Y-%m-%d %H:%M:%S")),
+            (user_id, work_type, since_text),
         ).fetchall()
         current_time = get_moscow_time()
         period_duration = current_time - since
@@ -4678,9 +4711,24 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                 user_id,
                 work_type,
                 comparison_since.strftime("%Y-%m-%d %H:%M:%S"),
-                since.strftime("%Y-%m-%d %H:%M:%S"),
+                since_text,
             ),
         ).fetchone()
+        previous_order_gross = conn.execute(
+            """
+            SELECT COALESCE(SUM(gross_payment_amount_kopeks), 0)
+            FROM work_orders
+            WHERE user_id = ? AND work_type = ?
+              AND verification_status = 'confirmed'
+              AND registered_at >= ? AND registered_at < ?
+            """,
+            (
+                user_id,
+                work_type,
+                comparison_since.strftime("%Y-%m-%d %H:%M:%S"),
+                since_text,
+            ),
+        ).fetchone()[0]
         weekday_rows = conn.execute(
             f"""
             SELECT CAST(strftime('%w', {SHIFT_PERIOD_SQL}) AS INTEGER) AS weekday,
@@ -4694,7 +4742,19 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
               AND {SHIFT_PERIOD_SQL} >= ?
             GROUP BY weekday
             """,
-            (user_id, work_type, since.strftime("%Y-%m-%d %H:%M:%S")),
+            (user_id, work_type, since_text),
+        ).fetchall()
+        order_weekday_rows = conn.execute(
+            """
+            SELECT CAST(strftime('%w', registered_at) AS INTEGER) AS weekday,
+                   COALESCE(SUM(gross_payment_amount_kopeks), 0) AS gross_kopeks
+            FROM work_orders
+            WHERE user_id = ? AND work_type = ?
+              AND verification_status = 'confirmed'
+              AND registered_at >= ?
+            GROUP BY weekday
+            """,
+            (user_id, work_type, since_text),
         ).fetchall()
 
     totals = dict(totals)
@@ -4706,13 +4766,17 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             "connectivity_cost",
         )
     }
-    gross_income = round(float(totals["gross_income"]), 2)
+    screenshot_order_count = int(screenshot_order_totals["order_count"])
+    screenshot_order_income = round(
+        int(screenshot_order_totals["gross_kopeks"]) / 100, 2
+    )
+    gross_income = round(float(totals["gross_income"]) + screenshot_order_income, 2)
     tips = round(float(totals["tips"]), 2)
     total_expenses = round(sum(expenses.values()), 2)
     depreciation = round(float(totals["depreciation_cost"]), 2)
     economic_expenses = round(total_expenses + depreciation, 2)
     distance_km = round(float(totals["distance_km"]), 2)
-    orders_count = int(totals["orders_count"])
+    orders_count = int(totals["orders_count"]) + screenshot_order_count
     hours_worked = round(float(totals["hours_worked"]), 2)
     net_income = round(gross_income + tips - total_expenses, 2)
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
@@ -4735,7 +4799,10 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     known_orders = int(courier_totals[0] or 0)
     known_order_hours = float(courier_totals[1] or 0)
     known_order_net = float(courier_totals[2] or 0)
-    previous_period_net_income = float(previous_totals[0] or 0)
+    previous_period_net_income = round(
+        float(previous_totals[0] or 0) + int(previous_order_gross or 0) / 100,
+        2,
+    )
     previous_period_hours = float(previous_totals[2] or 0)
     previous_period_average_per_hour = (
         round(previous_period_net_income / previous_period_hours, 2)
@@ -4751,7 +4818,15 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         {
             "weekday": int(row["weekday"]),
             "net_income_per_hour": round(
-                float(row["net_income"]) / float(row["hours_worked"]), 2
+                (
+                    float(row["net_income"])
+                    + sum(
+                        int(order_row["gross_kopeks"]) / 100
+                        for order_row in order_weekday_rows
+                        if int(order_row["weekday"]) == int(row["weekday"])
+                    )
+                ) / float(row["hours_worked"]),
+                2,
             ),
             "hours_worked": round(float(row["hours_worked"]), 2),
         }
@@ -4763,10 +4838,18 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         chart[datetime.strptime(row["day"], "%Y-%m-%d").date()] = round(
             float(row["net_income"]), 2
         )
+    for row in order_chart_rows:
+        day = datetime.strptime(row["day"], "%Y-%m-%d").date()
+        chart[day] = round(
+            chart.get(day, 0) + int(row["gross_kopeks"]) / 100,
+            2,
+        )
 
     return {
         "shifts": int(totals["shifts"]),
         "gross_income": gross_income,
+        "screenshot_order_income": screenshot_order_income,
+        "screenshot_order_count": screenshot_order_count,
         "tips": tips,
         "expenses": expenses,
         "total_expenses": total_expenses,

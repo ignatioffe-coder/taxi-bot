@@ -71,8 +71,10 @@ class ScreenshotOrderParserTests(unittest.TestCase):
         self.assertEqual(parsed["gross_payment_amount_kopeks"], 11100)
         self.assertEqual(parsed["paid_delivery_kopeks"], 11900)
         self.assertEqual(parsed["base_cost_kopeks"], 9250)
-        self.assertEqual(parsed["unidentified_bonus_amount_kopeks"], 1850)
-        self.assertEqual(parsed["base_level_bonus_amount_kopeks"], None)
+        self.assertEqual(parsed["base_level_bonus_percent"], 20.0)
+        self.assertEqual(parsed["base_level_bonus_amount_kopeks"], 1850)
+        self.assertEqual(parsed["user_level_at_order"], "Золото")
+        self.assertIsNone(parsed["unidentified_bonus_amount_kopeks"])
         self.assertEqual(parsed["high_demand_bonus_amount_kopeks"], None)
         self.assertEqual(parsed["distance_km"], 1.0)
         self.assertEqual(parsed["weight_kg"], 0.3)
@@ -97,6 +99,7 @@ class ScreenshotOrderParserTests(unittest.TestCase):
         self.assertEqual(parsed["high_demand_bonus_percent"], 30.0)
         self.assertEqual(parsed["high_demand_bonus_amount_kopeks"], 3000)
         self.assertEqual(parsed["total_bonus_amount_kopeks"], 4850)
+        self.assertEqual(parsed["user_level_at_order"], "Золото")
         self.assertEqual(parsed["started_at"], "2026-12-19 10:15:00")
         self.assertEqual(parsed["completed_at"], "2026-12-19 10:45:00")
 
@@ -128,8 +131,10 @@ class ScreenshotOrderParserTests(unittest.TestCase):
         self.assertEqual(parsed["paid_delivery_kopeks"], 11900)
         self.assertEqual(parsed["gross_payment_amount_kopeks"], 11100)
         self.assertEqual(parsed["base_cost_kopeks"], 9250)
-        self.assertEqual(parsed["unidentified_bonus_amount_kopeks"], 1850)
-        self.assertIsNone(parsed["base_level_bonus_amount_kopeks"])
+        self.assertEqual(parsed["base_level_bonus_percent"], 20.0)
+        self.assertEqual(parsed["base_level_bonus_amount_kopeks"], 1850)
+        self.assertEqual(parsed["user_level_at_order"], "Золото")
+        self.assertIsNone(parsed["unidentified_bonus_amount_kopeks"])
         self.assertIsNone(parsed["high_demand_bonus_amount_kopeks"])
         self.assertEqual(parsed["distance_km"], 1.0)
         self.assertEqual(parsed["weight_kg"], 0.3)
@@ -162,7 +167,65 @@ class ScreenshotOrderParserTests(unittest.TestCase):
         self.assertEqual(parsed["started_at"], "2026-12-20 21:58:00")
         self.assertEqual(parsed["completed_at"], "2026-12-20 22:19:00")
         self.assertEqual(parsed["gross_payment_amount_kopeks"], 11100)
-        self.assertEqual(parsed["unidentified_bonus_amount_kopeks"], 1850)
+        self.assertEqual(parsed["base_level_bonus_percent"], 20.0)
+        self.assertEqual(parsed["base_level_bonus_amount_kopeks"], 1850)
+
+    def test_maps_known_base_bonus_levels_without_reclassifying_demand_bonus(self):
+        expected_levels = {
+            10: "Бронза",
+            15: "Серебро",
+            20: "Золото",
+            25: "Платинум",
+        }
+        for percent, level in expected_levels.items():
+            with self.subTest(percent=percent):
+                parsed = screenshot_orders.parse_order_text(
+                    f"Оплата за заказ: 100 ₽\nДоплата {percent}%: 10 ₽"
+                )
+                self.assertEqual(parsed["base_level_bonus_percent"], percent)
+                self.assertEqual(parsed["base_level_bonus_amount_kopeks"], 1000)
+                self.assertEqual(parsed["user_level_at_order"], level)
+                self.assertIsNone(parsed["unidentified_bonus_amount_kopeks"])
+
+        demand = screenshot_orders.parse_order_text(
+            "Оплата за заказ: 100 ₽\nДоплата за повышенный спрос 20%: 10 ₽"
+        )
+        self.assertIsNone(demand["base_level_bonus_percent"])
+        self.assertEqual(demand["high_demand_bonus_percent"], 20.0)
+
+    def test_merges_two_screens_without_double_counting_overlapping_bonus(self):
+        top = screenshot_orders.parse_order_text(
+            """
+            Откуда
+            улица Ленина, 10
+            Оплата за заказ: 111 ₽
+            Стоимость заказа: 92,50 ₽
+            Доплата 20%: 18,50 ₽
+            """
+        )
+        bottom = screenshot_orders.parse_order_text(
+            """
+            Оплата за заказ: 111 ₽
+            Стоимость заказа: 92,50 ₽
+            Доплата 20%: 18,50 ₽
+            Номер заказа: TEST-100
+            Начало: 2026.12.20 10:00
+            Завершение: 2026.12.20 10:15
+            """
+        )
+        merged = screenshot_orders.merge_order_parses([top, bottom])
+        self.assertEqual(merged["origin_address"], "улица Ленина, 10")
+        self.assertEqual(merged["external_order_number"], "TEST-100")
+        self.assertEqual(merged["gross_payment_amount_kopeks"], 11100)
+        self.assertEqual(merged["base_level_bonus_amount_kopeks"], 1850)
+        self.assertEqual(merged["total_bonus_amount_kopeks"], 1850)
+
+    def test_conflicting_order_values_require_confirmation(self):
+        first = screenshot_orders.parse_order_text("Оплата за заказ: 111 ₽")
+        second = screenshot_orders.parse_order_text("Оплата за заказ: 112 ₽")
+        merged = screenshot_orders.merge_order_parses([first, second])
+        self.assertIn("gross_payment_amount_kopeks", merged["field_conflicts"])
+        self.assertLess(merged["confidence"], 0.85)
 
     def test_missing_payment_is_not_a_valid_order(self):
         parsed = screenshot_orders.parse_order_text(
@@ -262,8 +325,70 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         payload = await response.json()
         self.assertEqual(payload["summary"]["order_count"], 1)
         self.assertEqual(payload["summary"]["gross_payment_kopeks"], 11100)
-        self.assertEqual(payload["summary"]["unidentified_bonus_kopeks"], 1850)
+        self.assertEqual(payload["summary"]["base_bonus_kopeks"], 1850)
         self.assertEqual(len(payload["orders"]), 1)
+
+    async def test_screenshot_order_income_is_added_on_upload_day(self):
+        import database
+
+        await self.complete_onboarding(work_type="courier")
+        upload_time = (database.get_moscow_time() - timedelta(days=1)).replace(
+            hour=18, minute=30, second=0, microsecond=0
+        )
+        upload_text = upload_time.strftime("%Y-%m-%d %H:%M:%S")
+        work_date = upload_time.date().isoformat()
+        database.add_work_shift(
+            123456, "courier", None, 500, 0, 0, 0, 0, 0, 2,
+            work_date=work_date,
+        )
+        parsed = screenshot_orders.parse_order_text(
+            "Оплата за заказ: 111 ₽\nДоплата 20%: 18,50 ₽"
+        )
+        candidate = await asyncio.to_thread(
+            database.create_work_order_candidate,
+            123456,
+            "courier",
+            "c" * 64,
+            parsed,
+            1003,
+            upload_text,
+        )
+        saved = await asyncio.to_thread(
+            database.confirm_work_order_candidate,
+            candidate["candidate_id"],
+            123456,
+        )
+        self.assertTrue(saved["saved"])
+        self.assertEqual(saved["order"]["registered_at"], upload_text)
+
+        upload_day = datetime.combine(upload_time.date(), datetime.min.time())
+        summary = await asyncio.to_thread(
+            database.get_work_summary,
+            123456,
+            "courier",
+            upload_day,
+        )
+        self.assertEqual(summary["gross_income"], 611)
+        self.assertEqual(summary["screenshot_order_income"], 111)
+        self.assertEqual(summary["screenshot_order_count"], 1)
+        self.assertEqual(summary["orders_count"], 1)
+        self.assertEqual(summary["net_income"], 611)
+
+        next_day_summary = await asyncio.to_thread(
+            database.get_work_summary,
+            123456,
+            "courier",
+            upload_day + timedelta(days=1),
+        )
+        self.assertEqual(next_day_summary["screenshot_order_income"], 0)
+        self.assertEqual(next_day_summary["gross_income"], 0)
+        taxi_summary = await asyncio.to_thread(
+            database.get_work_summary,
+            123456,
+            "taxi",
+            upload_day,
+        )
+        self.assertEqual(taxi_summary["screenshot_order_income"], 0)
 
     async def test_screenshot_order_requires_confirmed_payment(self):
         import database

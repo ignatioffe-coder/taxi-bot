@@ -3459,6 +3459,12 @@
     $("shift-count").textContent = `${data.summary.shifts} ${plural(data.summary.shifts, "смена", "смены", "смен")}`;
     $("hourly-income").textContent = `${currency.format(data.summary.average_per_hour)}/ч`;
     $("gross-income").textContent = currency.format(data.summary.gross_income + data.summary.tips);
+    $("screenshot-order-income").textContent = currency.format(
+      data.summary.screenshot_order_income || 0,
+    );
+    $("screenshot-order-income").title = `${
+      data.summary.screenshot_order_count || 0
+    } заказов учтено по дате отправки скриншотов`;
     $("total-expenses").textContent = currency.format(data.summary.total_expenses);
     $("hours-worked").textContent = `${data.summary.hours_worked} ч`;
     $("economic-profit").textContent = currency.format(data.summary.economic_profit);

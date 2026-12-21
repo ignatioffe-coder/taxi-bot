@@ -39,10 +39,29 @@ DATE_TIME_PATTERN = re.compile(
     r"(?:[\s,]*(?:в)?\s*)?"
     r"(\d{1,2}:\d{2}(?::\d{2})?)"
 )
+BASE_LEVEL_BY_PERCENT = {
+    10.0: "Бронза",
+    15.0: "Серебро",
+    20.0: "Золото",
+    25.0: "Платинум",
+}
+BASE_LEVELS = {
+    "бронза": (10.0, "Бронза"),
+    "серебро": (15.0, "Серебро"),
+    "золото": (20.0, "Золото"),
+    "платинум": (25.0, "Платинум"),
+}
 
 
 def sha256_image(image_bytes: bytes) -> str:
     return hashlib.sha256(image_bytes).hexdigest()
+
+
+def sha256_images(images: list[bytes]) -> str:
+    hashes = sorted(sha256_image(image) for image in images)
+    if len(hashes) == 1:
+        return hashes[0]
+    return hashlib.sha256("\n".join(hashes).encode("ascii")).hexdigest()
 
 
 def prepare_image(image_bytes: bytes) -> bytes:
@@ -285,6 +304,7 @@ def parse_order_text(text: str) -> dict[str, Any]:
     high_demand_bonus_amount: int | None = None
     unidentified_bonus_amount: int | None = None
     other_bonus_amount: int | None = None
+    user_level_at_order: str | None = None
 
     bonus_lines = [
         line for line in text.splitlines()
@@ -293,6 +313,15 @@ def parse_order_text(text: str) -> dict[str, Any]:
     for line in bonus_lines:
         percent_match = PERCENT_PATTERN.search(line)
         percent = _decimal_value(percent_match.group(1)) if percent_match else None
+        level_match = next(
+            (
+                level for key, level in BASE_LEVELS.items()
+                if re.search(rf"\b{key}\b", line, re.IGNORECASE)
+            ),
+            None,
+        )
+        if percent is None and level_match:
+            percent = level_match[0]
         money_match = MONEY_PATTERN.search(line)
         amount = _to_kopeks(money_match.group(1)) if money_match else None
         if amount is None:
@@ -304,9 +333,18 @@ def parse_order_text(text: str) -> dict[str, Any]:
         if re.search(r"повышенн(?:ый|ая|ое)\s*спрос|спрос", lower_line):
             high_demand_bonus_percent = percent
             high_demand_bonus_amount = amount
-        elif re.search(r"базов|уровень|уровня", lower_line):
+        elif (
+            re.search(r"базов|уровень|уровня", lower_line)
+            or level_match is not None
+            or percent in BASE_LEVEL_BY_PERCENT
+        ):
             base_level_bonus_percent = percent
             base_level_bonus_amount = amount
+            user_level_at_order = (
+                level_match[1]
+                if level_match
+                else BASE_LEVEL_BY_PERCENT.get(percent)
+            )
         elif percent is not None or amount is not None:
             unidentified_bonus_amount = (
                 (unidentified_bonus_amount or 0) + amount
@@ -395,6 +433,11 @@ def parse_order_text(text: str) -> dict[str, Any]:
         "gross_payment": round(gross_confidence, 3),
         "base_cost": round(base_cost_confidence, 3),
         "paid_delivery": round(paid_delivery_confidence, 3),
+        "base_level_bonus_percent": 0.88 if base_level_bonus_percent is not None else 0.0,
+        "base_level_bonus_amount_kopeks": 0.88 if base_level_bonus_amount is not None else 0.0,
+        "high_demand_bonus_percent": 0.88 if high_demand_bonus_percent is not None else 0.0,
+        "high_demand_bonus_amount_kopeks": 0.88 if high_demand_bonus_amount is not None else 0.0,
+        "unidentified_bonus_amount_kopeks": 0.76 if unidentified_bonus_amount is not None else 0.0,
         "distance": 0.95 if distance_km is not None else 0.0,
         "weight": 0.95 if weight_kg is not None else 0.0,
         "origin_address": round(origin_confidence, 3),
@@ -427,7 +470,91 @@ def parse_order_text(text: str) -> dict[str, Any]:
         "other_bonus_amount_kopeks": other_bonus_amount,
         "unidentified_bonus_amount_kopeks": unidentified_bonus_amount,
         "total_bonus_amount_kopeks": total_bonus_amount,
+        "user_level_at_order": user_level_at_order,
         "confidence": round(key_confidence, 3),
         "field_confidence": confidences,
         "ocr_text": text,
     }
+
+
+def merge_order_parses(parsed_orders: list[dict[str, Any]]) -> dict[str, Any]:
+    """Combine non-overlapping order details from screenshots without summing overlaps."""
+    if not parsed_orders:
+        return parse_order_text("")
+
+    fields = (
+        "external_order_number",
+        "status",
+        "origin_address",
+        "destination_address",
+        "distance_km",
+        "weight_kg",
+        "started_at",
+        "completed_at",
+        "gross_payment_amount_kopeks",
+        "base_cost_kopeks",
+        "paid_delivery_kopeks",
+        "base_level_bonus_percent",
+        "base_level_bonus_amount_kopeks",
+        "high_demand_bonus_percent",
+        "high_demand_bonus_amount_kopeks",
+        "other_bonus_amount_kopeks",
+        "unidentified_bonus_amount_kopeks",
+        "user_level_at_order",
+    )
+    confidence_fields = {
+        "gross_payment_amount_kopeks": "gross_payment",
+        "base_cost_kopeks": "base_cost",
+        "paid_delivery_kopeks": "paid_delivery",
+        "distance_km": "distance",
+        "weight_kg": "weight",
+    }
+    merged = dict(parsed_orders[0])
+    merged_confidence = dict(merged.get("field_confidence", {}))
+    conflicts = []
+
+    for field in fields:
+        candidates = [
+            (
+                float(item.get("field_confidence", {}).get(
+                    confidence_fields.get(field, field), 0
+                )),
+                item[field],
+            )
+            for item in parsed_orders
+            if item.get(field) is not None
+        ]
+        if not candidates:
+            merged[field] = None
+            continue
+        candidates.sort(key=lambda candidate: candidate[0], reverse=True)
+        merged_confidence[field] = candidates[0][0]
+        confidence_key = confidence_fields.get(field, field)
+        merged_confidence[confidence_key] = candidates[0][0]
+        merged[field] = candidates[0][1]
+        if len({str(value) for _, value in candidates}) > 1:
+            conflicts.append(field)
+
+    merged["field_confidence"] = merged_confidence
+    for field in fields:
+        confidence_key = confidence_fields.get(field, field)
+        if confidence_key in merged_confidence:
+            merged_confidence[field] = merged_confidence[confidence_key]
+    merged["field_conflicts"] = conflicts
+    merged["total_bonus_amount_kopeks"] = sum(
+        amount
+        for amount in (
+            merged.get("base_level_bonus_amount_kopeks"),
+            merged.get("high_demand_bonus_amount_kopeks"),
+            merged.get("other_bonus_amount_kopeks"),
+            merged.get("unidentified_bonus_amount_kopeks"),
+        )
+        if amount is not None
+    )
+    merged["ocr_text"] = "\n\n".join(
+        item.get("ocr_text", "") for item in parsed_orders if item.get("ocr_text")
+    )
+    merged["confidence"] = float(merged_confidence.get("gross_payment", 0))
+    if conflicts:
+        merged["confidence"] = min(merged["confidence"], 0.7)
+    return merged

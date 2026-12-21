@@ -336,6 +336,7 @@ async def dashboard(request: web.Request) -> web.Response:
             database.get_work_orders_summary,
             user["id"],
             work_type,
+            _period_start(period),
         )
         weekly_summary = summary
         if period != "week":
@@ -402,6 +403,7 @@ async def dashboard(request: web.Request) -> web.Response:
             database.get_work_orders_summary,
             user["id"],
             work_type,
+            _period_start(period),
         ),
     )
     forecast_inputs["vehicle_type"] = profile.get("vehicle_type") or ""
