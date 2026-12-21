@@ -1506,7 +1506,11 @@
       }
     }
     if (view === "diary" && hasTelegramAuth) {
-      Promise.all([loadDiaryGoals(), loadActiveShift()]).catch(showError);
+      Promise.all([
+        loadDiaryGoals(),
+        loadActiveShift(),
+        loadScreenshotOrders(),
+      ]).catch(showError);
     }
     if (view === "news") {
       loadNews().catch(showError);
@@ -2812,6 +2816,63 @@
     loadPartnerProfile().catch(showError);
     loadGamification().catch(showError);
     return profile;
+  }
+
+  async function loadScreenshotOrders() {
+    const container = $("screenshot-orders-list");
+    if (!container) return;
+    if (!hasTelegramAuth) {
+      container.innerHTML = '<p class="empty-note">Заказы появятся после открытия через Telegram.</p>';
+      return;
+    }
+    container.innerHTML = '<p class="loading">Загружаем подтвержденные заказы…</p>';
+    try {
+      const response = await api(
+        `/api/orders?${new URLSearchParams({ work_type: workType, limit: "30" })}`,
+      );
+      const data = await response.json();
+      container.replaceChildren();
+      if (!data.orders.length) {
+        const empty = document.createElement("p");
+        empty.className = "empty-note";
+        empty.textContent = "Отправь скриншот выполненного заказа в чат — он появится здесь.";
+        container.appendChild(empty);
+        return;
+      }
+      data.orders.forEach((order) => {
+        const row = document.createElement("article");
+        row.className = "shift-row";
+        const info = document.createElement("div");
+        info.className = "shift-info";
+        const title = document.createElement("p");
+        title.className = "shift-title";
+        title.textContent = order.external_order_number
+          ? `Заказ ${order.external_order_number}`
+          : "Заказ из скриншота";
+        const subtitle = document.createElement("p");
+        subtitle.className = "shift-subtitle";
+        const parts = [];
+        if (order.completed_at) parts.push(order.completed_at.slice(0, 16).replace(" ", " · "));
+        if (order.distance_km != null) parts.push(`${order.distance_km} км`);
+        if (order.weight_kg != null) parts.push(`${order.weight_kg} кг`);
+        subtitle.textContent = parts.join(" · ") || "Данные сохранены";
+        info.append(title, subtitle);
+        const money = document.createElement("div");
+        money.className = "shift-money";
+        const net = document.createElement("strong");
+        net.className = "shift-net positive";
+        net.textContent = currency.format(order.gross_payment_amount_kopeks / 100);
+        money.append(net);
+        row.append(info, money);
+        container.appendChild(row);
+      });
+    } catch (error) {
+      container.replaceChildren();
+      const empty = document.createElement("p");
+      empty.className = "empty-note";
+      empty.textContent = "Не удалось загрузить заказы.";
+      container.appendChild(empty);
+    }
   }
 
   async function loadDiaryGoals() {

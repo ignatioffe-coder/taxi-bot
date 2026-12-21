@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+import asyncio
 from contextlib import closing
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -15,6 +16,7 @@ os.environ.setdefault("BOT_TOKEN", "test-bot-token")
 
 import config
 import subscriptions
+import screenshot_orders
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from mini_app import create_app, validate_init_data
@@ -50,6 +52,59 @@ class TelegramInitDataTests(unittest.TestCase):
         )
         with self.assertRaises(web.HTTPUnauthorized):
             validate_init_data(expired, "test-bot-token", now=now)
+
+
+class ScreenshotOrderParserTests(unittest.TestCase):
+    def test_parses_top_screen_financial_fields(self):
+        parsed = screenshot_orders.parse_order_text(
+            """
+            Адрес отправления: ул. Ленина, 10
+            Адрес назначения: ул. Садовая, 5
+            Платная доставка: 119 ₽
+            Оплата за заказ: 111 ₽
+            Стоимость заказа: 92,50 ₽
+            Доплата 20%: 18,50 ₽
+            Расстояние: 1 км
+            Вес: 0,3 кг
+            """
+        )
+        self.assertEqual(parsed["gross_payment_amount_kopeks"], 11100)
+        self.assertEqual(parsed["paid_delivery_kopeks"], 11900)
+        self.assertEqual(parsed["base_cost_kopeks"], 9250)
+        self.assertEqual(parsed["unidentified_bonus_amount_kopeks"], 1850)
+        self.assertEqual(parsed["base_level_bonus_amount_kopeks"], None)
+        self.assertEqual(parsed["high_demand_bonus_amount_kopeks"], None)
+        self.assertEqual(parsed["distance_km"], 1.0)
+        self.assertEqual(parsed["weight_kg"], 0.3)
+
+    def test_separates_named_bonus_types_and_completed_status(self):
+        parsed = screenshot_orders.parse_order_text(
+            """
+            Номер заказа: ABC-12345
+            Статус: Завершён
+            Оплата за заказ: 141 ₽
+            Стоимость заказа: 92,50 ₽
+            Базовая доплата по уровню 20%: 18,50 ₽
+            Доплата за повышенный спрос 30%: 30 ₽
+            Начало: 19.12.2026 в 10:15
+            Завершение: 19.12.2026 в 10:45
+            """
+        )
+        self.assertEqual(parsed["external_order_number"], "ABC-12345")
+        self.assertEqual(parsed["status"], "completed")
+        self.assertEqual(parsed["base_level_bonus_percent"], 20.0)
+        self.assertEqual(parsed["base_level_bonus_amount_kopeks"], 1850)
+        self.assertEqual(parsed["high_demand_bonus_percent"], 30.0)
+        self.assertEqual(parsed["high_demand_bonus_amount_kopeks"], 3000)
+        self.assertEqual(parsed["total_bonus_amount_kopeks"], 4850)
+        self.assertEqual(parsed["started_at"], "2026-12-19 10:15:00")
+        self.assertEqual(parsed["completed_at"], "2026-12-19 10:45:00")
+
+    def test_missing_payment_is_not_a_valid_order(self):
+        parsed = screenshot_orders.parse_order_text(
+            "Расстояние: 2 км\nВес: 1 кг\nСтатус: Завершён"
+        )
+        self.assertIsNone(parsed["gross_payment_amount_kopeks"])
 
 
 class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
@@ -96,6 +151,78 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         config.DB_PATH = self.previous_db_path
         self.temp_dir.cleanup()
+
+    async def test_screenshot_order_candidate_can_be_confirmed_once(self):
+        import database
+
+        await self.complete_onboarding(work_type="courier")
+        parsed = screenshot_orders.parse_order_text(
+            """
+            Номер заказа: TEST-100
+            Статус: Завершён
+            Оплата за заказ: 111 ₽
+            Расстояние: 1 км
+            Вес: 0,3 кг
+            Доплата 20%: 18,50 ₽
+            """
+        )
+        candidate = await asyncio.to_thread(
+            database.create_work_order_candidate,
+            123456,
+            "courier",
+            "a" * 64,
+            parsed,
+            1001,
+        )
+        result = await asyncio.to_thread(
+            database.confirm_work_order_candidate,
+            candidate["candidate_id"],
+            123456,
+        )
+        self.assertTrue(result["saved"])
+        self.assertEqual(result["order"]["gross_payment_amount_kopeks"], 11100)
+        duplicate = await asyncio.to_thread(
+            database.find_work_order_duplicate,
+            123456,
+            parsed,
+            "a" * 64,
+        )
+        self.assertIsNotNone(duplicate)
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        response = await self.client.get(
+            "/api/orders?work_type=courier",
+            headers=headers,
+        )
+        self.assertEqual(response.status, 200)
+        payload = await response.json()
+        self.assertEqual(payload["summary"]["order_count"], 1)
+        self.assertEqual(payload["summary"]["gross_payment_kopeks"], 11100)
+        self.assertEqual(payload["summary"]["unidentified_bonus_kopeks"], 1850)
+        self.assertEqual(len(payload["orders"]), 1)
+
+    async def test_screenshot_order_requires_confirmed_payment(self):
+        import database
+
+        await self.complete_onboarding(work_type="taxi")
+        parsed = screenshot_orders.parse_order_text(
+            "Расстояние: 1 км\nВес: 0,3 кг\nСтатус: Завершён"
+        )
+        candidate = await asyncio.to_thread(
+            database.create_work_order_candidate,
+            123456,
+            "taxi",
+            "b" * 64,
+            parsed,
+            1002,
+        )
+        result = await asyncio.to_thread(
+            database.confirm_work_order_candidate,
+            candidate["candidate_id"],
+            123456,
+        )
+        self.assertFalse(result["saved"])
+        self.assertEqual(result["reason"], "missing_payment")
 
     async def test_dashboard_requires_valid_telegram_auth(self):
         response = await self.client.get("/api/dashboard")

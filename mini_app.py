@@ -332,6 +332,11 @@ async def dashboard(request: web.Request) -> web.Response:
                 work_type,
             ),
         )
+        order_summary = await asyncio.to_thread(
+            database.get_work_orders_summary,
+            user["id"],
+            work_type,
+        )
         weekly_summary = summary
         if period != "week":
             weekly_summary = await asyncio.to_thread(
@@ -349,6 +354,7 @@ async def dashboard(request: web.Request) -> web.Response:
             "work_type": work_type,
             "period": period,
             "summary": summary,
+            "order_summary": order_summary,
             "weekly_goal": {
                 "target": profile.get("weekly_income_goal") or 0,
                 "net_income": weekly_summary["net_income"],
@@ -367,6 +373,7 @@ async def dashboard(request: web.Request) -> web.Response:
         live_factors,
         report_stats,
         profile,
+        order_summary,
     ) = await asyncio.gather(
         asyncio.to_thread(
             database.get_work_summary,
@@ -388,6 +395,11 @@ async def dashboard(request: web.Request) -> web.Response:
         ),
         asyncio.to_thread(
             database.get_driver_profile,
+            user["id"],
+            work_type,
+        ),
+        asyncio.to_thread(
+            database.get_work_orders_summary,
             user["id"],
             work_type,
         ),
@@ -458,6 +470,7 @@ async def dashboard(request: web.Request) -> web.Response:
         "work_type": work_type,
         "period": period,
         "summary": summary,
+        "order_summary": order_summary,
         "weekly_goal": {
             "target": profile.get("weekly_income_goal") or 0,
             "net_income": weekly_summary["net_income"],
@@ -863,6 +876,43 @@ async def edit_completed_shift(request: web.Request) -> web.Response:
     if not updated:
         raise web.HTTPNotFound(text="Shift not found")
     return web.json_response({"saved": True, "shift": updated})
+
+
+async def get_work_orders(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    work_type = request.query.get("work_type")
+    if work_type not in (None, "", "taxi", "courier"):
+        raise web.HTTPBadRequest(text="Choose taxi or courier")
+    work_type = work_type or None
+    try:
+        limit = int(request.query.get("limit", "100"))
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(text="Invalid limit")
+    orders = await asyncio.to_thread(
+        database.get_work_orders,
+        user["id"],
+        work_type,
+        limit,
+    )
+    summary = await asyncio.to_thread(
+        database.get_work_orders_summary,
+        user["id"],
+        work_type,
+    )
+    return web.json_response({"orders": orders, "summary": summary})
+
+
+async def get_work_orders_summary(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    work_type = request.query.get("work_type")
+    if work_type not in (None, "", "taxi", "courier"):
+        raise web.HTTPBadRequest(text="Choose taxi or courier")
+    summary = await asyncio.to_thread(
+        database.get_work_orders_summary,
+        user["id"],
+        work_type or None,
+    )
+    return web.json_response(summary)
 
 
 async def submit_shift(request: web.Request) -> web.Response:
@@ -2384,6 +2434,8 @@ def create_app() -> web.Application:
     )
     app.router.add_post("/api/coefficients", submit_coefficient)
     app.router.add_post("/api/shifts", submit_shift)
+    app.router.add_get("/api/orders", get_work_orders)
+    app.router.add_get("/api/orders/summary", get_work_orders_summary)
     app.router.add_get("/api/shifts/active", get_active_shift)
     app.router.add_post("/api/shifts/start", start_active_shift)
     app.router.add_post("/api/shifts/{shift_id}/active", update_active_shift)

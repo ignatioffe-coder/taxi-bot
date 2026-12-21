@@ -224,6 +224,65 @@ def init_db():
         ON work_shifts (user_id, work_type, started_at)
     """)
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS work_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            work_type TEXT NOT NULL CHECK (work_type IN ('taxi', 'courier')),
+            external_order_number TEXT,
+            status TEXT,
+            origin_address TEXT,
+            destination_address TEXT,
+            distance_km REAL,
+            weight_kg REAL,
+            started_at TEXT,
+            completed_at TEXT,
+            gross_payment_amount_kopeks INTEGER,
+            base_cost_kopeks INTEGER,
+            paid_delivery_kopeks INTEGER,
+            base_level_bonus_percent REAL,
+            base_level_bonus_amount_kopeks INTEGER,
+            high_demand_bonus_percent REAL,
+            high_demand_bonus_amount_kopeks INTEGER,
+            other_bonus_amount_kopeks INTEGER,
+            unidentified_bonus_amount_kopeks INTEGER,
+            total_bonus_amount_kopeks INTEGER,
+            user_level_at_order TEXT,
+            source TEXT NOT NULL DEFAULT 'telegram_screenshot',
+            image_sha256 TEXT,
+            recognition_confidence REAL,
+            field_confidence TEXT NOT NULL DEFAULT '{}',
+            ocr_text TEXT NOT NULL DEFAULT '',
+            verification_status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (verification_status IN ('pending', 'confirmed', 'cancelled')),
+            registered_at TEXT NOT NULL,
+            possible_duplicate INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_work_orders_user ON work_orders (user_id, registered_at)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_work_orders_number ON work_orders (user_id, external_order_number)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_work_orders_hash ON work_orders (user_id, image_sha256)"
+    )
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS work_order_candidates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            work_type TEXT NOT NULL CHECK (work_type IN ('taxi', 'courier')),
+            image_sha256 TEXT NOT NULL,
+            parsed_data TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'confirmed', 'cancelled')),
+            telegram_message_id INTEGER,
+            possible_duplicate INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        )
+    """)
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS news_categories (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             slug TEXT NOT NULL UNIQUE,
@@ -3845,6 +3904,299 @@ def get_user_stats(user_id: int) -> Dict:
     return dict(row) if row else {}
 
 
+def create_work_order_candidate(
+    user_id: int,
+    work_type: str,
+    image_sha256: str,
+    parsed_data: Dict,
+    telegram_message_id: int,
+) -> Dict:
+    now = get_moscow_time()
+    expires_at = (now + timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+    now_text = now.strftime("%Y-%m-%d %H:%M:%S")
+    duplicate = find_work_order_duplicate(user_id, parsed_data, image_sha256)
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        with conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO work_order_candidates (
+                    user_id, work_type, image_sha256, parsed_data,
+                    status, telegram_message_id, possible_duplicate,
+                    created_at, expires_at
+                )
+                VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    work_type,
+                    image_sha256,
+                    json.dumps(parsed_data, ensure_ascii=False),
+                    telegram_message_id,
+                    int(bool(duplicate)),
+                    now_text,
+                    expires_at,
+                ),
+            )
+    return {
+        "candidate_id": cursor.lastrowid,
+        "possible_duplicate": bool(duplicate),
+        "expires_at": expires_at,
+    }
+
+
+def find_work_order_duplicate(
+    user_id: int,
+    parsed_data: Dict,
+    image_sha256: str,
+) -> Dict | None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            """
+            SELECT * FROM work_orders
+            WHERE user_id = ? AND image_sha256 = ? AND verification_status = 'confirmed'
+            """,
+            (user_id, image_sha256),
+        ).fetchone()
+        if row:
+            return dict(row)
+
+        order_number = (parsed_data.get("external_order_number") or "").strip()
+        if order_number:
+            row = conn.execute(
+                """
+                SELECT * FROM work_orders
+                WHERE user_id = ? AND external_order_number = ?
+                  AND verification_status = 'confirmed'
+                """,
+                (user_id, order_number),
+            ).fetchone()
+            if row:
+                return dict(row)
+
+        gross = parsed_data.get("gross_payment_amount_kopeks")
+        distance = parsed_data.get("distance_km")
+        completed_at = parsed_data.get("completed_at")
+        if gross is not None:
+            conditions = ["user_id = ?", "gross_payment_amount_kopeks = ?", "verification_status = 'confirmed'"]
+            params: list[object] = [user_id, gross]
+            if distance is not None:
+                conditions.append("ABS(COALESCE(distance_km, -1) - ?) < 0.05")
+                params.append(distance)
+            if completed_at:
+                conditions.append("completed_at = ?")
+                params.append(completed_at)
+            if len(conditions) >= 3:
+                row = conn.execute(
+                    f"SELECT * FROM work_orders WHERE {' AND '.join(conditions)} LIMIT 1",
+                    tuple(params),
+                ).fetchone()
+                if row:
+                    return dict(row)
+    return None
+
+
+def get_work_order_candidate(candidate_id: int, user_id: int) -> Dict | None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            """
+            SELECT * FROM work_order_candidates
+            WHERE id = ? AND user_id = ? AND status = 'pending'
+              AND expires_at >= ?
+            """,
+            (candidate_id, user_id, get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def confirm_work_order_candidate(candidate_id: int, user_id: int) -> Dict:
+    candidate = get_work_order_candidate(candidate_id, user_id)
+    if not candidate:
+        return {"saved": False, "reason": "candidate_not_found"}
+    parsed = json.loads(candidate["parsed_data"])
+    duplicate = find_work_order_duplicate(
+        user_id,
+        parsed,
+        candidate["image_sha256"],
+    )
+    if duplicate:
+        with closing(sqlite3.connect(config.DB_PATH)) as conn:
+            with conn:
+                conn.execute(
+                    "UPDATE work_order_candidates SET status = 'cancelled' WHERE id = ?",
+                    (candidate_id,),
+                )
+        return {"saved": False, "reason": "duplicate", "duplicate": duplicate}
+
+    gross = parsed.get("gross_payment_amount_kopeks")
+    if gross is None or gross <= 0:
+        return {"saved": False, "reason": "missing_payment"}
+    now_text = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        with conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO work_orders (
+                    user_id, work_type, external_order_number, status,
+                    origin_address, destination_address, distance_km, weight_kg,
+                    started_at, completed_at, gross_payment_amount_kopeks,
+                    base_cost_kopeks, paid_delivery_kopeks,
+                    base_level_bonus_percent, base_level_bonus_amount_kopeks,
+                    high_demand_bonus_percent, high_demand_bonus_amount_kopeks,
+                    other_bonus_amount_kopeks, unidentified_bonus_amount_kopeks,
+                    total_bonus_amount_kopeks, user_level_at_order,
+                    source, image_sha256, recognition_confidence,
+                    field_confidence, ocr_text, verification_status,
+                    registered_at, possible_duplicate
+                )
+                VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?
+                )
+                """,
+                (
+                    user_id,
+                    candidate["work_type"],
+                    parsed.get("external_order_number"),
+                    parsed.get("status"),
+                    parsed.get("origin_address"),
+                    parsed.get("destination_address"),
+                    parsed.get("distance_km"),
+                    parsed.get("weight_kg"),
+                    parsed.get("started_at"),
+                    parsed.get("completed_at"),
+                    gross,
+                    parsed.get("base_cost_kopeks"),
+                    parsed.get("paid_delivery_kopeks"),
+                    parsed.get("base_level_bonus_percent"),
+                    parsed.get("base_level_bonus_amount_kopeks"),
+                    parsed.get("high_demand_bonus_percent"),
+                    parsed.get("high_demand_bonus_amount_kopeks"),
+                    parsed.get("other_bonus_amount_kopeks"),
+                    parsed.get("unidentified_bonus_amount_kopeks"),
+                    parsed.get("total_bonus_amount_kopeks"),
+                    parsed.get("user_level_at_order"),
+                    "telegram_screenshot",
+                    candidate["image_sha256"],
+                    parsed.get("confidence"),
+                    json.dumps(parsed.get("field_confidence", {}), ensure_ascii=False),
+                    parsed.get("ocr_text", ""),
+                    now_text,
+                    int(bool(candidate["possible_duplicate"])),
+                ),
+            )
+            order_id = cursor.lastrowid
+            conn.execute(
+                "UPDATE work_order_candidates SET status = 'confirmed' WHERE id = ?",
+                (candidate_id,),
+            )
+
+    event_key = f"work_order:{order_id}"
+    award_gamification_xp(
+        user_id,
+        "shift_report",
+        event_key,
+        candidate["work_type"],
+    )
+    update_gamification_task(
+        user_id,
+        "shift_report",
+        candidate["work_type"],
+        event_key,
+    )
+    return {"saved": True, "order_id": order_id, "order": get_work_order(user_id, order_id)}
+
+
+def cancel_work_order_candidate(candidate_id: int, user_id: int) -> bool:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE work_order_candidates
+                SET status = 'cancelled'
+                WHERE id = ? AND user_id = ? AND status = 'pending'
+                """,
+                (candidate_id, user_id),
+            )
+    return cursor.rowcount > 0
+
+
+def get_work_order(user_id: int, order_id: int) -> Dict | None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT * FROM work_orders WHERE id = ? AND user_id = ?",
+            (order_id, user_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_work_orders(user_id: int, work_type: str | None = None, limit: int = 100) -> List[Dict]:
+    limit = max(1, min(500, int(limit)))
+    params: list[object] = [user_id]
+    work_filter = ""
+    if work_type in {"taxi", "courier"}:
+        work_filter = "AND work_type = ?"
+        params.append(work_type)
+    params.append(limit)
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            f"""
+            SELECT * FROM work_orders
+            WHERE user_id = ? AND verification_status = 'confirmed'
+            {work_filter}
+            ORDER BY COALESCE(completed_at, registered_at) DESC
+            LIMIT ?
+            """,
+            tuple(params),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_work_orders_summary(user_id: int, work_type: str | None = None) -> Dict:
+    params: list[object] = [user_id]
+    work_filter = ""
+    if work_type in {"taxi", "courier"}:
+        work_filter = "AND work_type = ?"
+        params.append(work_type)
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        row = conn.execute(
+            f"""
+            SELECT
+                COUNT(*) AS order_count,
+                COALESCE(SUM(gross_payment_amount_kopeks), 0) AS gross_kopeks,
+                COALESCE(SUM(base_level_bonus_amount_kopeks), 0) AS base_bonus_kopeks,
+                COALESCE(SUM(high_demand_bonus_amount_kopeks), 0) AS high_demand_bonus_kopeks,
+                COALESCE(SUM(unidentified_bonus_amount_kopeks), 0) AS unidentified_bonus_kopeks,
+                COALESCE(SUM(total_bonus_amount_kopeks), 0) AS total_bonus_kopeks,
+                COALESCE(SUM(paid_delivery_kopeks), 0) AS paid_delivery_kopeks,
+                COALESCE(SUM(distance_km), 0) AS distance_km
+            FROM work_orders
+            WHERE user_id = ? AND verification_status = 'confirmed'
+            {work_filter}
+            """,
+            tuple(params),
+        ).fetchone()
+    count = int(row[0])
+    gross = int(row[1])
+    distance = float(row[7])
+    return {
+        "order_count": count,
+        "gross_payment_kopeks": gross,
+        "average_payment_kopeks": round(gross / count) if count else 0,
+        "base_bonus_kopeks": int(row[2]),
+        "high_demand_bonus_kopeks": int(row[3]),
+        "unidentified_bonus_kopeks": int(row[4]),
+        "total_bonus_kopeks": int(row[5]),
+        "paid_delivery_kopeks": int(row[6]),
+        "distance_km": round(distance, 3),
+        "income_per_km_kopeks": round(gross / distance) if distance > 0 else 0,
+    }
+
+
 def add_work_shift(
     user_id: int,
     work_type: str,
@@ -6108,6 +6460,8 @@ def export_user_data(user_id: int) -> Dict:
         "notification_preferences": ("notification_preferences", "user_id"),
         "coefficients": ("coefficients", "user_id"),
         "shifts": ("work_shifts", "user_id"),
+        "orders": ("work_orders", "user_id"),
+        "order_candidates": ("work_order_candidates", "user_id"),
         "reports": ("driver_reports", "user_id"),
         "subscriptions": ("user_subscriptions", "user_id"),
         "payments": ("telegram_star_payments", "user_id"),
@@ -6158,6 +6512,7 @@ def delete_user_data(user_id: int) -> None:
     """Erase application records owned by one user in a single transaction."""
     user_tables = (
         "coefficients", "locations", "user_activity_days", "work_shifts",
+        "work_orders", "work_order_candidates",
         "api_rate_limits", "driver_reports",
         "driver_profiles", "user_subscriptions", "payment_support_pending",
         "document_reminder_log", "telegram_star_payments",

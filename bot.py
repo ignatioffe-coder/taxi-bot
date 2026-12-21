@@ -18,6 +18,7 @@ from aiogram.types import (
 import config
 import database
 import notifications
+import screenshot_orders
 import subscriptions
 import yookassa
 
@@ -133,6 +134,202 @@ async def cmd_support_reply(message: types.Message):
         await message.answer("Не удалось отправить ответ пользователю.")
         return
     await message.answer("Ответ отправлен.")
+
+
+def _ruble_text(kopeks: int | None) -> str | None:
+    if kopeks is None:
+        return None
+    return f"{kopeks / 100:.2f}".rstrip("0").rstrip(".").replace(".", ",") + " ₽"
+
+
+def _order_confirmation_text(parsed: dict) -> str:
+    gross = _ruble_text(parsed.get("gross_payment_amount_kopeks"))
+    lines = ["Заказ успешно добавлен!\n"]
+    if gross:
+        lines.append(f"Оплата за заказ: {gross}")
+    if parsed.get("distance_km") is not None:
+        lines.append(f"Расстояние: {parsed['distance_km']:g} км")
+    if parsed.get("weight_kg") is not None:
+        lines.append(f"Вес: {parsed['weight_kg']:g} кг")
+    if parsed.get("base_level_bonus_amount_kopeks") is not None:
+        base_text = _ruble_text(parsed["base_level_bonus_amount_kopeks"])
+        percent = parsed.get("base_level_bonus_percent")
+        lines.append(
+            f"Базовая доплата: {base_text}"
+            + (f" ({percent:g}%)" if percent is not None else "")
+        )
+    if parsed.get("high_demand_bonus_amount_kopeks") is not None:
+        demand_text = _ruble_text(parsed["high_demand_bonus_amount_kopeks"])
+        percent = parsed.get("high_demand_bonus_percent")
+        lines.append(
+            f"Повышенный спрос: {demand_text}"
+            + (f" ({percent:g}%)" if percent is not None else "")
+        )
+    elif parsed.get("unidentified_bonus_amount_kopeks") is not None:
+        lines.append(
+            "Доплата неопределённого типа: "
+            + _ruble_text(parsed["unidentified_bonus_amount_kopeks"])
+        )
+    if parsed.get("paid_delivery_kopeks") is not None:
+        lines.append(
+            "Платная доставка отдельно: "
+            + _ruble_text(parsed["paid_delivery_kopeks"])
+        )
+    lines.append("\nЗаказ добавлен в твою статистику MOVENTA.")
+    return "\n".join(lines)
+
+
+@dp.callback_query()
+async def handle_work_order_confirmation(callback: types.CallbackQuery):
+    if not callback.from_user or not callback.data:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    if callback.data.startswith("order_confirm:"):
+        candidate_id = int(callback.data.split(":", 1)[1])
+        result = await asyncio.to_thread(
+            database.confirm_work_order_candidate,
+            candidate_id,
+            user_id,
+        )
+        if result["saved"]:
+            await callback.answer("Заказ подтверждён")
+            await callback.message.edit_text(
+                _order_confirmation_text(result["order"]),
+            )
+        elif result["reason"] == "duplicate":
+            await callback.answer("Заказ уже добавлен")
+            await callback.message.edit_text(
+                "Похоже, этот заказ уже добавлен в MOVENTA."
+            )
+        else:
+            await callback.answer("Не удалось сохранить заказ")
+            await callback.message.edit_text(
+                "Не удалось уверенно распознать информацию о заказе. "
+                "Попробуй отправить более чёткий скриншот."
+            )
+        return
+    if callback.data.startswith("order_cancel:"):
+        candidate_id = int(callback.data.split(":", 1)[1])
+        await asyncio.to_thread(
+            database.cancel_work_order_candidate,
+            candidate_id,
+            user_id,
+        )
+        await callback.answer("Отменено")
+        await callback.message.edit_text("Заказ не сохранён.")
+
+
+@dp.message(lambda message: bool(message.photo))
+async def handle_order_screenshot(message: types.Message):
+    user = message.from_user
+    if user is None:
+        return
+    database.add_user(
+        user.id,
+        user.username or "",
+        user.first_name or "",
+        user.last_name or "",
+    )
+    photo = message.photo[-1]
+    if photo.file_size and photo.file_size > 20 * 1024 * 1024:
+        await message.answer(
+            "Изображение слишком большое. Отправь скриншот размером до 20 МБ."
+        )
+        return
+
+    await message.answer("Распознаю заказ…")
+    try:
+        telegram_file = await bot.get_file(photo.file_id)
+        downloaded = await bot.download_file(telegram_file.file_path)
+        image_bytes = downloaded.getvalue() if hasattr(downloaded, "getvalue") else bytes(downloaded)
+    except Exception:
+        logger.exception("Could not download Telegram screenshot")
+        await message.answer(
+            "Не удалось обработать изображение. Попробуй отправить скриншот ещё раз."
+        )
+        return
+
+    ocr = await asyncio.to_thread(screenshot_orders.run_ocr, image_bytes)
+    if not ocr["available"]:
+        await message.answer(
+            "Не удалось распознать изображение. Попробуй отправить более чёткий "
+            "скриншот. Если проблема повторяется, сообщи в поддержку."
+        )
+        return
+    parsed = await asyncio.to_thread(screenshot_orders.parse_order_text, ocr["text"])
+    parsed["confidence"] = round(
+        min(1.0, (parsed["confidence"] + ocr["confidence"]) / 2),
+        3,
+    )
+    gross = parsed.get("gross_payment_amount_kopeks")
+    if gross is None or gross <= 0:
+        await message.answer(
+            "Не удалось уверенно распознать информацию о заказе. "
+            "Попробуй отправить более чёткий скриншот."
+        )
+        return
+    if parsed.get("status") == "cancelled":
+        await message.answer(
+            "На скриншоте указан отменённый заказ. Он не добавляется в выполненные."
+        )
+        return
+
+    work_type = await asyncio.to_thread(database.get_active_work_profile, user.id)
+    if work_type not in {"taxi", "courier"}:
+        work_type = "taxi"
+    image_hash = screenshot_orders.sha256_image(image_bytes)
+    duplicate = await asyncio.to_thread(
+        database.find_work_order_duplicate,
+        user.id,
+        parsed,
+        image_hash,
+    )
+    if duplicate:
+        await message.answer("Похоже, этот заказ уже добавлен в MOVENTA.")
+        return
+
+    candidate = await asyncio.to_thread(
+        database.create_work_order_candidate,
+        user.id,
+        work_type,
+        image_hash,
+        parsed,
+        message.message_id,
+    )
+    if parsed["confidence"] >= 0.85:
+        result = await asyncio.to_thread(
+            database.confirm_work_order_candidate,
+            candidate["candidate_id"],
+            user.id,
+        )
+        if result["saved"]:
+            await message.answer(_order_confirmation_text(result["order"]))
+        elif result["reason"] == "duplicate":
+            await message.answer("Похоже, этот заказ уже добавлен в MOVENTA.")
+        else:
+            await message.answer(
+                "Не удалось уверенно распознать информацию о заказе. "
+                "Попробуй отправить более чёткий скриншот."
+            )
+        return
+
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[[
+            InlineKeyboardButton(
+                text="Подтвердить",
+                callback_data=f"order_confirm:{candidate['candidate_id']}",
+            ),
+            InlineKeyboardButton(
+                text="Отменить",
+                callback_data=f"order_cancel:{candidate['candidate_id']}",
+            ),
+        ]]
+    )
+    await message.answer(
+        "Распознавание требует проверки ключевых данных.",
+        reply_markup=keyboard,
+    )
 
 
 @dp.message()
