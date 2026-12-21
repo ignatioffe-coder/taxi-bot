@@ -367,7 +367,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["summary"]["unidentified_bonus_kopeks"], 0)
         self.assertEqual(len(payload["orders"]), 1)
 
-    async def test_screenshot_order_income_is_added_on_upload_day(self):
+    async def test_screenshot_orders_aggregate_on_completion_day(self):
         import database
 
         await self.complete_onboarding(work_type="courier")
@@ -375,44 +375,131 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             hour=18, minute=30, second=0, microsecond=0
         )
         upload_text = upload_time.strftime("%Y-%m-%d %H:%M:%S")
-        work_date = upload_time.date().isoformat()
-        database.add_work_shift(
-            123456, "courier", None, 500, 0, 0, 0, 0, 0, 2,
-            work_date=work_date,
-        )
+        completed_day = upload_time.date() - timedelta(days=2)
+        work_date = completed_day.isoformat()
+        order_day_text = completed_day.strftime("%d.%m.%Y")
         parsed = screenshot_orders.parse_order_text(
-            "Оплата за заказ: 111 ₽\nДоплата 20%: 18,50 ₽"
+            f"""
+            Оплата за заказ: 111 ₽
+            Доплата 20%: 18,50 ₽
+            Расстояние: 1 км
+            Начало: {order_day_text} 10:00
+            Завершение: {order_day_text} 10:30
+            """
         )
-        candidate = await asyncio.to_thread(
+        second_parsed = screenshot_orders.parse_order_text(
+            f"""
+            Оплата за заказ: 100 ₽
+            Расстояние: 2 км
+            Начало: {order_day_text} 11:00
+            Завершение: {order_day_text} 11:20
+            """
+        )
+        for image_hash, order_data, message_id in (
+            ("c" * 64, parsed, 1003),
+            ("d" * 64, second_parsed, 1004),
+        ):
+            candidate = await asyncio.to_thread(
+                database.create_work_order_candidate,
+                123456,
+                "courier",
+                image_hash,
+                order_data,
+                message_id,
+                upload_text,
+            )
+            saved = await asyncio.to_thread(
+                database.confirm_work_order_candidate,
+                candidate["candidate_id"],
+                123456,
+            )
+            self.assertTrue(saved["saved"])
+            self.assertEqual(saved["order"]["registered_at"], upload_text)
+            self.assertEqual(saved["order"]["work_date"], work_date)
+
+        other_work_date = completed_day + timedelta(days=1)
+        other_day_text = other_work_date.strftime("%d.%m.%Y")
+        other_day_order = screenshot_orders.parse_order_text(
+            f"""
+            Оплата за заказ: 80 ₽
+            Начало: {other_day_text} 12:00
+            Завершение: {other_day_text} 12:10
+            """
+        )
+        other_day_candidate = await asyncio.to_thread(
             database.create_work_order_candidate,
             123456,
-            "courier",
-            "c" * 64,
-            parsed,
-            1003,
+            "taxi",
+            "e" * 64,
+            other_day_order,
+            1005,
             upload_text,
         )
-        saved = await asyncio.to_thread(
+        other_day_saved = await asyncio.to_thread(
             database.confirm_work_order_candidate,
-            candidate["candidate_id"],
+            other_day_candidate["candidate_id"],
             123456,
         )
-        self.assertTrue(saved["saved"])
-        self.assertEqual(saved["order"]["registered_at"], upload_text)
+        self.assertTrue(other_day_saved["saved"])
+        self.assertEqual(
+            other_day_saved["order"]["work_date"],
+            other_work_date.isoformat(),
+        )
+
+        fallback_order = screenshot_orders.parse_order_text(
+            "Оплата за заказ: 70 ₽"
+        )
+        fallback_candidate = await asyncio.to_thread(
+            database.create_work_order_candidate,
+            123456,
+            "taxi",
+            "f" * 64,
+            fallback_order,
+            1006,
+            upload_text,
+        )
+        fallback_saved = await asyncio.to_thread(
+            database.confirm_work_order_candidate,
+            fallback_candidate["candidate_id"],
+            123456,
+        )
+        self.assertTrue(fallback_saved["saved"])
+        self.assertEqual(
+            fallback_saved["order"]["work_date"],
+            upload_time.date().isoformat(),
+        )
+        self.assertIsNone(fallback_saved["order"]["duration_minutes"])
+
+        completed_date = datetime.combine(completed_day, datetime.min.time())
+        summary = await asyncio.to_thread(
+            database.get_work_summary,
+            123456,
+            "courier",
+            completed_date,
+        )
+        self.assertEqual(summary["gross_income"], 211)
+        self.assertEqual(summary["screenshot_order_income"], 211)
+        self.assertEqual(summary["screenshot_order_count"], 2)
+        self.assertEqual(summary["orders_count"], 2)
+        self.assertEqual(summary["hours_worked"], 0.83)
+        self.assertEqual(summary["distance_km"], 3)
+        self.assertEqual(summary["average_order_duration_minutes"], 25)
+        self.assertEqual(summary["net_income"], 211)
+        self.assertEqual(len(summary["recent_shifts"]), 1)
+        self.assertEqual(
+            summary["recent_shifts"][0]["source"],
+            "screenshot_orders",
+        )
 
         upload_day = datetime.combine(upload_time.date(), datetime.min.time())
-        summary = await asyncio.to_thread(
+        upload_day_summary = await asyncio.to_thread(
             database.get_work_summary,
             123456,
             "courier",
             upload_day,
         )
-        self.assertEqual(summary["gross_income"], 611)
-        self.assertEqual(summary["screenshot_order_income"], 111)
-        self.assertEqual(summary["screenshot_order_count"], 1)
-        self.assertEqual(summary["orders_count"], 1)
-        self.assertEqual(summary["net_income"], 611)
-
+        self.assertEqual(upload_day_summary["screenshot_order_income"], 0)
+        self.assertEqual(upload_day_summary["gross_income"], 0)
         next_day_summary = await asyncio.to_thread(
             database.get_work_summary,
             123456,
@@ -427,7 +514,87 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "taxi",
             upload_day,
         )
-        self.assertEqual(taxi_summary["screenshot_order_income"], 0)
+        self.assertEqual(taxi_summary["screenshot_order_income"], 70)
+        self.assertEqual(taxi_summary["screenshot_order_count"], 1)
+        with closing(sqlite3.connect(config.DB_PATH)) as conn:
+            taxi_days = conn.execute(
+                """
+                SELECT work_date, gross_income, orders_count, hours_worked
+                FROM work_shifts
+                WHERE user_id = ? AND work_type = ?
+                  AND source = 'screenshot_orders'
+                ORDER BY work_date
+                """,
+                (123456, "taxi"),
+            ).fetchall()
+        self.assertEqual(len(taxi_days), 2)
+        self.assertEqual(taxi_days[0][0], other_work_date.isoformat())
+        self.assertEqual(taxi_days[0][1:3], (80, 1))
+        self.assertAlmostEqual(taxi_days[0][3], 10 / 60)
+        self.assertEqual(
+            taxi_days[1],
+            (upload_time.date().isoformat(), 70, 1, 0),
+        )
+
+    async def test_existing_screenshot_orders_migrate_into_daily_shift(self):
+        import database
+
+        await self.complete_onboarding(work_type="taxi")
+        completed_day = database.get_moscow_time().date() - timedelta(days=2)
+        order_day_text = completed_day.strftime("%d.%m.%Y")
+        parsed = screenshot_orders.parse_order_text(
+            f"""
+            Оплата за заказ: 250 ₽
+            Начало: {order_day_text} 10:00
+            Завершение: {order_day_text} 10:40
+            """
+        )
+        candidate = await asyncio.to_thread(
+            database.create_work_order_candidate,
+            123456,
+            "taxi",
+            "e" * 64,
+            parsed,
+            1005,
+            database.get_moscow_time().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        saved = await asyncio.to_thread(
+            database.confirm_work_order_candidate,
+            candidate["candidate_id"],
+            123456,
+        )
+        self.assertTrue(saved["saved"])
+
+        with closing(sqlite3.connect(config.DB_PATH)) as conn:
+            with conn:
+                conn.execute("PRAGMA user_version = 1")
+                conn.execute(
+                    """
+                    UPDATE work_orders
+                    SET work_date = NULL, duration_minutes = NULL
+                    WHERE id = ?
+                    """,
+                    (saved["order_id"],),
+                )
+                conn.execute(
+                    """
+                    DELETE FROM work_shifts
+                    WHERE user_id = ? AND source = 'screenshot_orders'
+                    """,
+                    (123456,),
+                )
+        database.init_db()
+
+        summary = await asyncio.to_thread(
+            database.get_work_summary,
+            123456,
+            "taxi",
+            datetime.combine(completed_day, datetime.min.time()),
+        )
+        self.assertEqual(summary["gross_income"], 250)
+        self.assertEqual(summary["hours_worked"], 0.67)
+        self.assertEqual(summary["orders_count"], 1)
+        self.assertEqual(len(summary["recent_shifts"]), 1)
 
     async def test_screenshot_order_requires_confirmed_payment(self):
         import database
@@ -4057,9 +4224,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             columns = {
                 row[1] for row in conn.execute("PRAGMA table_info(work_shifts)")
             }
-            started_at, vehicle_type, orders_count_known = conn.execute(
+            started_at, vehicle_type, orders_count_known, source = conn.execute(
                 """
-                SELECT started_at, vehicle_type, orders_count_known
+                SELECT started_at, vehicle_type, orders_count_known, source
                 FROM work_shifts WHERE user_id = ?
                 """,
                 (123456,),
@@ -4074,6 +4241,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(started_at)
         self.assertEqual(vehicle_type, "")
         self.assertEqual(orders_count_known, 0)
+        self.assertEqual(source, "manual")
         self.assertIsNotNone(rate_limit_table)
 
     async def test_shift_rejects_invalid_values(self):
