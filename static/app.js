@@ -2507,12 +2507,19 @@
       info.className = "shift-info";
       const title = document.createElement("p");
       title.className = "shift-title";
-      title.textContent = shift.district || "Смена без района";
+      const screenshotOrders = shift.source === "screenshot_orders";
+      title.textContent = screenshotOrders
+        ? "Заказы по скриншотам"
+        : shift.district || "Смена без района";
       const subtitle = document.createElement("span");
       subtitle.className = "shift-subtitle";
       const shiftDate = shift.work_date || shift.started_at || shift.timestamp;
-      const details = [`${formatDate(shiftDate)} · ${shift.hours_worked || 0} ч`];
-      if (workType === "courier") {
+      const details = [
+        `${formatDate(shiftDate)} · ${shift.hours_worked || 0} ч${
+          screenshotOrders ? " по заказам" : ""
+        }`,
+      ];
+      if (screenshotOrders || workType === "courier") {
         details.push(shift.orders_count_known
           ? `${shift.orders_count || 0} заказов`
           : "число заказов не записано");
@@ -2533,7 +2540,7 @@
       gross.textContent = `доходы ${currency.format(Number(shift.gross_income) + Number(shift.tips))}`;
       money.append(netValue, gross);
       row.append(info, money);
-      if (editable) {
+      if (editable && !screenshotOrders) {
         const edit = document.createElement("button");
         edit.className = "text-button shift-edit-button";
         edit.type = "button";
@@ -2852,7 +2859,11 @@
         const subtitle = document.createElement("p");
         subtitle.className = "shift-subtitle";
         const parts = [];
-        if (order.completed_at) parts.push(order.completed_at.slice(0, 16).replace(" ", " · "));
+        const orderDateTime = order.completed_at || order.started_at || order.work_date;
+        if (orderDateTime) parts.push(orderDateTime.slice(0, 16).replace(" ", " · "));
+        if (order.duration_minutes != null) {
+          parts.push(`${order.duration_minutes} мин на заказ`);
+        }
         if (order.distance_km != null) parts.push(`${order.distance_km} км`);
         if (order.weight_kg != null) parts.push(`${order.weight_kg} кг`);
         subtitle.textContent = parts.join(" · ") || "Данные сохранены";
