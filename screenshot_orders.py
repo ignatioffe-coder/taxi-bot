@@ -8,7 +8,7 @@ import os
 import sys
 import re
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
@@ -39,13 +39,13 @@ DATE_TIME_PATTERN = re.compile(
     r"(?:[\s,]*(?:в)?\s*)?"
     r"(\d{1,2}:\d{2}(?::\d{2})?)"
 )
-BASE_LEVEL_BY_PERCENT = {
-    10.0: "Бронза",
-    15.0: "Серебро",
-    20.0: "Золото",
-    25.0: "Платинум",
-}
 BASE_LEVELS = {
+    "bronze": (10.0, "Бронза"),
+    "silver": (15.0, "Серебро"),
+    "gold": (20.0, "Золото"),
+    "platinum": (25.0, "Платинум"),
+}
+BASE_LEVELS_BY_NAME = {
     "бронза": (10.0, "Бронза"),
     "серебро": (15.0, "Серебро"),
     "золото": (20.0, "Золото"),
@@ -302,6 +302,7 @@ def parse_order_text(text: str) -> dict[str, Any]:
     base_level_bonus_amount: int | None = None
     high_demand_bonus_percent: float | None = None
     high_demand_bonus_amount: int | None = None
+    unidentified_bonus_percent: float | None = None
     unidentified_bonus_amount: int | None = None
     other_bonus_amount: int | None = None
     user_level_at_order: str | None = None
@@ -315,7 +316,7 @@ def parse_order_text(text: str) -> dict[str, Any]:
         percent = _decimal_value(percent_match.group(1)) if percent_match else None
         level_match = next(
             (
-                level for key, level in BASE_LEVELS.items()
+                level for key, level in BASE_LEVELS_BY_NAME.items()
                 if re.search(rf"\b{key}\b", line, re.IGNORECASE)
             ),
             None,
@@ -336,16 +337,15 @@ def parse_order_text(text: str) -> dict[str, Any]:
         elif (
             re.search(r"базов|уровень|уровня", lower_line)
             or level_match is not None
-            or percent in BASE_LEVEL_BY_PERCENT
         ):
             base_level_bonus_percent = percent
             base_level_bonus_amount = amount
-            user_level_at_order = (
-                level_match[1]
-                if level_match
-                else BASE_LEVEL_BY_PERCENT.get(percent)
-            )
+            user_level_at_order = level_match[1] if level_match else None
         elif percent is not None or amount is not None:
+            if percent is not None:
+                unidentified_bonus_percent = (
+                    (unidentified_bonus_percent or 0) + percent
+                )
             unidentified_bonus_amount = (
                 (unidentified_bonus_amount or 0) + amount
                 if amount is not None
@@ -437,6 +437,7 @@ def parse_order_text(text: str) -> dict[str, Any]:
         "base_level_bonus_amount_kopeks": 0.88 if base_level_bonus_amount is not None else 0.0,
         "high_demand_bonus_percent": 0.88 if high_demand_bonus_percent is not None else 0.0,
         "high_demand_bonus_amount_kopeks": 0.88 if high_demand_bonus_amount is not None else 0.0,
+        "unidentified_bonus_percent": 0.76 if unidentified_bonus_percent is not None else 0.0,
         "unidentified_bonus_amount_kopeks": 0.76 if unidentified_bonus_amount is not None else 0.0,
         "distance": 0.95 if distance_km is not None else 0.0,
         "weight": 0.95 if weight_kg is not None else 0.0,
@@ -467,6 +468,7 @@ def parse_order_text(text: str) -> dict[str, Any]:
         "base_level_bonus_amount_kopeks": base_level_bonus_amount,
         "high_demand_bonus_percent": high_demand_bonus_percent,
         "high_demand_bonus_amount_kopeks": high_demand_bonus_amount,
+        "unidentified_bonus_percent": unidentified_bonus_percent,
         "other_bonus_amount_kopeks": other_bonus_amount,
         "unidentified_bonus_amount_kopeks": unidentified_bonus_amount,
         "total_bonus_amount_kopeks": total_bonus_amount,
@@ -475,6 +477,74 @@ def parse_order_text(text: str) -> dict[str, Any]:
         "field_confidence": confidences,
         "ocr_text": text,
     }
+
+
+def classify_bonus_for_profile(
+    parsed: dict[str, Any],
+    base_bonus_level: str | None,
+) -> dict[str, Any]:
+    """Split a generic bonus into its profile baseline and demand increment."""
+    result = dict(parsed)
+    level = BASE_LEVELS.get(base_bonus_level or "")
+    if level is None:
+        return result
+
+    base_percent, level_title = level
+    result["user_level_at_order"] = level_title
+    displayed_percent = result.get("unidentified_bonus_percent")
+    if (
+        displayed_percent is None
+        or result.get("base_level_bonus_percent") is not None
+        or result.get("high_demand_bonus_percent") is not None
+    ):
+        return result
+
+    if displayed_percent < base_percent:
+        return result
+
+    total_amount = result.get("unidentified_bonus_amount_kopeks")
+    base_amount = None
+    demand_amount = None
+    if total_amount is not None:
+        base_amount = int(
+            (
+                Decimal(total_amount)
+                * Decimal(str(base_percent))
+                / Decimal(str(displayed_percent))
+            ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        )
+        base_amount = min(max(base_amount, 0), total_amount)
+        demand_amount = total_amount - base_amount
+
+    demand_percent = round(displayed_percent - base_percent, 2)
+    result.update({
+        "base_level_bonus_percent": base_percent,
+        "base_level_bonus_amount_kopeks": base_amount,
+        "high_demand_bonus_percent": demand_percent,
+        "high_demand_bonus_amount_kopeks": demand_amount,
+        "unidentified_bonus_percent": None,
+        "unidentified_bonus_amount_kopeks": None,
+    })
+    confidences = dict(result.get("field_confidence", {}))
+    confidences.update({
+        "base_level_bonus_percent": 0.9,
+        "base_level_bonus_amount_kopeks": 0.9 if base_amount is not None else 0.0,
+        "high_demand_bonus_percent": 0.9,
+        "high_demand_bonus_amount_kopeks": 0.9 if demand_amount is not None else 0.0,
+        "unidentified_bonus_percent": 0.0,
+        "unidentified_bonus_amount_kopeks": 0.0,
+    })
+    result["field_confidence"] = confidences
+    result["total_bonus_amount_kopeks"] = sum(
+        amount
+        for amount in (
+            base_amount,
+            demand_amount,
+            result.get("other_bonus_amount_kopeks"),
+        )
+        if amount is not None
+    )
+    return result
 
 
 def merge_order_parses(parsed_orders: list[dict[str, Any]]) -> dict[str, Any]:
@@ -498,6 +568,7 @@ def merge_order_parses(parsed_orders: list[dict[str, Any]]) -> dict[str, Any]:
         "base_level_bonus_amount_kopeks",
         "high_demand_bonus_percent",
         "high_demand_bonus_amount_kopeks",
+        "unidentified_bonus_percent",
         "other_bonus_amount_kopeks",
         "unidentified_bonus_amount_kopeks",
         "user_level_at_order",

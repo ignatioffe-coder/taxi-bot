@@ -245,6 +245,7 @@ def init_db():
             high_demand_bonus_amount_kopeks INTEGER,
             other_bonus_amount_kopeks INTEGER,
             unidentified_bonus_amount_kopeks INTEGER,
+            unidentified_bonus_percent REAL,
             total_bonus_amount_kopeks INTEGER,
             user_level_at_order TEXT,
             source TEXT NOT NULL DEFAULT 'telegram_screenshot',
@@ -258,6 +259,13 @@ def init_db():
             possible_duplicate INTEGER NOT NULL DEFAULT 0
         )
     """)
+    work_order_columns = {
+        row[1] for row in cursor.execute("PRAGMA table_info(work_orders)").fetchall()
+    }
+    if "unidentified_bonus_percent" not in work_order_columns:
+        cursor.execute(
+            "ALTER TABLE work_orders ADD COLUMN unidentified_bonus_percent REAL"
+        )
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_work_orders_user ON work_orders (user_id, registered_at)"
     )
@@ -660,6 +668,7 @@ def init_db():
             vehicle_make TEXT NOT NULL DEFAULT '',
             vehicle_model TEXT NOT NULL DEFAULT '',
             city TEXT NOT NULL DEFAULT '',
+            base_bonus_level TEXT NOT NULL DEFAULT '',
             vehicle_year INTEGER,
             fuel_type TEXT NOT NULL DEFAULT '',
             weekly_income_goal REAL NOT NULL DEFAULT 0,
@@ -690,6 +699,7 @@ def init_db():
                 vehicle_make TEXT NOT NULL DEFAULT '',
                 vehicle_model TEXT NOT NULL DEFAULT '',
                 city TEXT NOT NULL DEFAULT '',
+                base_bonus_level TEXT NOT NULL DEFAULT '',
                 vehicle_year INTEGER,
                 fuel_type TEXT NOT NULL DEFAULT '',
                 weekly_income_goal REAL NOT NULL DEFAULT 0,
@@ -723,6 +733,11 @@ def init_db():
     if "city" not in profile_columns:
         cursor.execute(
             "ALTER TABLE driver_profiles ADD COLUMN city TEXT NOT NULL DEFAULT ''"
+        )
+    if "base_bonus_level" not in profile_columns:
+        cursor.execute(
+            "ALTER TABLE driver_profiles ADD COLUMN "
+            "base_bonus_level TEXT NOT NULL DEFAULT ''"
         )
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS document_reminder_log (
@@ -4048,13 +4063,15 @@ def confirm_work_order_candidate(candidate_id: int, user_id: int) -> Dict:
                     base_level_bonus_percent, base_level_bonus_amount_kopeks,
                     high_demand_bonus_percent, high_demand_bonus_amount_kopeks,
                     other_bonus_amount_kopeks, unidentified_bonus_amount_kopeks,
-                    total_bonus_amount_kopeks, user_level_at_order,
+                    unidentified_bonus_percent, total_bonus_amount_kopeks,
+                    user_level_at_order,
                     source, image_sha256, recognition_confidence,
                     field_confidence, ocr_text, verification_status,
                     registered_at, possible_duplicate
                 )
                 VALUES (
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?,
                     ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?
                 )
                 """,
@@ -4078,6 +4095,7 @@ def confirm_work_order_candidate(candidate_id: int, user_id: int) -> Dict:
                     parsed.get("high_demand_bonus_amount_kopeks"),
                     parsed.get("other_bonus_amount_kopeks"),
                     parsed.get("unidentified_bonus_amount_kopeks"),
+                    parsed.get("unidentified_bonus_percent"),
                     parsed.get("total_bonus_amount_kopeks"),
                     parsed.get("user_level_at_order"),
                     "telegram_screenshot",
@@ -6653,6 +6671,7 @@ def get_driver_profile(user_id: int, work_type: str | None = None) -> Dict:
             "vehicle_make": "",
             "vehicle_model": "",
             "city": "",
+            "base_bonus_level": "",
             "vehicle_year": None,
             "fuel_type": "",
             "weekly_income_goal": 0,
@@ -6667,7 +6686,8 @@ def save_driver_profile(user_id: int, profile: Dict) -> None:
     """Insert or update a validated driver profile."""
     fields = (
         "work_type", "vehicle_type", "vehicle_make", "vehicle_model", "city",
-        "vehicle_year", "fuel_type", "weekly_income_goal", "reminders_enabled",
+        "base_bonus_level", "vehicle_year", "fuel_type", "weekly_income_goal",
+        "reminders_enabled",
         *DOCUMENT_FIELDS,
     )
     values = [profile[field] for field in fields]
