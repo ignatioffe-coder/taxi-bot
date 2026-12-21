@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
+import sys
 import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -18,7 +20,7 @@ except ImportError:
 
 
 MONEY_PATTERN = re.compile(
-    r"(?<![\d])(-?\d[\d\s]*(?:[.,]\d{1,2})?)\s*(?:₽|руб(?:\.|лей?)?)",
+    r"(?<![\d])(-?\d[\d\s]*(?:[.,]\d{1,2})?)\s*(?:₽|[PpРр](?:уб(?:\.|лей?)?)?\.?|руб(?:\.|лей?)?)",
     re.IGNORECASE,
 )
 PERCENT_PATTERN = re.compile(r"(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:%|процент)")
@@ -32,7 +34,8 @@ ORDER_NUMBER_PATTERN = re.compile(
     r"(?i)(?:номер\s*заказа|заказ\s*(?:№|#)|№\s*заказа)\s*[:\-]?\s*([A-Za-zА-Яа-я0-9][A-Za-zА-Яа-я0-9\-_/]{2,})"
 )
 DATE_TIME_PATTERN = re.compile(
-    r"(\d{1,2}[.\/-]\d{1,2}[.\/-]\d{2,4})"
+    r"((?:\d{4}[.\/-]\d{1,2}[.\/-]\d{1,2})|"
+    r"(?:\d{1,2}[.\/-]\d{1,2}[.\/-]\d{2,4}))"
     r"(?:[\s,]*(?:в)?\s*)?"
     r"(\d{1,2}:\d{2}(?::\d{2})?)"
 )
@@ -48,6 +51,12 @@ def prepare_image(image_bytes: bytes) -> bytes:
         image.load()
         if image.width * image.height > 12_000_000:
             scale = (12_000_000 / (image.width * image.height)) ** 0.5
+            image = image.resize(
+                (max(1, int(image.width * scale)), max(1, int(image.height * scale))),
+                Image.Resampling.LANCZOS,
+            )
+        elif max(image.width, image.height) < 1800:
+            scale = 3
             image = image.resize(
                 (max(1, int(image.width * scale)), max(1, int(image.height * scale))),
                 Image.Resampling.LANCZOS,
@@ -68,17 +77,30 @@ def run_ocr(image_bytes: bytes) -> dict[str, Any]:
         return {"available": False, "text": "", "error": "OCR dependency is unavailable"}
 
     try:
+        if sys.platform.startswith("win"):
+            windows_tesseract = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+            if os.path.exists(windows_tesseract):
+                pytesseract.pytesseract.tesseract_cmd = windows_tesseract
+        project_tessdata = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "tessdata",
+        )
+        tessdata_option = (
+            f"--tessdata-dir {project_tessdata}"
+            if os.path.isdir(project_tessdata)
+            else ""
+        )
         prepared = prepare_image(image_bytes)
         image = Image.open(io.BytesIO(prepared))
         text = pytesseract.image_to_string(
             image,
             lang="rus+eng",
-            config="--oem 1 --psm 6",
+            config=f"{tessdata_option} --oem 1 --psm 11",
         )
         data = pytesseract.image_to_data(
             image,
             lang="rus+eng",
-            config="--oem 1 --psm 6",
+            config=f"{tessdata_option} --oem 1 --psm 11",
             output_type=pytesseract.Output.DICT,
         )
         confidences = [
@@ -122,13 +144,15 @@ def _decimal_value(value: str) -> float | None:
 def _normalize_space(text: str) -> str:
     text = text.replace("\xa0", " ")
     text = re.sub(r"[ \t]+", " ", text)
+    text = "\n".join(line.strip() for line in text.splitlines())
     return re.sub(r"\n\s*\n+", "\n", text).strip()
 
 
 def _labeled_money(text: str, patterns: tuple[str, ...]) -> tuple[int | None, float]:
     lowered = text.lower()
+    lines = lowered.splitlines()
     for label_pattern in patterns:
-        for line in lowered.splitlines():
+        for index, line in enumerate(lines):
             if re.search(label_pattern, line, re.IGNORECASE):
                 match = MONEY_PATTERN.search(line)
                 if match:
@@ -136,6 +160,28 @@ def _labeled_money(text: str, patterns: tuple[str, ...]) -> tuple[int | None, fl
                     if amount is not None:
                         confidence = 0.95 if len(patterns) == 1 else 0.88
                         return amount, confidence
+                if index + 1 < len(lines):
+                    match = MONEY_PATTERN.search(lines[index + 1])
+                    if match:
+                        amount = _to_kopeks(match.group(1))
+                        if amount is not None:
+                            return amount, 0.88
+                    decimal_match = re.search(
+                        r"(?<![\d])(-?\d[\d\s]*(?:[.,]\d{1,2})?)",
+                        lines[index + 1],
+                    )
+                    if decimal_match:
+                        raw_amount = decimal_match.group(1).replace(" ", "")
+                        if (
+                            re.fullmatch(r"\d{5}", raw_amount)
+                            and "." not in raw_amount
+                            and "," not in raw_amount
+                        ):
+                            amount = round(int(raw_amount) / 10)
+                        else:
+                            amount = _to_kopeks(raw_amount)
+                        if amount is not None:
+                            return amount, 0.76
     return None, 0.0
 
 
@@ -143,7 +189,7 @@ def _extract_address(text: str, labels: tuple[str, ...]) -> tuple[str | None, fl
     lines = text.splitlines()
     for index, line in enumerate(lines):
         lowered = line.lower()
-        if any(re.search(label, lowered) for label in labels):
+        if any(re.search(label, lowered, re.IGNORECASE) for label in labels):
             candidate = re.sub(
                 r"(?i)^(?:адрес\s+(?:отправления|назначения)|откуда|куда|отправление|назначение)\s*[:\-]?\s*",
                 "",
@@ -159,28 +205,57 @@ def _extract_address(text: str, labels: tuple[str, ...]) -> tuple[str | None, fl
     return None, 0.0
 
 
+def _labeled_decimal(text: str, label_pattern: str) -> float | None:
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if re.search(label_pattern, line, re.IGNORECASE):
+            match = re.search(
+                r"(\d+(?:[.,]\d+)?|[.,]\d+)",
+                line,
+            )
+            if not match and index + 1 < len(lines):
+                match = re.search(
+                    r"(\d+(?:[.,]\d+)?|[.,]\d+)",
+                    lines[index + 1],
+                )
+            if match:
+                raw = match.group(1)
+                if raw.startswith(",") or raw.startswith("."):
+                    raw = "0" + raw
+                return _decimal_value(raw)
+    return None
+
+
+def _parse_date_and_time(date_value: str, time_value: str) -> datetime | None:
+    date_value = date_value.replace("/", ".").replace("-", ".")
+    parts = date_value.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        first, second, third = (int(part) for part in parts)
+        time_parts = [int(part) for part in time_value.split(":")]
+        if first >= 1000:
+            year, month, day = first, second, third
+        else:
+            day, month, year = first, second, third
+            if year < 100:
+                year += 2000
+        while len(time_parts) < 3:
+            time_parts.append(0)
+        return datetime(year, month, day, *time_parts[:3])
+    except (ValueError, TypeError):
+        return None
+
+
 def _parse_datetime(text: str) -> tuple[str | None, float]:
     match = DATE_TIME_PATTERN.search(text)
     if not match:
         return None, 0.0
     date_value, time_value = match.groups()
-    date_value = date_value.replace("/", ".").replace("-", ".")
-    parts = date_value.split(".")
-    if len(parts) == 3:
-        day, month, year = parts
-        if len(year) == 2:
-            year = f"20{year}"
-        try:
-            parsed = datetime(
-                int(year),
-                int(month),
-                int(day),
-                *([int(part) for part in time_value.split(":")]),
-            )
-            return parsed.strftime("%Y-%m-%d %H:%M:%S"), 0.92
-        except (ValueError, TypeError):
-            return None, 0.0
-    return None, 0.0
+    parsed = _parse_date_and_time(date_value, time_value)
+    if parsed is None:
+        return None, 0.0
+    return parsed.strftime("%Y-%m-%d %H:%M:%S"), 0.92
 
 
 def parse_order_text(text: str) -> dict[str, Any]:
@@ -220,6 +295,11 @@ def parse_order_text(text: str) -> dict[str, Any]:
         percent = _decimal_value(percent_match.group(1)) if percent_match else None
         money_match = MONEY_PATTERN.search(line)
         amount = _to_kopeks(money_match.group(1)) if money_match else None
+        if amount is None:
+            line_index = text.splitlines().index(line)
+            if line_index + 1 < len(text.splitlines()):
+                next_match = MONEY_PATTERN.search(text.splitlines()[line_index + 1])
+                amount = _to_kopeks(next_match.group(1)) if next_match else None
         lower_line = line.lower()
         if re.search(r"повышенн(?:ый|ая|ое)\s*спрос|спрос", lower_line):
             high_demand_bonus_percent = percent
@@ -236,16 +316,21 @@ def parse_order_text(text: str) -> dict[str, Any]:
 
     distance_match = DISTANCE_PATTERN.search(text)
     distance_km = _decimal_value(distance_match.group(2)) if distance_match else None
+    if distance_km is None:
+        distance_km = _labeled_decimal(text, r"(?:расстояние|дистанция)")
+
     weight_match = WEIGHT_PATTERN.search(text)
     weight_kg = _decimal_value(weight_match.group(2)) if weight_match else None
+    if weight_kg is None:
+        weight_kg = _labeled_decimal(text, r"(?:вес|масса)")
 
     origin_address, origin_confidence = _extract_address(
         text,
-        (r"адрес\s*отправления", r"откуда", r"отправление"),
+        (r"^адрес\s*отправления", r"^откуда(?:\s*[:\-]?)?$", r"^отправление"),
     )
     destination_address, destination_confidence = _extract_address(
         text,
-        (r"адрес\s*назначения", r"куда", r"назначение"),
+        (r"^адрес\s*назначения", r"^куда(?:\s*[:\-]?)?$", r"^назначение"),
     )
 
     order_number_match = ORDER_NUMBER_PATTERN.search(text)
@@ -253,7 +338,10 @@ def parse_order_text(text: str) -> dict[str, Any]:
 
     status = None
     status_confidence = 0.0
-    if re.search(r"\b(?:завершён|выполнен|доставлен)\b", lowered):
+    if re.search(
+        r"\b(?:завершён|завершен|выполнен|доставлен)\b",
+        lowered,
+    ):
         status = "completed"
         status_confidence = 0.95
     elif re.search(r"\b(?:отменён|отменен)\b", lowered):
@@ -261,30 +349,20 @@ def parse_order_text(text: str) -> dict[str, Any]:
         status_confidence = 0.95
 
     labeled_times = re.findall(
-        r"(?i)(начал[о|а]?|время\s*начала|завершен[о|а]|время\s*завершения)"
-        r".{0,20}?(\d{1,2}[.\/-]\d{1,2}[.\/-]\d{2,4})"
+        r"(?i)((?:время\s*)?начало|начал[оа]|"
+        r"(?:время\s*)?завершение|завершён|завершен)"
+        r".{0,24}?((?:\d{4}[.\/-]\d{1,2}[.\/-]\d{1,2})|"
+        r"(?:\d{1,2}[.\/-]\d{1,2}[.\/-]\d{2,4}))"
         r"(?:[\s,]*(?:в)?\s*)(\d{1,2}:\d{2}(?::\d{2})?)",
         text,
     )
     started_at = None
     completed_at = None
     for label, date_value, time_value in labeled_times:
-        date_value = date_value.replace("/", ".").replace("-", ".")
-        parts = date_value.split(".")
-        if len(parts) != 3:
+        parsed_datetime = _parse_date_and_time(date_value, time_value)
+        if parsed_datetime is None:
             continue
-        day, month, year = parts
-        if len(year) == 2:
-            year = f"20{year}"
-        try:
-            parsed = datetime(
-                int(year),
-                int(month),
-                int(day),
-                *[int(part) for part in time_value.split(":")],
-            ).strftime("%Y-%m-%d %H:%M:%S")
-        except (ValueError, TypeError):
-            continue
+        parsed = parsed_datetime.strftime("%Y-%m-%d %H:%M:%S")
         if re.search(r"начал", label, re.IGNORECASE):
             started_at = parsed
         else:
@@ -294,24 +372,9 @@ def parse_order_text(text: str) -> dict[str, Any]:
         generic_match = DATE_TIME_PATTERN.findall(text)
         parsed_values = []
         for date_value, time_value in generic_match:
-            date_value = date_value.replace("/", ".").replace("-", ".")
-            parts = date_value.split(".")
-            if len(parts) != 3:
-                continue
-            day, month, year = parts
-            if len(year) == 2:
-                year = f"20{year}"
-            try:
-                parsed_values.append(
-                    datetime(
-                        int(year),
-                        int(month),
-                        int(day),
-                        *[int(part) for part in time_value.split(":")],
-                    )
-                )
-            except (ValueError, TypeError):
-                pass
+            parsed_datetime = _parse_date_and_time(date_value, time_value)
+            if parsed_datetime is not None:
+                parsed_values.append(parsed_datetime)
         if started_at is None and parsed_values:
             started_at = min(parsed_values).strftime("%Y-%m-%d %H:%M:%S")
         if completed_at is None and len(parsed_values) > 1:

@@ -100,6 +100,70 @@ class ScreenshotOrderParserTests(unittest.TestCase):
         self.assertEqual(parsed["started_at"], "2026-12-19 10:15:00")
         self.assertEqual(parsed["completed_at"], "2026-12-19 10:45:00")
 
+    def test_parses_real_first_screenshot_layout(self):
+        parsed = screenshot_orders.parse_order_text(
+            """
+            Откуда
+            проспект Вернадского, 6
+            Куда
+            улица Строителей, 13к2
+            Платная доставка
+            119,00 ₽
+            Оплата за заказ
+            111,00 ₽
+            Стоимость заказа
+            92,50 ₽
+            Доплата 20%
+            18,50 ₽
+            Расстояние
+            1 км
+            Вес
+            0,3 кг
+            Статус
+            Завершён
+            """
+        )
+        self.assertEqual(parsed["origin_address"], "проспект Вернадского, 6")
+        self.assertEqual(parsed["destination_address"], "улица Строителей, 13к2")
+        self.assertEqual(parsed["paid_delivery_kopeks"], 11900)
+        self.assertEqual(parsed["gross_payment_amount_kopeks"], 11100)
+        self.assertEqual(parsed["base_cost_kopeks"], 9250)
+        self.assertEqual(parsed["unidentified_bonus_amount_kopeks"], 1850)
+        self.assertIsNone(parsed["base_level_bonus_amount_kopeks"])
+        self.assertIsNone(parsed["high_demand_bonus_amount_kopeks"])
+        self.assertEqual(parsed["distance_km"], 1.0)
+        self.assertEqual(parsed["weight_kg"], 0.3)
+        self.assertEqual(parsed["status"], "completed")
+
+    def test_parses_real_second_screenshot_layout(self):
+        parsed = screenshot_orders.parse_order_text(
+            """
+            Оплата за заказ
+            111,00 ₽
+            Стоимость заказа
+            92,50 ₽
+            Доплата 20%
+            18,50 ₽
+            Расстояние
+            1 км
+            Вес
+            0,3 кг
+            Статус
+            Завершён
+            Номер заказа
+            261220-3525622
+            Начало
+            2026.12.20 21:58
+            Завершение
+            2026.12.20 22:19
+            """
+        )
+        self.assertEqual(parsed["external_order_number"], "261220-3525622")
+        self.assertEqual(parsed["started_at"], "2026-12-20 21:58:00")
+        self.assertEqual(parsed["completed_at"], "2026-12-20 22:19:00")
+        self.assertEqual(parsed["gross_payment_amount_kopeks"], 11100)
+        self.assertEqual(parsed["unidentified_bonus_amount_kopeks"], 1850)
+
     def test_missing_payment_is_not_a_valid_order(self):
         parsed = screenshot_orders.parse_order_text(
             "Расстояние: 2 км\nВес: 1 кг\nСтатус: Завершён"
