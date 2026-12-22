@@ -1159,3 +1159,27 @@ body {
 .game-achievement-card.is-unlocked>span:last-child{color:#ffb34e}
 .game-empty{padding:18px;color:#8794a3;font-size:13px;text-align:center}
 @media (max-width:380px){.game-hero{padding:17px}.game-level-orb{width:56px;height:56px;flex-basis:56px}.game-hero-copy h1{font-size:22px}.game-xp-total strong{font-size:21px}.game-achievement-grid{grid-template-columns:1fr}}
+
+/* MOVENTA 2.0 information architecture */
+#view-overview>.section-block,#view-overview>.overview-details{display:none}
+#view-overview>.period-switch{display:none}
+#view-overview{padding-top:4px}
+#view-overview .profit-card{margin-top:8px}
+#view-overview .quick-actions{grid-template-columns:1.15fr .85fr}
+#view-overview .return-hook{margin-top:10px}
+#view-diary .page-intro{margin-bottom:12px}
+#view-diary .metric-grid{margin-top:14px}
+.finance-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:4px;margin:12px 0;border:1px solid var(--line);border-radius:14px;background:#13181e}
+.finance-tab{min-height:40px;border:0;border-radius:10px;background:transparent;color:var(--muted);font:inherit;font-size:13px;font-weight:700}
+.finance-tab.active{background:#ff8a36;color:#15171a;box-shadow:0 3px 12px rgba(255,138,54,.22)}
+.finance-summary-strip{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 0 16px}
+.finance-summary-strip>div{min-width:0;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+.finance-summary-strip span{display:block;color:var(--muted);font-size:10px}
+.finance-summary-strip strong{display:block;margin-top:5px;overflow:hidden;color:var(--text);font-size:15px;text-overflow:ellipsis;white-space:nowrap}
+#view-districts{padding-top:0}
+#view-districts>.page-intro{margin-bottom:10px}
+#view-districts>.location-context{margin-bottom:10px}
+#view-districts .map-card{margin-top:0;padding:12px;border-radius:18px}
+#view-districts .reports-block,#view-districts .report-card,#view-districts .search-box,#view-districts .district-groups,#view-districts .coefficient-card{margin-top:12px}
+#view-profile .profile-subscription-card,#view-profile #gamification-card{display:none}
+@media (max-width:380px){.finance-summary-strip{gap:5px}.finance-summary-strip>div{padding:10px 8px}.finance-summary-strip strong{font-size:13px}}
