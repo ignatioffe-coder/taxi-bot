@@ -2823,6 +2823,8 @@
     if (taskContainer) {
       taskContainer.replaceChildren();
       const completedTasks = tasks.filter((item) => item.completed).length;
+      const focus = $("gamification-focus");
+      if (focus) focus.textContent = completedTasks + " / " + tasks.length;
       const taskCount = $("gamification-tasks-count");
       if (taskCount) taskCount.textContent = completedTasks + " / " + tasks.length;
       tasks.forEach((item) => {
