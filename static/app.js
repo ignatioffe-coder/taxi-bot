@@ -395,7 +395,7 @@
     name.textContent = "Определяем район…";
     status.textContent = "Разреши доступ к геопозиции в Telegram";
 
-    navigator.geolocation.getCurrentPosition(
+    const useBrowserLocation = () => navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
         const entries = Object.entries(districtCenters || {});
         let nearest = null;
@@ -443,6 +443,38 @@
         maximumAge: 300000,
       },
     );
+
+    const locationManager = tg && tg.LocationManager;
+    if (
+      locationManager
+      && typeof locationManager.init === "function"
+      && typeof locationManager.getLocation === "function"
+    ) {
+      locationManager.init(() => {
+        if (locationManager.isAccessGranted === false) {
+          useBrowserLocation();
+          return;
+        }
+        locationManager.getLocation((location) => {
+          if (
+            location
+            && Number.isFinite(Number(location.latitude))
+            && Number.isFinite(Number(location.longitude))
+          ) {
+            useBrowserLocation({
+              coords: {
+                latitude: Number(location.latitude),
+                longitude: Number(location.longitude),
+              },
+            });
+          } else {
+            useBrowserLocation();
+          }
+        });
+      });
+    } else {
+      useBrowserLocation();
+    }
   }
 
   async function loadMapResources() {
