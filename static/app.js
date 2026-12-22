@@ -2286,12 +2286,14 @@
     const copy = $("now-decision-copy");
     const income = $("now-decision-income");
     const confidence = $("now-decision-confidence");
+    const badge = $("now-decision-badge");
     if (!title || !copy || !income || !confidence) return;
     if (!forecast || !(forecast.items || []).length) {
-      title.textContent = "Собираем персональный ориентир";
-      copy.textContent = "Добавь смены или открой прогноз, чтобы MOVENTA сравнила районы по твоей истории, типу транспорта и расходам.";
-      income.textContent = "Нет достаточно данных";
-      confidence.textContent = "Прогноз появится после загрузки данных";
+      title.textContent = "Пока недостаточно данных";
+      copy.textContent = "Добавь результаты смен — MOVENTA начнёт сравнивать районы по твоей реальной выгоде.";
+      income.textContent = "Нужны смены";
+      confidence.textContent = "Персональный прогноз ещё не готов";
+      if (badge) badge.textContent = "MOVENTA";
       return;
     }
     const items = [...forecast.items].sort(
@@ -2300,14 +2302,25 @@
     const best = items[0];
     const net = Number(best.net_income_per_hour);
     const hasNet = Number.isFinite(net) && net > 0;
+    const confidenceValue = Number(best.confidence) || 0;
+    const isReliable = confidenceValue >= 45;
+    if (!isReliable) {
+      title.textContent = "Предварительный ориентир: " + best.district;
+      copy.textContent = "Район лидирует, но данных пока мало. Используй это как подсказку, а не как точный прогноз.";
+      income.textContent = "Нужно больше данных";
+      confidence.textContent = "Низкая уверенность · " + confidenceValue + "%";
+      if (badge) badge.textContent = "ПРЕДВАРИТЕЛЬНО";
+      return;
+    }
     title.textContent = "Сейчас выгоднее: " + best.district;
     copy.textContent = hasNet
-      ? "Оценка основана на твоей истории смен и доступных сигналах. Сначала учитываем выгоду, а не только цвет зоны на карте."
-      : "Район сейчас лидирует по доступному прогнозу. Добавь расходы и результаты смен, чтобы перейти к чистому доходу.";
+      ? "Оценка учитывает твою историю смен, расходы и доступные сигналы."
+      : "Район лидирует по прогнозу. Добавь расходы и результаты смен для расчёта чистого дохода.";
     income.textContent = hasNet
       ? currency.format(Math.round(net)) + "/ч чистыми"
-      : "Оценка " + scoreFor(best, selectedHorizon) + "/100";
-    confidence.textContent = "Уверенность прогноза " + (best.confidence ?? "—") + "%";
+      : "Высокий потенциал";
+    confidence.textContent = "Уверенность · " + confidenceValue + "%";
+    if (badge) badge.textContent = "MOVENTA";
   }
 
   function renderPickupDelaySignals(forecast) {
