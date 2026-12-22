@@ -739,3 +739,70 @@ body.has-active-shift .toast { bottom: calc(126px + var(--safe-area-bottom)); }
   .admin-config-title { grid-column: auto; }
   .profit-card { padding: 17px; }
 }
+
+/* MOVENTA decision layer: turns the forecast into an actionable next step. */
+.now-decision-card {
+  position: relative;
+  overflow: hidden;
+  margin: 18px 0 16px;
+  padding: 18px 18px 17px;
+  border: 1px solid rgba(255, 142, 35, .36);
+  border-radius: 22px;
+  background: linear-gradient(135deg, rgba(255, 143, 37, .16), rgba(25, 28, 35, .96) 58%);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .18);
+}
+.now-decision-card::after {
+  content: "";
+  position: absolute;
+  width: 130px;
+  height: 130px;
+  right: -48px;
+  bottom: -62px;
+  border-radius: 50%;
+  background: rgba(255, 143, 37, .16);
+  pointer-events: none;
+}
+.now-decision-topline,
+.now-decision-meta {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.now-decision-badge {
+  color: #ffb264;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .08em;
+}
+.now-decision-card h2 {
+  position: relative;
+  z-index: 1;
+  margin: 8px 0 7px;
+  font-size: clamp(20px, 5vw, 27px);
+  line-height: 1.08;
+}
+.now-decision-card p {
+  position: relative;
+  z-index: 1;
+  max-width: 520px;
+  margin: 0;
+  color: var(--muted, #aeb5c0);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.now-decision-meta {
+  justify-content: flex-start;
+  margin-top: 15px;
+}
+.now-decision-meta span:first-child {
+  color: #fff;
+  font-size: 16px;
+  font-weight: 800;
+}
+.now-decision-meta span:last-child {
+  color: #ffb264;
+  font-size: 11px;
+}
