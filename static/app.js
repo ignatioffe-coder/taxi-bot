@@ -395,6 +395,7 @@
       districtCenters = mapData.districts || {};
       districtBoundaries = boundaries.districts || {};
       yandexMapsApiKey = mapConfig.yandex_maps_api_key || "";
+      detectCurrentDistrict();
       renderCoefficientMap(districtGroups);
       if (currentForecast) renderAfterDeliveryRecommendation(currentForecast);
     } catch (error) {
