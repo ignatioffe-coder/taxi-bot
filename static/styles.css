@@ -1015,3 +1015,89 @@ body {
 .return-hook-copy strong{display:block;font-size:13px;line-height:1.25}.return-hook-copy p{margin:4px 0 0;color:var(--muted);font-size:11px;line-height:1.35}
 .return-hook-action{flex:0 0 auto;min-height:38px;padding:0 11px;border:1px solid rgba(124,224,177,.3);border-radius:11px;background:rgba(124,224,177,.1);color:var(--mint);font-size:11px;font-weight:800}
 @media (max-width:380px){.return-hook{align-items:flex-start;flex-direction:column}.return-hook-action{width:100%}}
+
+/* Gamification: progress is visible where the user decides what to do next. */
+.gamification-overview-card {
+  margin-top: 14px;
+  padding: 15px;
+  border: 1px solid rgba(255, 138, 36, .28);
+  border-radius: 18px;
+  background: linear-gradient(135deg, rgba(255, 138, 36, .12), rgba(21, 28, 36, .96) 58%);
+}
+.gamification-overview-head,
+.gamification-overview-meta,
+.gamification-next-task {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.gamification-overview-head strong {
+  display: block;
+  margin-top: 3px;
+  font-size: 19px;
+}
+.gamification-xp {
+  color: var(--amber);
+  font-size: 14px;
+  font-weight: 850;
+}
+.gamification-progress-line {
+  height: 7px;
+  margin: 13px 0 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255,255,255,.09);
+}
+.gamification-progress-line span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--amber), #ffd17a);
+  transition: width 240ms ease;
+}
+.gamification-overview-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+.gamification-next-task {
+  justify-content: flex-start;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255,255,255,.08);
+}
+.gamification-task-icon {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 10px;
+  background: rgba(255, 138, 36, .16);
+  color: var(--amber);
+}
+.gamification-task-label {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .1em;
+}
+.gamification-next-task strong {
+  display: block;
+  font-size: 12px;
+  line-height: 1.3;
+}
+.gamification-overview-details { margin-top: 12px; }
+.gamification-overview-details summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.gamification-list-row {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
