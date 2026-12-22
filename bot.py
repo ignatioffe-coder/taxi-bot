@@ -184,6 +184,17 @@ def _order_confirmation_text(parsed: dict) -> str:
             "Платная доставка отдельно: "
             + _ruble_text(parsed["paid_delivery_kopeks"])
         )
+    distance = parsed.get("distance_km")
+    gross_kopeks = parsed.get("gross_payment_amount_kopeks")
+    confidence = float(parsed.get("confidence") or 0)
+    if distance and gross_kopeks:
+        rubles_per_km = gross_kopeks / 100 / distance
+        lines.append(f"Ориентир: {rubles_per_km:.0f} ₽/км до учёта расходов")
+    if confidence < 0.85:
+        lines.append(f"Надёжность распознавания: {confidence:.0%} · проверь сумму и километры")
+    else:
+        lines.append(f"Надёжность распознавания: {confidence:.0%}")
+    lines.append("Решение: данные распознаны — проверь расходы и подтверди заказ.")
     lines.append("\nЗаказ добавлен в твою статистику MOVENTA.")
     return "\n".join(lines)
 
