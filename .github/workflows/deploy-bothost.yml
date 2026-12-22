@@ -16,8 +16,11 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$BOT_HOST_WEBHOOK_TOKEN"
-          curl --fail-with-body --silent --show-error \
+          http_code=$(curl --silent --show-error --output response.json --write-out "%{http_code}" \
             -X POST "$BOT_HOST_WEBHOOK_URL" \
             -H "Authorization: Bearer $BOT_HOST_WEBHOOK_TOKEN" \
             -H "Content-Type: application/json" \
-            --data-binary "@$GITHUB_EVENT_PATH"
+            --data-binary "@$GITHUB_EVENT_PATH")
+          echo "BotHost response: HTTP $http_code"
+          cat response.json
+          test "$http_code" -ge 200 -a "$http_code" -lt 300
