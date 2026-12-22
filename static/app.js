@@ -4650,4 +4650,5 @@
       }
     }
   });
+  $("refresh-location")?.addEventListener("click", detectCurrentDistrict);
 })();
