@@ -401,21 +401,56 @@
     </section>
 
     <section class="view" id="view-gamification">
-      <div class="page-intro">
-        <button type="button" class="text-button" data-open-view="overview">← Обзор</button>
-        <p class="eyebrow">ПРОГРЕСС MOVENTA</p>
-        <h2>Достижения и задания</h2>
-        <p>Зарабатывай XP за действия, которые помогают больше оставлять себе.</p>
-      </div>
-      <section class="gamification-full-card">
-        <div class="gamification-overview-head">
-          <div><span class="return-hook-kicker">ТЕКУЩИЙ УРОВЕНЬ</span><strong id="gamification-level">Новичок</strong></div>
-          <span id="gamification-xp" class="gamification-xp">0 XP</span>
+      <div class="game-page-head">
+        <button type="button" class="game-back-button" data-open-view="overview" aria-label="Вернуться в обзор">‹</button>
+        <div>
+          <span class="game-kicker">MOVENTA / ПРОГРЕСС</span>
+          <h2>Твоя игра</h2>
         </div>
-        <div class="gamification-progress-line"><span id="gamification-progress"></span></div>
-        <p id="gamification-streak" class="profile-subscription-info">Серия активности: 0 дней</p>
-        <div id="gamification-achievements" class="recent-list"></div>
-        <div id="gamification-tasks" class="recent-list"></div>
+      </div>
+
+      <section class="game-hero">
+        <div class="game-hero-glow" aria-hidden="true"></div>
+        <div class="game-hero-top">
+          <div class="game-level-orb"><span id="gamification-level-number">01</span></div>
+          <div class="game-hero-copy">
+            <span class="game-kicker">ТЕКУЩИЙ УРОВЕНЬ</span>
+            <h1 id="gamification-level">Новичок</h1>
+            <p id="gamification-next-label">До следующего уровня — 100 XP</p>
+          </div>
+          <div class="game-xp-total"><strong id="gamification-xp">0</strong><span>XP</span></div>
+        </div>
+        <div class="game-progress-wrap">
+          <div class="game-progress-track"><span id="gamification-progress"></span></div>
+          <div class="game-progress-meta"><span>Прогресс уровня</span><strong id="gamification-progress-label">0%</strong></div>
+        </div>
+      </section>
+
+      <section class="game-stats">
+        <article class="game-stat-card game-stat-streak">
+          <span class="game-stat-icon">♨</span>
+          <div><strong id="gamification-streak">Серия 0 дн.</strong><span>Твой лучший результат: 0 дн.</span></div>
+        </article>
+        <article class="game-stat-card">
+          <span class="game-stat-icon">₽</span>
+          <div><strong id="gamification-money-saved">—</strong><span>выгода от решений</span></div>
+        </article>
+      </section>
+
+      <section class="game-section">
+        <div class="game-section-head">
+          <div><span class="game-kicker">ДВИГАЙСЯ ДАЛЬШЕ</span><h3>Задания на сегодня</h3></div>
+          <span id="gamification-tasks-count" class="game-section-count">0 / 0</span>
+        </div>
+        <div id="gamification-tasks" class="game-task-list"></div>
+      </section>
+
+      <section class="game-section">
+        <div class="game-section-head">
+          <div><span class="game-kicker">ТВОИ РЕЗУЛЬТАТЫ</span><h3>Достижения</h3></div>
+          <span id="gamification-achievements-count" class="game-section-count">0</span>
+        </div>
+        <div id="gamification-achievements" class="game-achievement-grid"></div>
       </section>
     </section>
 
