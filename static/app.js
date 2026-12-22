@@ -2780,35 +2780,80 @@
     if (!hasTelegramAuth) return;
     const response = await api("/api/gamification");
     const data = await response.json();
-    $("gamification-level").textContent = data.level_title;
-    $("gamification-xp").textContent = `${data.xp} XP`;
-    $("gamification-progress").style.width = `${data.progress_to_next}%`;
-    $("gamification-streak").textContent =
-      `Серия активности: ${data.current_streak} дн. · рекорд ${data.longest_streak}`;
-    const achievements = $("gamification-achievements");
-    achievements.replaceChildren();
-    data.achievements
-      .filter((item) => item.unlocked || !item.hidden)
-      .forEach((item) => {
+    const level = $("gamification-level");
+    const xp = $("gamification-xp");
+    const progress = $("gamification-progress");
+    const streak = $("gamification-streak");
+    if (level) level.textContent = data.level_title;
+    if (xp) xp.textContent = `${data.xp} XP`;
+    if (progress) progress.style.width = `${data.progress_to_next}%`;
+    if (streak) {
+      streak.textContent =
+        `Серия активности: ${data.current_streak} дн. · рекорд ${data.longest_streak}`;
+    }
+
+    const overviewLevel = $("overview-gamification-level");
+    const overviewXp = $("overview-gamification-xp");
+    const overviewProgress = $("overview-gamification-progress");
+    const overviewStreak = $("overview-gamification-streak");
+    const overviewNext = $("overview-gamification-next");
+    if (overviewLevel) overviewLevel.textContent = data.level_title;
+    if (overviewXp) overviewXp.textContent = `${data.xp} XP`;
+    if (overviewProgress) overviewProgress.style.width = `${data.progress_to_next}%`;
+    if (overviewStreak) {
+      overviewStreak.textContent =
+        `Серия ${data.current_streak} дн. · рекорд ${data.longest_streak}`;
+    }
+    if (overviewNext) {
+      overviewNext.textContent = data.next_level_xp
+        ? `До уровня ${data.next_level_xp} XP`
+        : "Максимальный уровень";
+    }
+
+    const achievementRows = (container) => {
+      if (!container) return;
+      container.replaceChildren();
+      data.achievements
+        .filter((item) => item.unlocked || !item.hidden)
+        .slice(0, 4)
+        .forEach((item) => {
+          const row = document.createElement("p");
+          row.className = "gamification-list-row";
+          row.textContent = item.unlocked
+            ? `✓ ${item.title} · +${item.xp_reward} XP`
+            : `${item.title} · ${item.progress}/${item.target_count}`;
+          container.appendChild(row);
+        });
+    };
+    const taskRows = (container) => {
+      if (!container) return;
+      container.replaceChildren();
+      const tasks = data.tasks.filter(
+        (item) => item.work_type === "all" || item.work_type === workType,
+      );
+      const nextTask = tasks.find((item) => !item.completed) || tasks[0];
+      const task = $("overview-gamification-task");
+      if (task) {
+        task.textContent = nextTask
+          ? nextTask.completed
+            ? "Все задания выполнены — отличный темп"
+            : `${nextTask.title} · ${nextTask.progress}/${nextTask.target_count} · +${nextTask.xp_reward} XP`
+          : "Задания появятся после первой активности";
+      }
+      tasks.slice(0, 4).forEach((item) => {
         const row = document.createElement("p");
-        row.className = "small-label";
-        row.textContent = item.unlocked
-          ? `✓ ${item.title} · +${item.xp_reward} XP`
-          : `${item.title} · прогресс ${item.progress}/${item.target_count}`;
-        achievements.appendChild(row);
-      });
-    const tasks = $("gamification-tasks");
-    tasks.replaceChildren();
-    data.tasks
-      .filter((item) => item.work_type === "all" || item.work_type === workType)
-      .forEach((item) => {
-        const row = document.createElement("p");
-        row.className = "small-label";
+        row.className = "gamification-list-row";
         row.textContent = item.completed
           ? `✓ ${item.title}`
           : `${item.title} · ${item.progress}/${item.target_count} · +${item.xp_reward} XP`;
-        tasks.appendChild(row);
+        container.appendChild(row);
       });
+    };
+
+    achievementRows($("gamification-achievements"));
+    achievementRows($("overview-gamification-achievements"));
+    taskRows($("gamification-tasks"));
+    taskRows($("overview-gamification-tasks"));
   }
 
   async function loadPartnerProfile() {
