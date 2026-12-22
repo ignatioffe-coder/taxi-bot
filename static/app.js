@@ -2110,6 +2110,33 @@
     }
   }
 
+  function renderReturnHook(data) {
+    const title = $("return-hook-title");
+    const text = $("return-hook-text");
+    const action = $("return-hook-action");
+    if (!title || !text || !action) return;
+    const shifts = Number(data?.summary?.shifts) || 0;
+    const hasForecast = Boolean(data?.forecast?.items?.length);
+    if (!shifts) {
+      title.textContent = "Запиши первую смену";
+      text.textContent = "После неё MOVENTA начнёт считать твою личную выгоду.";
+      action.textContent = "Начать смену";
+      action.dataset.openView = "diary";
+      return;
+    }
+    if (!hasForecast) {
+      title.textContent = "Добавь ещё один результат";
+      text.textContent = "Чем больше реальных смен, тем полезнее прогноз районов.";
+      action.textContent = "Открыть дневник";
+      action.dataset.openView = "diary";
+      return;
+    }
+    title.textContent = "Проверь район перед выходом";
+    text.textContent = "MOVENTA уже видит твои данные — сравни варианты перед следующей сменой.";
+    action.textContent = "Открыть карту";
+    action.dataset.openView = "districts";
+  }
+
   function renderRecommendations(forecast) {
     const container = $("recommendations");
     if (!forecast) {
@@ -3585,6 +3612,7 @@
     renderWeekdayEfficiency(data.summary.weekday_efficiency || []);
     renderExpenseBreakdown(data.summary.expenses, data.summary.economic_expenses);
     renderRecommendations(data.forecast);
+    renderReturnHook(data);
     renderShifts($("recent-shifts"), data.summary.recent_shifts, "За этот период смен ещё нет. Добавь первую в разделе «Смена».");
     renderShifts(
       $("shift-history"),
