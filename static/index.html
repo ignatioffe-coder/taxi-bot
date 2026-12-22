@@ -30,10 +30,10 @@
     </div>
 
     <nav class="bottom-nav" aria-label="Разделы приложения">
-      <button type="button" class="nav-button active" data-view="overview" aria-current="page"><span aria-hidden="true">◫</span>Обзор</button>
-      <button type="button" class="nav-button" data-view="districts"><span aria-hidden="true">⌖</span>Карта</button>
-      <button type="button" class="nav-button" data-view="diary"><span aria-hidden="true">▦</span>Дневник</button>
-      <button type="button" class="nav-button" data-view="profile"><span aria-hidden="true">◉</span>Профиль</button>
+      <button type="button" class="nav-button active" data-view="overview" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h6v7H4zM14 4h6v4h-6zM14 12h6v8h-6zM4 15h6v5H4z"/></svg></span>Обзор</button>
+      <button type="button" class="nav-button" data-view="districts"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s7-5.2 7-12a7 7 0 1 0-14 0c0 6.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg></span>Карта</button>
+      <button type="button" class="nav-button" data-view="diary"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h12a2 2 0 0 1 2 2v16H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M8 3v18M11 8h5M11 12h5"/></svg></span>Дневник</button>
+      <button type="button" class="nav-button" data-view="profile"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></svg></span>Профиль</button>
     </nav>
     <aside id="active-shift-dock" class="active-shift-dock" hidden aria-label="Текущая смена">
       <button class="active-shift-dock-summary" type="button" data-open-view="diary">
@@ -73,9 +73,8 @@
       </article>
 
       <div class="quick-actions" aria-label="Быстрые действия">
-        <button type="button" class="quick-action quick-action-primary" data-open-view="diary"><span aria-hidden="true">▶</span><span>Начать смену</span></button>
-        <button type="button" class="quick-action" data-open-view="districts"><span aria-hidden="true">⌖</span><span>Карта выгоды</span></button>
-        <button type="button" class="quick-action" data-open-view="profile"><span aria-hidden="true">⚙</span><span>Настройки</span></button>
+        <button type="button" class="quick-action quick-action-primary" data-open-view="diary"><span class="quick-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 6 9 6-9 6Z"/></svg></span><span>Начать смену</span></button>
+        <button type="button" class="quick-action" data-open-view="districts"><span class="quick-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s7-5.2 7-12a7 7 0 1 0-14 0c0 6.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg></span><span>Карта выгоды</span></button>
       </div>
 
       <section class="weekly-goal-card" aria-label="Цель по доходу на неделю">
@@ -314,19 +313,21 @@
       <div class="page-intro"><p class="eyebrow">ЛИЧНЫЕ ФИНАНСЫ</p><h2 id="shift-page-title">Новая смена</h2><p>Запиши выручку и расходы, чтобы видеть реальный доход после затрат.</p></div>
       <form id="shift-form" class="form-card data-form">
         <div class="form-heading"><span class="form-icon">₽</span><div><p class="eyebrow">ИТОГИ РАБОТЫ</p><h3 id="shift-form-title">Доходы</h3></div></div>
-        <div class="field"><label for="shift-district">Район работы <span class="optional">необязательно</span></label><select id="shift-district" name="district"><option value="">Не указывать</option></select><p class="field-hint">Район нужен, чтобы смена попала в персональный прогноз районов.</p></div>
-        <div class="field"><label for="work-date">Дата смены</label><input id="work-date" name="work_date" type="date" required><p class="field-hint">Выбери день, к которому отнести эту смену.</p></div>
+        <div class="form-row shift-meta-row">
+          <div class="field"><label for="shift-district">Район <span class="optional">необязательно</span></label><select id="shift-district" name="district"><option value="">Не указывать</option></select></div>
+          <div class="field"><label for="work-date">Дата</label><input id="work-date" name="work_date" type="date" required></div>
+        </div>
         <div class="form-row">
           <div class="field"><label for="gross-income-input">Выручка, ₽</label><input id="gross-income-input" name="gross_income" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="Например, 8500" required></div>
           <div class="field"><label for="tips-input">Чаевые, ₽</label><input id="tips-input" name="tips" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
         </div>
         <div class="form-row">
-          <div class="field"><label for="hours-input">Часов на линии</label><input id="hours-input" name="hours_worked" type="number" min="0" max="24" step="0.01" inputmode="decimal" placeholder="Например, 8"><p id="hours-input-hint" class="field-hint">Без часов не посчитать доход в час.</p></div>
+          <div class="field"><label for="hours-input">Часов на линии</label><input id="hours-input" name="hours_worked" type="number" min="0" max="24" step="0.01" inputmode="decimal" placeholder="Например, 8"><p id="hours-input-hint" class="field-hint">Нужно для расчёта ₽/ч.</p></div>
           <div class="field"><label for="fuel-cost-input">Топливо, ₽</label><input id="fuel-cost-input" name="fuel_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
         </div>
         <div id="shift-start-field" class="field native-time-field" hidden><label for="shift-started-at">Начало смены <span class="optional">необязательно</span></label><input id="shift-started-at" name="started_at" type="datetime-local"><p class="field-hint">Фактическое время начала помогает сравнивать курьерские смены для выбранного часа.</p></div>
         <div class="form-row">
-          <div class="field"><label for="orders-count-input">Заказов <span class="optional">необязательно</span></label><input id="orders-count-input" name="orders_count" type="number" min="0" max="1000" step="1" inputmode="numeric" placeholder="0"><p class="field-hint">Укажи и ноль, если заказов не было: это улучшит прогноз заказов/ч.</p></div>
+          <div class="field"><label for="orders-count-input">Заказов <span class="optional">необязательно</span></label><input id="orders-count-input" name="orders_count" type="number" min="0" max="1000" step="1" inputmode="numeric" placeholder="0"></div>
           <div class="field"><label for="distance-km-input">Пробег, км <span class="optional">необязательно</span></label><input id="distance-km-input" name="distance_km" type="number" min="0" max="2000" step="0.1" inputmode="decimal" placeholder="0"></div>
         </div>
 
