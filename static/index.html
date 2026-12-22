@@ -33,7 +33,6 @@
       <button type="button" class="nav-button active" data-view="overview" aria-current="page"><span aria-hidden="true">◫</span>Обзор</button>
       <button type="button" class="nav-button" data-view="districts"><span aria-hidden="true">⌖</span>Карта</button>
       <button type="button" class="nav-button" data-view="diary"><span aria-hidden="true">▦</span>Дневник</button>
-      <button type="button" class="nav-button" data-view="news"><span aria-hidden="true">▤</span>Новости</button>
       <button type="button" class="nav-button" data-view="profile"><span aria-hidden="true">◉</span>Профиль</button>
     </nav>
     <aside id="active-shift-dock" class="active-shift-dock" hidden aria-label="Текущая смена">
@@ -54,15 +53,6 @@
         <button type="button" class="period-button" data-period="month">Месяц</button>
       </div>
 
-      <article class="profit-card">
-        <div class="profit-topline"><span id="profit-period-label">ИТОГ ЗА НЕДЕЛЮ</span><span class="profit-dot">●</span></div>
-        <p class="profit-caption">Чистый доход</p>
-        <strong class="profit-amount" id="net-income">—</strong>
-        <div class="profit-meta"><span id="shift-count">0 смен</span><span class="meta-separator">·</span><span id="hourly-income">—/ч</span></div>
-        <p id="period-comparison" class="period-comparison"></p>
-        <div class="profit-decoration" aria-hidden="true"></div>
-      </article>
-
       <section id="now-decision-card" class="now-decision-card" aria-live="polite">
         <div class="now-decision-topline"><span class="eyebrow">РЕШЕНИЕ НА СЕЙЧАС</span><span id="now-decision-badge" class="now-decision-badge">MOVENTA</span></div>
         <h2 id="now-decision-title">Считаем выгодный следующий шаг</h2>
@@ -72,6 +62,21 @@
           <span id="now-decision-confidence">Загрузка прогноза…</span>
         </div>
       </section>
+
+      <article class="profit-card">
+        <div class="profit-topline"><span id="profit-period-label">ИТОГ ЗА НЕДЕЛЮ</span><span class="profit-dot">●</span></div>
+        <p class="profit-caption">Чистый доход</p>
+        <strong class="profit-amount" id="net-income">—</strong>
+        <div class="profit-meta"><span id="shift-count">0 смен</span><span class="meta-separator">·</span><span id="hourly-income">—/ч</span></div>
+        <p id="period-comparison" class="period-comparison"></p>
+        <div class="profit-decoration" aria-hidden="true"></div>
+      </article>
+
+      <div class="quick-actions" aria-label="Быстрые действия">
+        <button type="button" class="quick-action quick-action-primary" data-open-view="diary"><span aria-hidden="true">▶</span><span>Начать смену</span></button>
+        <button type="button" class="quick-action" data-open-view="districts"><span aria-hidden="true">⌖</span><span>Карта выгоды</span></button>
+        <button type="button" class="quick-action" data-open-view="profile"><span aria-hidden="true">⚙</span><span>Настройки</span></button>
+      </div>
 
       <section class="weekly-goal-card" aria-label="Цель по доходу на неделю">
         <div class="weekly-goal-heading">
@@ -87,10 +92,10 @@
         <article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Заказы из скриншотов</span><strong id="screenshot-order-income">—</strong></article>
         <article class="metric-card"><span class="metric-icon expense-icon">↘</span><span class="metric-label">Расходы</span><strong id="total-expenses">—</strong></article>
         <article class="metric-card"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Учтено времени</span><strong id="hours-worked">—</strong></article>
-        <article class="metric-card"><span class="metric-icon expense-icon">₽</span><span class="metric-label">Прибыль с амортизацией</span><strong id="economic-profit">—</strong></article>
-        <article class="metric-card"><span class="metric-icon hours-icon">⌁</span><span class="metric-label">Расходы на км</span><strong id="expenses-per-km">—</strong></article>
-        <article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Средний чек</span><strong id="average-check">—</strong></article>
-        <article class="metric-card"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Время на заказ</span><strong id="average-order-duration">—</strong></article>
+        <article class="metric-card overview-secondary-metric"><span class="metric-icon expense-icon">₽</span><span class="metric-label">Прибыль с амортизацией</span><strong id="economic-profit">—</strong></article>
+        <article class="metric-card overview-secondary-metric"><span class="metric-icon hours-icon">⌁</span><span class="metric-label">Расходы на км</span><strong id="expenses-per-km">—</strong></article>
+        <article class="metric-card overview-secondary-metric"><span class="metric-icon income-icon">↗</span><span class="metric-label">Средний чек</span><strong id="average-check">—</strong></article>
+        <article class="metric-card overview-secondary-metric"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Время на заказ</span><strong id="average-order-duration">—</strong></article>
       </div>
       <section id="courier-shift-insights" class="section-block" hidden>
         <div class="section-heading"><div><p class="eyebrow">ДНЕВНИК КУРЬЕРА</p><h2>Эффективность записанных смен</h2></div></div>
@@ -101,21 +106,6 @@
           <article class="metric-card"><span class="metric-label">Записанный чистый доход/заказ</span><strong id="courier-net-order">—</strong></article>
           <article class="metric-card"><span class="metric-label">Пробег · расходы на км</span><strong id="courier-distance-cost">—</strong></article>
         </div>
-      </section>
-
-      <section class="section-block">
-        <div class="section-heading"><div><p class="eyebrow">РАСХОДЫ</p><h2>Куда уходят деньги</h2></div></div>
-        <article class="expense-breakdown" id="expense-breakdown"></article>
-      </section>
-
-      <section class="section-block">
-        <div class="section-heading"><div><p class="eyebrow">ДИНАМИКА</p><h2>Чистый доход</h2></div><span class="muted small-label">7 дней</span></div>
-        <article class="chart-card"><div id="week-chart" class="week-chart"><p class="loading">Загружаем статистику…</p></div></article>
-      </section>
-      <section class="section-block">
-        <div class="section-heading"><div><p class="eyebrow">ЭФФЕКТИВНОСТЬ</p><h2>Доход/ч по дням недели</h2></div></div>
-        <p class="forecast-note">Для заказов по скриншотам учитывается сумма времени заказов; ожидание между ними не включено.</p>
-        <div id="weekday-efficiency" class="weekday-efficiency"></div>
       </section>
 
       <section class="section-block">
@@ -142,6 +132,26 @@
         </section>
       </section>
 
+
+
+      <details class="overview-details">
+        <summary>Подробная статистика</summary>
+      <section class="section-block">
+        <div class="section-heading"><div><p class="eyebrow">РАСХОДЫ</p><h2>Куда уходят деньги</h2></div></div>
+        <article class="expense-breakdown" id="expense-breakdown"></article>
+      </section>
+
+      <section class="section-block">
+        <div class="section-heading"><div><p class="eyebrow">ДИНАМИКА</p><h2>Чистый доход</h2></div><span class="muted small-label">7 дней</span></div>
+        <article class="chart-card"><div id="week-chart" class="week-chart"><p class="loading">Загружаем статистику…</p></div></article>
+      </section>
+      <section class="section-block">
+        <div class="section-heading"><div><p class="eyebrow">ЭФФЕКТИВНОСТЬ</p><h2>Доход/ч по дням недели</h2></div></div>
+        <p class="forecast-note">Для заказов по скриншотам учитывается сумма времени заказов; ожидание между ними не включено.</p>
+        <div id="weekday-efficiency" class="weekday-efficiency"></div>
+      </section>
+
+      </details>
       <section class="section-block">
         <div class="section-heading"><div><p class="eyebrow">ИСТОРИЯ</p><h2>Последние смены</h2></div><button class="text-button" data-open-view="shifts">Добавить</button></div>
         <div id="recent-shifts" class="recent-list"><p class="empty-note">Добавь первую смену — здесь появится история.</p></div>
