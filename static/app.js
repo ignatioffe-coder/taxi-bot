@@ -4749,4 +4749,18 @@
     }
   });
   $("refresh-location")?.addEventListener("click", detectCurrentDistrict);
+  document.querySelectorAll("[data-finance-tab]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll("[data-finance-tab]").forEach((item) => item.classList.remove("active"));
+      button.classList.add("active");
+      const target = button.dataset.financeTab;
+      const anchors = {
+        summary: "finance-summary-strip",
+        orders: "screenshot-orders-list",
+        shifts: "active-shift-card",
+      };
+      const element = $(anchors[target]);
+      if (element && target !== "summary") element.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
 })();
