@@ -376,6 +376,75 @@
     return response;
   }
 
+  function detectCurrentDistrict() {
+    const name = $("current-district-name");
+    const status = $("current-district-status");
+    if (!name || !status) return;
+
+    if (!window.isSecureContext) {
+      name.textContent = "Геолокация недоступна";
+      status.textContent = "Открой MOVENTA внутри Telegram по защищённой ссылке";
+      return;
+    }
+    if (!navigator.geolocation) {
+      name.textContent = "Геолокация недоступна";
+      status.textContent = "Это устройство не передаёт координаты в мини-приложение";
+      return;
+    }
+
+    name.textContent = "Определяем район…";
+    status.textContent = "Разреши доступ к геопозиции в Telegram";
+
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        const entries = Object.entries(districtCenters || {});
+        let nearest = null;
+        entries.forEach(([district, point]) => {
+          const lat = Number(point.lat);
+          const lon = Number(point.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+          const distance = Math.hypot(
+            (lat - coords.latitude) * 111,
+            (lon - coords.longitude) * 67,
+          );
+          if (!nearest || distance < nearest.distance) {
+            nearest = { district, distance };
+          }
+        });
+
+        if (!nearest) {
+          name.textContent = "Район не найден";
+          status.textContent = "В карте MOVENTA пока нет подходящего района";
+          return;
+        }
+
+        name.textContent = nearest.district;
+        status.textContent = "Определено по геопозиции · можно обновить";
+        document.querySelectorAll(".district-card").forEach((card) => {
+          card.classList.toggle(
+            "current-location-district",
+            card.dataset.district === nearest.district,
+          );
+        });
+      },
+      (error) => {
+        name.textContent = "Не удалось определить район";
+        if (error.code === 1) {
+          status.textContent = "Разреши геолокацию для Telegram в настройках iPhone";
+        } else if (error.code === 2) {
+          status.textContent = "iPhone не передал координаты. Проверь геолокацию и интернет";
+        } else {
+          status.textContent = "Определение заняло слишком долго. Нажми «Обновить»";
+        }
+      },
+      {
+        enableHighAccuracy: false,
+        timeout: 12000,
+        maximumAge: 300000,
+      },
+    );
+  }
+
   async function loadMapResources() {
     if (!hasPlanFeature("map")) return;
     try {
