@@ -1183,3 +1183,56 @@ body {
 #view-districts .reports-block,#view-districts .report-card,#view-districts .search-box,#view-districts .district-groups,#view-districts .coefficient-card{margin-top:12px}
 #view-profile .profile-subscription-card,#view-profile #gamification-card{display:none}
 @media (max-width:380px){.finance-summary-strip{gap:5px}.finance-summary-strip>div{padding:10px 8px}.finance-summary-strip strong{font-size:13px}}
+
+/* Reference parity: MOVENTA 2.0 */
+:root{--bg:#0e1013;--surface:#191d22;--surface-raised:#22272e;--surface-soft:#252a31;--line:#30353d;--text:#f4f6f8;--muted:#a4aeb9;--amber:#ff8a36;--orange:#ff8a36;--mint:#73dbaa;--red:#ff8c90;--radius-card:18px;--radius-feature:18px}
+body{background:#090b0e;font-size:14px}
+.app-shell{width:min(100%,480px);padding:max(18px,var(--safe-area-top)) max(16px,var(--safe-area-right)) calc(86px + var(--safe-area-bottom)) max(16px,var(--safe-area-left));background:var(--bg)}
+.app-shell.has-active-shift{padding-bottom:calc(142px + var(--safe-area-bottom))}
+.topbar{margin-bottom:14px;gap:10px}
+.app-shell:not([data-active-view="overview"])>.topbar{justify-content:space-between;margin-bottom:12px}
+.app-shell:not([data-active-view="overview"])>.topbar .brand,.app-shell:not([data-active-view="overview"])>.welcome,.app-shell:not([data-active-view="overview"])>.mode-switch{display:flex}
+.brand{gap:9px}
+.brand-mark{width:30px;height:30px;border-radius:10px;background:var(--orange);color:#17110c;font-size:17px}
+.brand-city{display:none}
+.brand-weather,.brand-weather-outlook{font-size:10px!important}
+.icon-button{width:42px;height:42px;border-radius:13px;background:var(--surface);border-color:var(--line)}
+.view{animation:none}
+.page-intro h2{font-size:24px;letter-spacing:-.7px}
+.page-intro>p:last-child{font-size:12px}
+.section-block{margin-top:16px}
+.now-decision-card,.profit-card,.weekly-goal-card,.return-hook,.gamification-overview-card,.game-hero,.game-stat-card,.game-section,.form-card,.map-card,.profile-identity,.profile-directions-card,.profile-subscription-card{border-radius:18px}
+.profit-card{min-height:178px;padding:17px;border-radius:18px}
+.profit-topline{letter-spacing:1px}
+.profit-amount{font-size:38px;letter-spacing:-1.9px}
+.quick-actions{gap:10px}
+.quick-action{min-height:46px;border-radius:14px}
+.now-decision-card{padding:17px;background:radial-gradient(ellipse at 100% 0%,#2b2c2e 0%,#1b1e23 52%,#181b20 100%);border-color:#39352e}
+.weekly-goal-card,.return-hook,.gamification-overview-card{padding:15px;background:var(--surface);border-color:#252a31}
+.metric-card{padding:12px;background:var(--surface);border-color:#252a31;border-radius:14px}
+.bottom-nav{width:min(100%,480px);padding:7px 8px calc(7px + var(--safe-area-bottom));background:#12161bea;border-color:var(--line);backdrop-filter:blur(16px)}
+.nav-button{min-height:55px;border-radius:13px;font-size:11px}
+.nav-button.active{background:#2b211b;color:var(--orange)}
+.location-context{margin:0 0 12px;padding:0 0 2px;border:0;border-radius:0;background:none}
+.location-context-icon{width:16px;height:16px;flex-basis:16px;border-radius:0;background:none;font-size:16px}
+.location-context-copy{display:flex;align-items:center;gap:5px}
+.location-context-copy .return-hook-kicker{display:none}
+.location-context-copy strong{font-size:12px;color:var(--muted)}
+.location-context-copy small{display:none}
+.location-context .text-button{min-height:30px;padding:4px 0;font-size:12px}
+#view-districts .page-intro{margin-bottom:8px}
+#view-districts .map-card{padding:0;border:0;background:transparent}
+#view-districts .map-heading{display:none}
+#view-districts .map-layer-control{margin:0 0 8px;padding:0;background:transparent;border:0}
+#view-districts #coefficient-map{height:355px;border-radius:18px;border:1px solid #34383e;overflow:hidden}
+#view-districts .map-legend{display:flex;gap:6px;overflow:auto;padding:8px 0;white-space:nowrap}
+#view-districts .reports-block,#view-districts .report-card,#view-districts .search-box,#view-districts .district-groups,#view-districts .coefficient-card{margin-top:12px}
+#view-gamification{padding-bottom:18px}
+.game-hero{padding:17px}
+.game-page-head{margin:6px 0 16px}
+.game-page-head h2{font-size:24px}
+.game-section{padding:15px;background:var(--surface);border-color:#252a31}
+.game-section-head h3{font-size:18px}
+.game-task-card,.game-achievement-card{border-radius:14px;background:var(--surface-raised);border-color:var(--line)}
+.finance-summary-strip>div{background:var(--surface);border-color:#252a31}
+@media(max-width:350px){.app-shell{padding-inline:12px}.profit-amount{font-size:34px}}
