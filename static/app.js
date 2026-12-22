@@ -2781,16 +2781,28 @@
     if (!hasTelegramAuth) return;
     const response = await api("/api/gamification");
     const data = await response.json();
+
     const level = $("gamification-level");
     const xp = $("gamification-xp");
     const progress = $("gamification-progress");
+    const progressLabel = $("gamification-progress-label");
     const streak = $("gamification-streak");
-    if (level) level.textContent = data.level_title;
-    if (xp) xp.textContent = `${data.xp} XP`;
-    if (progress) progress.style.width = `${data.progress_to_next}%`;
+    const nextLabel = $("gamification-next-label");
+    const levelNumber = $("gamification-level-number");
+    const progressValue = Math.max(0, Math.min(100, Number(data.progress_to_next) || 0));
+
+    if (level) level.textContent = data.level_title || "Новичок";
+    if (xp) xp.textContent = Number(data.xp || 0).toLocaleString("ru-RU");
+    if (progress) progress.style.width = progressValue + "%";
+    if (progressLabel) progressLabel.textContent = progressValue + "%";
+    if (levelNumber) levelNumber.textContent = String(data.level || 1).padStart(2, "0");
+    if (nextLabel) {
+      nextLabel.textContent = data.next_level_xp
+        ? "До следующего уровня — " + data.next_level_xp + " XP"
+        : "Максимальный уровень";
+    }
     if (streak) {
-      streak.textContent =
-        `Серия активности: ${data.current_streak} дн. · рекорд ${data.longest_streak}`;
+      streak.innerHTML = "Серия " + (data.current_streak || 0) + " дн.<span> · рекорд " + (data.longest_streak || 0) + " дн.</span>";
     }
 
     const overviewLevel = $("overview-gamification-level");
@@ -2798,63 +2810,78 @@
     const overviewProgress = $("overview-gamification-progress");
     const overviewStreak = $("overview-gamification-streak");
     const overviewNext = $("overview-gamification-next");
-    if (overviewLevel) overviewLevel.textContent = data.level_title;
-    if (overviewXp) overviewXp.textContent = `${data.xp} XP`;
-    if (overviewProgress) overviewProgress.style.width = `${data.progress_to_next}%`;
-    if (overviewStreak) {
-      overviewStreak.textContent =
-        `Серия ${data.current_streak} дн. · рекорд ${data.longest_streak}`;
-    }
-    if (overviewNext) {
-      overviewNext.textContent = data.next_level_xp
-        ? `До уровня ${data.next_level_xp} XP`
-        : "Максимальный уровень";
-    }
+    if (overviewLevel) overviewLevel.textContent = data.level_title || "Новичок";
+    if (overviewXp) overviewXp.textContent = (data.xp || 0) + " XP";
+    if (overviewProgress) overviewProgress.style.width = progressValue + "%";
+    if (overviewStreak) overviewStreak.textContent = "Серия " + (data.current_streak || 0) + " дн.";
+    if (overviewNext) overviewNext.textContent = data.next_level_xp ? "До уровня " + data.next_level_xp + " XP" : "Максимальный уровень";
 
-    const achievementRows = (container) => {
-      if (!container) return;
-      container.replaceChildren();
-      data.achievements
-        .filter((item) => item.unlocked || !item.hidden)
-        .slice(0, 4)
-        .forEach((item) => {
-          const row = document.createElement("p");
-          row.className = "gamification-list-row";
-          row.textContent = item.unlocked
-            ? `✓ ${item.title} · +${item.xp_reward} XP`
-            : `${item.title} · ${item.progress}/${item.target_count}`;
-          container.appendChild(row);
-        });
-    };
-    const taskRows = (container) => {
-      if (!container) return;
-      container.replaceChildren();
-      const tasks = data.tasks.filter(
-        (item) => item.work_type === "all" || item.work_type === workType,
-      );
-      const nextTask = tasks.find((item) => !item.completed) || tasks[0];
-      const task = $("overview-gamification-task");
-      if (task) {
-        task.textContent = nextTask
-          ? nextTask.completed
-            ? "Все задания выполнены — отличный темп"
-            : `${nextTask.title} · ${nextTask.progress}/${nextTask.target_count} · +${nextTask.xp_reward} XP`
-          : "Задания появятся после первой активности";
-      }
-      tasks.slice(0, 4).forEach((item) => {
-        const row = document.createElement("p");
-        row.className = "gamification-list-row";
-        row.textContent = item.completed
-          ? `✓ ${item.title}`
-          : `${item.title} · ${item.progress}/${item.target_count} · +${item.xp_reward} XP`;
-        container.appendChild(row);
+    const tasks = (data.tasks || []).filter((item) =>
+      item.work_type === "all" || item.work_type === workType
+    );
+    const taskContainer = $("gamification-tasks");
+    if (taskContainer) {
+      taskContainer.replaceChildren();
+      const completedTasks = tasks.filter((item) => item.completed).length;
+      const taskCount = $("gamification-tasks-count");
+      if (taskCount) taskCount.textContent = completedTasks + " / " + tasks.length;
+      tasks.forEach((item) => {
+        const card = document.createElement("article");
+        card.className = "game-task-card" + (item.completed ? " is-complete" : "");
+        const icon = document.createElement("span");
+        icon.className = "game-task-card-icon";
+        icon.textContent = item.completed ? "✓" : "✦";
+        const body = document.createElement("div");
+        body.className = "game-task-card-body";
+        const title = document.createElement("strong");
+        title.textContent = item.title;
+        const meta = document.createElement("span");
+        meta.textContent = item.completed
+          ? "Выполнено"
+          : (item.progress || 0) + " из " + item.target_count;
+        const track = document.createElement("div");
+        track.className = "game-mini-track";
+        const fill = document.createElement("span");
+        fill.style.width = Math.min(100, ((Number(item.progress) || 0) / Math.max(1, Number(item.target_count) || 1)) * 100) + "%";
+        track.appendChild(fill);
+        body.append(title, meta, track);
+        const reward = document.createElement("b");
+        reward.className = "game-reward";
+        reward.textContent = "+" + (item.xp_reward || 0) + " XP";
+        card.append(icon, body, reward);
+        taskContainer.appendChild(card);
       });
-    };
+      if (!tasks.length) {
+        taskContainer.innerHTML = '<p class="game-empty">Задания появятся после первой смены.</p>';
+      }
+    }
 
-    achievementRows($("gamification-achievements"));
-    achievementRows($("overview-gamification-achievements"));
-    taskRows($("gamification-tasks"));
-    taskRows($("overview-gamification-tasks"));
+    const achievements = data.achievements || [];
+    const achievementContainer = $("gamification-achievements");
+    if (achievementContainer) {
+      achievementContainer.replaceChildren();
+      const unlocked = achievements.filter((item) => item.unlocked).length;
+      const achievementCount = $("gamification-achievements-count");
+      if (achievementCount) achievementCount.textContent = unlocked + " / " + achievements.length;
+      achievements.filter((item) => item.unlocked || !item.hidden).forEach((item) => {
+        const card = document.createElement("article");
+        card.className = "game-achievement-card" + (item.unlocked ? " is-unlocked" : "");
+        const icon = document.createElement("span");
+        icon.className = "game-achievement-icon";
+        icon.textContent = item.unlocked ? "★" : "◇";
+        const title = document.createElement("strong");
+        title.textContent = item.title;
+        const status = document.createElement("span");
+        status.textContent = item.unlocked
+          ? "+" + (item.xp_reward || 0) + " XP"
+          : (item.progress || 0) + " / " + item.target_count;
+        card.append(icon, title, status);
+        achievementContainer.appendChild(card);
+      });
+      if (!achievementContainer.children.length) {
+        achievementContainer.innerHTML = '<p class="game-empty">Первое достижение появится после первой активности.</p>';
+      }
+    }
   }
 
   async function loadPartnerProfile() {
