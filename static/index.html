@@ -14,7 +14,7 @@
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">M</div>
-        <div><p class="eyebrow">MOVENTA</p><p class="brand-city">Москва · работа рядом</p><p id="city-weather" class="brand-weather">Погода загружается…</p><p id="city-weather-outlook" class="brand-weather-outlook" hidden></p></div>
+        <div><p class="eyebrow">MOVENTA</p><p class="brand-city">Считай чистыми, а не только выручку</p><p id="city-weather" class="brand-weather">Погода загружается…</p><p id="city-weather-outlook" class="brand-weather-outlook" hidden></p></div>
       </div>
       <button id="refresh" class="icon-button" aria-label="Обновить данные">↻</button>
     </header>
@@ -76,6 +76,15 @@
         <button type="button" class="quick-action quick-action-primary" data-open-view="diary"><span class="quick-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 6 9 6-9 6Z"/></svg></span><span>Начать смену</span></button>
         <button type="button" class="quick-action" data-open-view="districts"><span class="quick-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s7-5.2 7-12a7 7 0 1 0-14 0c0 6.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg></span><span>Карта выгоды</span></button>
       </div>
+
+      <section id="return-hook" class="return-hook" aria-live="polite">
+        <div class="return-hook-copy">
+          <span class="return-hook-kicker">СЛЕДУЮЩИЙ ШАГ</span>
+          <strong id="return-hook-title">Подготовь MOVENTA под свою работу</strong>
+          <p id="return-hook-text">После первой смены прогноз станет точнее.</p>
+        </div>
+        <button id="return-hook-action" type="button" class="return-hook-action" data-open-view="diary">Записать смену</button>
+      </section>
 
       <section class="weekly-goal-card" aria-label="Цель по доходу на неделю">
         <div class="weekly-goal-heading">
@@ -680,14 +689,15 @@
       <div class="brand-mark" aria-hidden="true">M</div>
       <p class="eyebrow">ПЕРВЫЙ ШАГ</p>
       <h1 id="onboarding-title">Проверяем профиль…</h1>
-      <p id="onboarding-intro" class="onboarding-intro">Это займёт пару секунд.</p>
+      <p id="onboarding-intro" class="onboarding-intro">Скриншот заказа → решение по выгоде → понятный итог смены.</p>
+      <ul class="onboarding-benefits"><li>Считаем доход за час и километр</li><li>Показываем, где работать выгоднее</li><li>Запоминаем твою реальную статистику</li></ul>
       <form id="onboarding-form" class="data-form" hidden>
-        <label for="onboarding-name">Как тебя зовут? Только имя</label>
+        <label for="onboarding-name">Как к тебе обращаться?</label>
         <input id="onboarding-name" name="name" type="text" maxlength="40" autocomplete="given-name" required>
         <fieldset class="onboarding-options">
-          <legend>Кем ты работаешь?</legend>
-          <label><input type="radio" name="work_type" value="taxi" required><span>🚕 Такси</span></label>
-          <label><input type="radio" name="work_type" value="courier" required><span>📦 Курьер</span></label>
+          <legend>Что ты выполняешь?</legend>
+          <label><input type="radio" name="work_type" value="taxi" required><span>Такси</span></label>
+          <label><input type="radio" name="work_type" value="courier" required><span>Доставка</span></label>
         </fieldset>
         <button id="complete-onboarding" class="primary-button" type="submit">Продолжить <span>→</span></button>
       </form>
