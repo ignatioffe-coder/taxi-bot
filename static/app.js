@@ -2114,6 +2114,7 @@
     const container = $("recommendations");
     if (!forecast) {
       currentForecast = null;
+      renderNowDecision(null);
       $("horizon-switch").hidden = true;
       $("forecast-chip").hidden = true;
       $("forecast-eyebrow").textContent = "РАСШИРЕННЫЙ ПРОГНОЗ";
@@ -2145,6 +2146,7 @@
     currentForecast = forecast;
     $("open-all-districts").hidden = false;
     updateWeatherBadge(forecast.weather);
+    renderNowDecision(forecast);
     const hasHorizons = items.some((item) => item.horizons);
     $("horizon-switch").hidden = !hasHorizons;
     $("forecast-chip").hidden = forecast.method !== "poi_baseline";
@@ -2154,7 +2156,7 @@
       : "ЛИЧНАЯ АНАЛИТИКА";
     $("forecast-note").textContent = forecast.note || "";
     $("courier-shift-insights").hidden = workType !== "courier";
-    $("after-delivery").hidden = workType !== "courier";
+    $("after-delivery").hidden = false;
     $("pickup-delay-panel").hidden = workType !== "courier";
     $("delivered-district-label").textContent = workType === "taxi"
       ? "После высадки пассажира в районе"
@@ -2279,6 +2281,35 @@
     container.appendChild(renderMethod(forecast));
   }
 
+  function renderNowDecision(forecast) {
+    const title = $("now-decision-title");
+    const copy = $("now-decision-copy");
+    const income = $("now-decision-income");
+    const confidence = $("now-decision-confidence");
+    if (!title || !copy || !income || !confidence) return;
+    if (!forecast || !(forecast.items || []).length) {
+      title.textContent = "Собираем персональный ориентир";
+      copy.textContent = "Добавь смены или открой прогноз, чтобы MOVENTA сравнила районы по твоей истории, типу транспорта и расходам.";
+      income.textContent = "Нет достаточно данных";
+      confidence.textContent = "Прогноз появится после загрузки данных";
+      return;
+    }
+    const items = [...forecast.items].sort(
+      (a, b) => scoreFor(b, selectedHorizon) - scoreFor(a, selectedHorizon)
+    );
+    const best = items[0];
+    const net = Number(best.net_income_per_hour);
+    const hasNet = Number.isFinite(net) && net > 0;
+    title.textContent = "Сейчас выгоднее: " + best.district;
+    copy.textContent = hasNet
+      ? "Оценка основана на твоей истории смен и доступных сигналах. Сначала учитываем выгоду, а не только цвет зоны на карте."
+      : "Район сейчас лидирует по доступному прогнозу. Добавь расходы и результаты смен, чтобы перейти к чистому доходу.";
+    income.textContent = hasNet
+      ? currency.format(Math.round(net)) + "/ч чистыми"
+      : "Оценка " + scoreFor(best, selectedHorizon) + "/100";
+    confidence.textContent = "Уверенность прогноза " + (best.confidence ?? "—") + "%";
+  }
+
   function renderPickupDelaySignals(forecast) {
     const panel = $("pickup-delay-panel");
     const list = $("pickup-delay-list");
@@ -2310,11 +2341,11 @@
 
   function renderAfterDeliveryRecommendation(forecast) {
     const result = $("after-delivery-result");
-    if (forecast.work_type !== "courier") return;
+    if (!forecast) return;
     const originName = $("delivered-district").value;
     const origin = districtCenters[originName];
     if (!origin) {
-      result.textContent = "Выбери район высадки пассажира, чтобы посмотреть ближайшие выгодные районы.";
+      result.textContent = "Выбери район высадки или доставки, чтобы посмотреть ближайшие выгодные районы.";
       return;
     }
     if (forecast.status !== "available") {
