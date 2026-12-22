@@ -86,6 +86,33 @@
         <button id="return-hook-action" type="button" class="return-hook-action" data-open-view="diary">Записать смену</button>
       </section>
 
+      <section id="overview-gamification" class="gamification-overview-card" aria-label="Игровой прогресс MOVENTA">
+        <div class="gamification-overview-head">
+          <div>
+            <span class="return-hook-kicker">ПРОГРЕСС MOVENTA</span>
+            <strong id="overview-gamification-level">Новичок</strong>
+          </div>
+          <span id="overview-gamification-xp" class="gamification-xp">0 XP</span>
+        </div>
+        <div class="gamification-progress-line"><span id="overview-gamification-progress"></span></div>
+        <div class="gamification-overview-meta">
+          <span id="overview-gamification-streak">Серия: 0 дней</span>
+          <span id="overview-gamification-next">Следующий уровень — скоро</span>
+        </div>
+        <div class="gamification-next-task">
+          <span class="gamification-task-icon">✦</span>
+          <div>
+            <span class="gamification-task-label">БЛИЖАЙШЕЕ ЗАДАНИЕ</span>
+            <strong id="overview-gamification-task">Открой MOVENTA и начни первую смену</strong>
+          </div>
+        </div>
+        <details class="gamification-overview-details">
+          <summary>Достижения и задания</summary>
+          <div id="overview-gamification-achievements"></div>
+          <div id="overview-gamification-tasks"></div>
+        </details>
+      </section>
+
       <section class="weekly-goal-card" aria-label="Цель по доходу на неделю">
         <div class="weekly-goal-heading">
           <div><p class="eyebrow">ЦЕЛЬ НА НЕДЕЛЮ</p><strong id="weekly-goal-title">Цель не задана</strong></div>
