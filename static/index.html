@@ -24,6 +24,16 @@
       <div class="avatar" id="avatar">В</div>
     </section>
 
+    <section id="location-context" class="location-context" aria-live="polite">
+      <div class="location-context-icon" aria-hidden="true">⌖</div>
+      <div class="location-context-copy">
+        <span class="return-hook-kicker">ТЫ СЕЙЧАС ЗДЕСЬ</span>
+        <strong id="current-district-name">Определяем район…</strong>
+        <small id="current-district-status">Разреши геолокацию — MOVENTA сама подберёт ближайший район</small>
+      </div>
+      <button id="refresh-location" type="button" class="text-button">Обновить</button>
+    </section>
+
     <div class="mode-switch" role="group" aria-label="Вид работы">
       <button type="button" class="mode-button active" data-work-type="taxi">🚕 Такси</button>
       <button type="button" class="mode-button" data-work-type="courier">📦 Курьер</button>
