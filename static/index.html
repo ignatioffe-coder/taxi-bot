@@ -24,15 +24,7 @@
       <div class="avatar" id="avatar">В</div>
     </section>
 
-    <section id="location-context" class="location-context" aria-live="polite">
-      <div class="location-context-icon" aria-hidden="true">⌖</div>
-      <div class="location-context-copy">
-        <span class="return-hook-kicker">ТЫ СЕЙЧАС ЗДЕСЬ</span>
-        <strong id="current-district-name">Определяем район…</strong>
-        <small id="current-district-status">Разреши геолокацию — MOVENTA сама подберёт ближайший район</small>
-      </div>
-      <button id="refresh-location" type="button" class="text-button">Обновить</button>
-    </section>
+
 
     <div class="mode-switch" role="group" aria-label="Вид работы">
       <button type="button" class="mode-button active" data-work-type="taxi">🚕 Такси</button>
@@ -42,7 +34,7 @@
     <nav class="bottom-nav" aria-label="Разделы приложения">
       <button type="button" class="nav-button active" data-view="overview" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h6v7H4zM14 4h6v4h-6zM14 12h6v8h-6zM4 15h6v5H4z"/></svg></span>Обзор</button>
       <button type="button" class="nav-button" data-view="districts"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s7-5.2 7-12a7 7 0 1 0-14 0c0 6.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg></span>Карта</button>
-      <button type="button" class="nav-button" data-view="diary"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h12a2 2 0 0 1 2 2v16H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M8 3v18M11 8h5M11 12h5"/></svg></span>Дневник</button>
+      <button type="button" class="nav-button" data-view="diary"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h12a2 2 0 0 1 2 2v16H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M8 3v18M11 8h5M11 12h5"/></svg></span>Финансы</button>
       <button type="button" class="nav-button" data-view="profile"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></svg></span>Профиль</button>
     </nav>
     <aside id="active-shift-dock" class="active-shift-dock" hidden aria-label="Текущая смена">
@@ -118,16 +110,7 @@
         <p id="weekly-goal-caption" class="weekly-goal-caption">Укажи цель в профиле — приложение покажет прогресс.</p>
       </section>
 
-      <div class="metric-grid">
-        <article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Доходы всего</span><strong id="gross-income">—</strong></article>
-        <article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Заказы из скриншотов</span><strong id="screenshot-order-income">—</strong></article>
-        <article class="metric-card"><span class="metric-icon expense-icon">↘</span><span class="metric-label">Расходы</span><strong id="total-expenses">—</strong></article>
-        <article class="metric-card"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Учтено времени</span><strong id="hours-worked">—</strong></article>
-        <article class="metric-card overview-secondary-metric"><span class="metric-icon expense-icon">₽</span><span class="metric-label">Прибыль с амортизацией</span><strong id="economic-profit">—</strong></article>
-        <article class="metric-card overview-secondary-metric"><span class="metric-icon hours-icon">⌁</span><span class="metric-label">Расходы на км</span><strong id="expenses-per-km">—</strong></article>
-        <article class="metric-card overview-secondary-metric"><span class="metric-icon income-icon">↗</span><span class="metric-label">Средний чек</span><strong id="average-check">—</strong></article>
-        <article class="metric-card overview-secondary-metric"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Время на заказ</span><strong id="average-order-duration">—</strong></article>
-      </div>
+
       <section id="courier-shift-insights" class="section-block" hidden>
         <div class="section-heading"><div><p class="eyebrow">ДНЕВНИК КУРЬЕРА</p><h2>Эффективность записанных смен</h2></div></div>
         <p class="forecast-note">Показатели рассчитаны по сохранённым сменам, это не оценка выплат Яндекс Про.</p>
@@ -195,6 +178,27 @@
         <h2>Дневник смены</h2>
         <p>Отдельные цели и смены для выбранного режима работы.</p>
       </div>
+      <div class="metric-grid">
+        <article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Доходы всего</span><strong id="gross-income">—</strong></article>
+        <article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Заказы из скриншотов</span><strong id="screenshot-order-income">—</strong></article>
+        <article class="metric-card"><span class="metric-icon expense-icon">↘</span><span class="metric-label">Расходы</span><strong id="total-expenses">—</strong></article>
+        <article class="metric-card"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Учтено времени</span><strong id="hours-worked">—</strong></article>
+        <article class="metric-card overview-secondary-metric"><span class="metric-icon expense-icon">₽</span><span class="metric-label">Прибыль с амортизацией</span><strong id="economic-profit">—</strong></article>
+        <article class="metric-card overview-secondary-metric"><span class="metric-icon hours-icon">⌁</span><span class="metric-label">Расходы на км</span><strong id="expenses-per-km">—</strong></article>
+        <article class="metric-card overview-secondary-metric"><span class="metric-icon income-icon">↗</span><span class="metric-label">Средний чек</span><strong id="average-check">—</strong></article>
+        <article class="metric-card overview-secondary-metric"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Время на заказ</span><strong id="average-order-duration">—</strong></article>
+      </div>
+      <div id="finance-tabs" class="finance-tabs" role="tablist" aria-label="Разделы финансов">
+        <button type="button" class="finance-tab active" data-finance-tab="summary">Сводка</button>
+        <button type="button" class="finance-tab" data-finance-tab="orders">Заказы</button>
+        <button type="button" class="finance-tab" data-finance-tab="shifts">Смены</button>
+      </div>
+      <section class="finance-summary-strip">
+        <div><span>Чистыми</span><strong id="finance-net-summary">—</strong></div>
+        <div><span>Выручка</span><strong id="finance-gross-summary">—</strong></div>
+        <div><span>Расходы</span><strong id="finance-expenses-summary">—</strong></div>
+      </section>
+
       <section id="active-shift-card" class="section-block active-shift-card" aria-labelledby="active-shift-title">
         <div class="section-heading">
           <div><p class="eyebrow">ТЕКУЩАЯ СМЕНА</p><h3 id="active-shift-title">Смена не начата</h3></div>
@@ -283,6 +287,15 @@
 
     <section class="view" id="view-districts">
       <div class="page-intro"><p class="eyebrow">СПРОС В ГОРОДЕ</p><h2>Карта районов</h2><p>Переключай коэффициенты водителей и прогнозный сигнал. Прогноз — оценка на основе доступных наблюдений, а не число заказов.</p></div>
+    <section id="location-context" class="location-context" aria-live="polite">
+      <div class="location-context-icon" aria-hidden="true">⌖</div>
+      <div class="location-context-copy">
+        <span class="return-hook-kicker">ТЫ СЕЙЧАС ЗДЕСЬ</span>
+        <strong id="current-district-name">Определяем район…</strong>
+        <small id="current-district-status">Разреши геолокацию — MOVENTA сама подберёт ближайший район</small>
+      </div>
+      <button id="refresh-location" type="button" class="text-button">Обновить</button>
+    </section>
       <section class="map-card">
         <div class="map-heading"><div><p class="eyebrow">МОСКВА · 132 РАЙОНА</p><h3>Ситуация на карте</h3></div><span id="map-report-count" class="map-badge">Загрузка…</span></div>
         <label class="map-layer-control" for="map-layer">Слой карты
