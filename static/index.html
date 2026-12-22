@@ -96,12 +96,9 @@
         <button id="return-hook-action" type="button" class="return-hook-action" data-open-view="diary">Записать смену</button>
       </section>
 
-      <section id="overview-gamification" class="gamification-overview-card" aria-label="Игровой прогресс MOVENTA">
+      <section id="overview-gamification" class="gamification-overview-card gamification-entry" aria-label="Прогресс MOVENTA">
         <div class="gamification-overview-head">
-          <div>
-            <span class="return-hook-kicker">ПРОГРЕСС MOVENTA</span>
-            <strong id="overview-gamification-level">Новичок</strong>
-          </div>
+          <div><span class="return-hook-kicker">ПРОГРЕСС MOVENTA</span><strong id="overview-gamification-level">Новичок</strong></div>
           <span id="overview-gamification-xp" class="gamification-xp">0 XP</span>
         </div>
         <div class="gamification-progress-line"><span id="overview-gamification-progress"></span></div>
@@ -109,18 +106,7 @@
           <span id="overview-gamification-streak">Серия: 0 дней</span>
           <span id="overview-gamification-next">Следующий уровень — скоро</span>
         </div>
-        <div class="gamification-next-task">
-          <span class="gamification-task-icon">✦</span>
-          <div>
-            <span class="gamification-task-label">БЛИЖАЙШЕЕ ЗАДАНИЕ</span>
-            <strong id="overview-gamification-task">Открой MOVENTA и начни первую смену</strong>
-          </div>
-        </div>
-        <details class="gamification-overview-details">
-          <summary>Достижения и задания</summary>
-          <div id="overview-gamification-achievements"></div>
-          <div id="overview-gamification-tasks"></div>
-        </details>
+        <button type="button" class="gamification-open-button" data-open-view="gamification">Открыть достижения и задания <span>→</span></button>
       </section>
 
       <section class="weekly-goal-card" aria-label="Цель по доходу на неделю">
@@ -414,6 +400,25 @@
       </section>
     </section>
 
+    <section class="view" id="view-gamification">
+      <div class="page-intro">
+        <button type="button" class="text-button" data-open-view="overview">← Обзор</button>
+        <p class="eyebrow">ПРОГРЕСС MOVENTA</p>
+        <h2>Достижения и задания</h2>
+        <p>Зарабатывай XP за действия, которые помогают больше оставлять себе.</p>
+      </div>
+      <section class="gamification-full-card">
+        <div class="gamification-overview-head">
+          <div><span class="return-hook-kicker">ТЕКУЩИЙ УРОВЕНЬ</span><strong id="gamification-level">Новичок</strong></div>
+          <span id="gamification-xp" class="gamification-xp">0 XP</span>
+        </div>
+        <div class="gamification-progress-line"><span id="gamification-progress"></span></div>
+        <p id="gamification-streak" class="profile-subscription-info">Серия активности: 0 дней</p>
+        <div id="gamification-achievements" class="recent-list"></div>
+        <div id="gamification-tasks" class="recent-list"></div>
+      </section>
+    </section>
+
     <section class="view" id="view-profile">
       <div class="page-intro"><p class="eyebrow">ТВОИ ДАННЫЕ</p><h2>Профиль водителя</h2><p>Работа, уведомления и настройки аккаунта.</p></div>
       <section class="profile-identity"><span class="avatar" id="profile-avatar">В</span><div><p class="eyebrow">АККАУНТ TELEGRAM</p><strong id="profile-name">Водитель</strong></div></section>
@@ -421,16 +426,6 @@
         <div class="section-heading"><div><p class="eyebrow">НАПРАВЛЕНИЯ</p><h3>Твоя работа</h3></div></div>
         <div id="profile-directions-list" class="profile-directions-list"></div>
         <button id="add-direction-button" class="text-button" type="button">Добавить направление</button>
-      </section>
-      <section id="gamification-card" class="profile-subscription-card" aria-label="Прогресс MOVENTA">
-        <div class="profile-subscription-heading"><div><p class="eyebrow">МОЙ ПРОГРЕСС</p><h3 id="gamification-level">Новичок</h3></div><span id="gamification-xp" class="subscription-badge">0 XP</span></div>
-        <div class="weekly-goal-track"><span id="gamification-progress"></span></div>
-        <p id="gamification-streak" class="profile-subscription-info">Серия активности: 0 дней</p>
-        <details class="profile-documents">
-          <summary><strong>Достижения и задания</strong></summary>
-          <div id="gamification-achievements" class="recent-list"></div>
-          <div id="gamification-tasks" class="recent-list"></div>
-        </details>
       </section>
       <section id="admin-panel" class="admin-panel" hidden>
         <div class="section-heading"><div><p class="eyebrow">УПРАВЛЕНИЕ MOVENTA</p><h3>Панель администратора</h3></div><button id="admin-refresh" class="text-button" type="button">Обновить</button></div>
