@@ -806,3 +806,122 @@ body.has-active-shift .toast { bottom: calc(126px + var(--safe-area-bottom)); }
   color: #ffb264;
   font-size: 11px;
 }
+
+/* MOVENTA compact mobile redesign */
+:root {
+  --bg: #0c1117;
+  --surface: #151c24;
+  --surface-raised: #1b2530;
+  --surface-soft: #202c37;
+  --amber: #ff8a24;
+  --border-focus: rgba(255, 138, 36, .72);
+  --focus-ring: 0 0 0 3px rgba(255, 138, 36, .26);
+}
+body {
+  background:
+    radial-gradient(circle at 100% -10%, rgba(255, 138, 36, .09), transparent 30rem),
+    var(--bg);
+}
+.app-shell { width: min(100%, 560px); padding-top: max(14px, var(--safe-area-top)); }
+.topbar { margin-bottom: 12px; }
+.brand-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--amber);
+  box-shadow: 0 8px 24px rgba(255, 138, 36, .2);
+}
+.view.active { animation: none; }
+.profit-card {
+  min-height: 136px;
+  padding: 18px;
+  border-radius: 20px;
+}
+.profit-caption { margin-top: 11px; }
+.profit-amount { font-size: clamp(31px, 8vw, 40px); }
+.now-decision-card {
+  margin: 0 0 12px;
+  border-color: rgba(255, 138, 36, .48);
+  border-radius: 20px;
+  background: linear-gradient(145deg, rgba(255, 138, 36, .2), #18212a 64%);
+}
+.now-decision-card h2 { font-size: clamp(21px, 6vw, 28px); }
+.quick-actions {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr 1fr;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.quick-action {
+  display: flex;
+  min-height: 54px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 6px;
+  border: 1px solid rgba(255, 255, 255, .09);
+  border-radius: 15px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 750;
+}
+.quick-action span:first-child { color: var(--amber); font-size: 16px; }
+.quick-action-primary {
+  border-color: rgba(255, 138, 36, .42);
+  background: rgba(255, 138, 36, .13);
+  color: var(--text);
+}
+.quick-action:active { transform: translateY(1px); }
+.weekly-goal-card { margin-top: 0; padding: 12px 14px; }
+.metric-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.metric-card {
+  min-height: 72px;
+  padding: 10px;
+  border-radius: 14px;
+}
+.metric-icon { width: 22px; height: 22px; margin-bottom: 6px; }
+.metric-label { font-size: 10px; }
+.metric-card strong { margin-top: 3px; font-size: 15px; }
+.overview-secondary-metric { display: none; }
+#view-overview > .section-block { margin-top: 20px; }
+#view-overview > .section-block:has(#courier-shift-insights) { margin-top: 14px; }
+.overview-details {
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.overview-details > summary {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 750;
+  cursor: pointer;
+  list-style: none;
+}
+.overview-details > summary::-webkit-details-marker { display: none; }
+.overview-details > summary::after { color: var(--amber); content: "+"; font-size: 20px; }
+.overview-details[open] > summary::after { content: "−"; }
+.overview-details .section-block { margin-top: 14px; }
+.bottom-nav {
+  width: min(100%, 560px);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: rgba(12, 17, 23, .95);
+}
+.nav-button { min-height: 47px; border-radius: 13px; }
+.nav-button.active { background: rgba(255, 138, 36, .12); color: var(--amber); }
+.section-heading h2, .section-heading h3 { letter-spacing: -.3px; }
+@media (max-width: 370px) {
+  .app-shell { padding-left: 12px; padding-right: 12px; }
+  .quick-actions { gap: 5px; }
+  .quick-action { font-size: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+}
