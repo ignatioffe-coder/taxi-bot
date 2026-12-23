@@ -8,7 +8,7 @@
 <title>MOVENTA</title>
 <link href="/static/styles.css?v=200" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=203"></script>
+<script defer="" src="/static/app.js?v=204"></script>
 </head>
 <body>
 <main class="app-shell" data-active-view="overview">
@@ -137,7 +137,7 @@
 <button class="action" data-open-view="order" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Добавить заказ</button>
 <section class="section-block card" id="orders-card">
 <div class="section-heading">
-<div><p class="eyebrow">СКРИНОТЧЕТЫ</p><h3>Заказы из Telegram</h3></div>
+<div><h3>Заказы</h3></div>
 </div>
 <div aria-live="polite" class="recent-list" id="screenshot-orders-list">
 <p class="loading">Загружаем подтвержденные заказы…</p>
@@ -331,14 +331,30 @@
 </section>
 
 <section class="view" data-owner="diary" data-title="Добавить заказ" id="view-order">
-<article class="card form"><div class="badge"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span></div><h2>Скриншот заказа</h2><p class="muted">Отправь скриншот выполненного заказа боту MOVENTA в Telegram. Если кадров несколько, отправь их одним альбомом. Проверь распознанные суммы и подтверди заказ в чате.</p><button class="action" id="order-open-chat" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Перейти в чат с ботом</button><button class="secondary" data-open-view="orderlist" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6V3Zm9 0v4h4M9 11h6m-6 4h6"></path></svg></span>История заказов</button></article>
+<article class="card form"><div class="badge"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span></div><h2>Скриншот заказа</h2><p class="muted">Отправь скриншот выполненного заказа боту MOVENTA в Telegram. Если кадров несколько, отправь их одним альбомом. Закрой личные данные на фото. Проверь распознанные суммы в чате или исправь их в приложении.</p><button class="action" id="order-open-chat" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Перейти в чат с ботом</button><button class="secondary" data-open-view="orderlist" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6V3Zm9 0v4h4M9 11h6m-6 4h6"></path></svg></span>История заказов</button></article>
+<article class="card form">
+<h2 id="order-editor-title">Записать заказ вручную</h2>
+<form id="order-editor">
+<div class="field"><label for="order-gross">Выплата, ₽</label><input id="order-gross" type="number" inputmode="decimal" min="0.01" max="1000000" step="0.01" required></div>
+<div class="field"><label for="order-cost">Дополнительные расходы, ₽</label><input id="order-cost" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" placeholder="Не указаны"></div>
+<div class="field"><label for="order-distance">Расстояние, км</label><input id="order-distance" type="number" inputmode="decimal" min="0" max="5000" step="any"></div>
+<div class="field"><label for="order-day">Дата заказа</label><input id="order-day" type="date"></div>
+<div class="field"><label for="order-started">Начало по Москве</label><input id="order-started" type="datetime-local" step="1"></div>
+<div class="field"><label for="order-completed">Завершение по Москве</label><input id="order-completed" type="datetime-local" step="1"></div>
+<label id="order-finished-label"><input id="order-finished" type="checkbox" required> Подтверждаю, что заказ выполнен</label>
+<p class="form-message" id="order-editor-message" role="status"></p>
+<div id="order-matches" aria-live="polite" hidden></div>
+<button class="primary-button" id="order-save" type="submit">Сохранить заказ</button>
+<button class="text-button" id="order-editor-reset" type="button" hidden>Вернуться к ручному вводу</button>
+</form>
+</article>
 </section>
 <section class="view" data-owner="diary" data-title="История заказов" id="view-orderlist">
 <div id="orderlist-mount"></div>
 </section>
 <section class="view" data-owner="diary" data-title="Результат анализа" id="view-orderresult">
   <article class="card hero">
-    <div class="row"><span class="label">Выручка по заказу</span><span class="pill green">Подтверждён</span></div>
+    <div class="row"><span class="label">Выручка по заказу</span><span class="pill" id="order-detail-status">Подтверждён</span></div>
     <div class="big" id="order-detail-gross">—</div>
     <h2 id="order-detail-title"></h2>
     <p class="muted" id="order-detail-meta"></p>
@@ -373,7 +389,7 @@
 <section class="view" data-owner="diary" data-title="Аналитика" id="view-analytics">
 <div class="metric-grid">
 <article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Доходы всего</span><strong id="gross-income">—</strong></article>
-<article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Заказы из скриншотов</span><strong id="screenshot-order-income">—</strong></article>
+<article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Выплаты в истории заказов</span><strong id="screenshot-order-income">—</strong></article>
 <article class="metric-card"><span class="metric-icon expense-icon">↘</span><span class="metric-label">Расходы</span><strong id="total-expenses">—</strong></article>
 <article class="metric-card"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Учтено времени</span><strong id="hours-worked">—</strong></article>
 <article class="metric-card overview-secondary-metric"><span class="metric-icon expense-icon">₽</span><span class="metric-label">Прибыль с амортизацией</span><strong id="economic-profit">—</strong></article>
@@ -803,6 +819,10 @@
 <label><input name="work_type" required="" type="radio" value="taxi"/><span>Такси</span></label>
 <label><input name="work_type" required="" type="radio" value="courier"/><span>Доставка</span></label>
 </fieldset>
+<div id="onboarding-documents" hidden>
+<p><a href="/legal/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> · <a href="/legal/privacy" target="_blank" rel="noopener">Политика конфиденциальности</a></p>
+<label><input id="onboarding-acceptance" type="checkbox"> Принимаю пользовательское соглашение и ознакомился с политикой конфиденциальности</label>
+</div>
 <button class="primary-button" id="complete-onboarding" type="submit">Продолжить <span>→</span></button>
 </form>
 <p class="form-message" id="onboarding-message" role="status">Проверяем профиль…</p>

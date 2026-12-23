@@ -251,6 +251,13 @@ def _order_confirmation_text(parsed: dict) -> str:
     return "\n".join(lines)
 
 
+def _order_review_button(candidate_id: int) -> InlineKeyboardButton:
+    return InlineKeyboardButton(
+        text="Проверить или исправить в MOVENTA",
+        web_app=types.WebAppInfo(url=f"{config.WEBAPP_URL}/?order_candidate={candidate_id}"),
+    )
+
+
 @dp.callback_query()
 async def handle_work_order_confirmation(callback: types.CallbackQuery):
     if not callback.from_user or not callback.data:
@@ -276,6 +283,13 @@ async def handle_work_order_confirmation(callback: types.CallbackQuery):
                     if result["order"]["accounting_status"] == "needs_reconciliation" else ""
                 ),
             )
+        elif result["reason"] in {"possible_duplicate", "stale_revision"}:
+            await callback.answer("Открой MOVENTA, чтобы проверить данные")
+            await callback.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[[_order_review_button(candidate_id)]],
+            ))
+        elif result["reason"] == "original_cancelled":
+            await callback.answer("Этот заказ уже отменён", show_alert=True)
         elif result["reason"] == "duplicate":
             await callback.answer("Заказ уже добавлен")
             await callback.message.edit_text(
@@ -409,13 +423,6 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     )
     if len(available_ocr) != len(messages):
         parsed["confidence"] = min(parsed["confidence"], 0.7)
-    gross = parsed.get("gross_payment_amount_kopeks")
-    if gross is None or gross <= 0:
-        await message.answer(
-            "Не удалось уверенно распознать информацию о заказе. "
-            "Попробуй отправить более чёткий скриншот."
-        )
-        return
     if parsed.get("status") == "cancelled":
         await message.answer(
             "На скриншоте указан отменённый заказ. Он не добавляется в выполненные."
@@ -462,7 +469,7 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
         uploaded_at.strftime("%Y-%m-%d %H:%M:%S"),
     )
     keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[[
+        inline_keyboard=[[_order_review_button(candidate["candidate_id"])], [
             InlineKeyboardButton(
                 text="Подтвердить выполнение",
                 callback_data=f"order_confirm:{candidate['candidate_id']}",
@@ -482,7 +489,7 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
         "\nЕсли даты на скриншоте нет, для группировки используется день загрузки. Проверь, входит ли заказ в выручку смены.",
     )
     await message.answer(
-        preview + "\n\nПодтверди, если распознанные показатели верны.",
+        preview + "\n\nЕсли сумма отсутствует или неверна, исправь её в MOVENTA.",
         reply_markup=keyboard,
     )
 

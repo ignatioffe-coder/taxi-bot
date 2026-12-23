@@ -713,6 +713,241 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.post(endpoint, headers=headers, json=payload)).status, 409)
             self.assertEqual((await self.client.get("/api/dashboard?work_type=taxi", headers=headers)).status, 200)
 
+    async def test_order_lifecycle_manual_edit_and_cancel(self):
+        import database
+        import uuid
+
+        await self.complete_onboarding(work_type="courier")
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        other_headers = {"X-Telegram-Init-Data": signed_init_data(
+            {"id": 654321}, config.BOT_TOKEN, int(time.time())
+        )}
+        await self.complete_onboarding(headers=other_headers, work_type="courier")
+        now = database.get_moscow_time()
+        today, yesterday = now.date(), now.date() - timedelta(days=1)
+        start = datetime.combine(today, datetime.min.time())
+        payload = {"work_type": "courier", "completed": True, "request_key": str(uuid.uuid4()),
+                   "entered_work_date": today.isoformat(), "gross_payment_amount_kopeks": 12500,
+                   "cash_cost_kopeks": 500, "distance_km": 3}
+        responses = await asyncio.gather(*(
+            self.client.post("/api/orders/manual", headers=headers, json=payload) for _ in range(2)
+        ))
+        results = [await response.json() for response in responses]
+        self.assertTrue(all(result["saved"] for result in results))
+        order = results[0]["order"]
+        self.assertEqual(order["id"], results[1]["order"]["id"])
+        self.assertNotIn("manual_request_key", order)
+        self.assertEqual(database.get_work_summary(123456, "courier", start)["net_income"], 120)
+
+        path = f"/api/orders/{order['id']}"
+        edited = {**payload, "revision": order["revision"], "gross_payment_amount_kopeks": 15000,
+                  "entered_work_date": yesterday.isoformat(), "cash_cost_kopeks": 0}
+        self.assertEqual((await self.client.patch(path, headers=other_headers, json=edited)).status, 404)
+        self.assertEqual((await self.client.get(path, headers=other_headers)).status, 404)
+        result = await self.client.patch(path, headers=headers, json=edited)
+        self.assertEqual(result.status, 200)
+        moved = (await result.json())["order"]
+        self.assertEqual(database.get_work_summary(123456, "courier", start)["gross_income"], 0)
+        earlier = database.get_work_summary(123456, "courier", start - timedelta(days=1))
+        self.assertEqual((earlier["gross_income"], earlier["net_income"], earlier["orders_count"]), (150, 150, 1))
+        self.assertEqual((await self.client.patch(path, headers=headers, json=edited)).status, 409)
+
+        cancel = {"confirm": True, "revision": moved["revision"]}
+        self.assertEqual((await self.client.delete(path, headers=other_headers, json=cancel)).status, 404)
+        for _ in range(2):
+            result = await self.client.delete(path, headers=headers, json=cancel)
+            self.assertEqual((await result.json())["order"]["verification_status"], "cancelled")
+        after = database.get_work_summary(123456, "courier", start - timedelta(days=1))
+        self.assertEqual((after["gross_income"], after["orders_count"]), (0, 0))
+        retry = await self.client.post("/api/orders/manual", headers=headers, json=payload)
+        self.assertEqual((await retry.json())["reason"], "original_cancelled")
+        history = (await (await self.client.get(path, headers=headers)).json())["history"]
+        self.assertEqual([event["action"] for event in history], ["cancelled", "edited"])
+        self.assertEqual(history[1]["before_data"]["gross_payment_amount_kopeks"], 12500)
+        self.assertEqual(history[1]["after_data"]["gross_payment_amount_kopeks"], 15000)
+        listings = await (await self.client.get("/api/orders?include_cancelled=1", headers=headers)).json()
+        self.assertEqual(listings["orders"][0]["verification_status"], "cancelled")
+        self.assertEqual(listings["summary"]["order_count"], 0)
+        with sqlite3.connect(config.DB_PATH) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM xp_events WHERE event_key = ?",
+                                         (f"work_order:{order['id']}",)).fetchone()[0], 1)
+
+    async def test_order_candidate_editor_reviews_matches_and_keeps_order_private(self):
+        from pathlib import Path
+        import database
+        import uuid
+
+        await self.complete_onboarding(work_type="taxi")
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        other_headers = {"X-Telegram-Init-Data": signed_init_data(
+            {"id": 654321}, config.BOT_TOKEN, int(time.time())
+        )}
+        await self.complete_onboarding(headers=other_headers, work_type="taxi")
+        today = database.get_moscow_time().date().isoformat()
+        manual = {"work_type": "taxi", "completed": True, "request_key": str(uuid.uuid4()),
+                  "entered_work_date": today, "gross_payment_amount_kopeks": 9200,
+                  "distance_km": 4}
+        original = await self.client.post("/api/orders/manual", headers=headers, json=manual)
+        original_id = (await original.json())["order"]["id"]
+        candidate = database.create_work_order_candidate(
+            123456, "taxi", "9" * 64, {"status": "completed", "ocr_text": "PRIVATE SYNTHETIC"}, 441,
+        )
+        candidate_id = candidate["candidate_id"]
+        path = f"/api/order-candidates/{candidate_id}"
+        with tempfile.TemporaryDirectory() as directory, patch.object(config, "LEGAL_DOCUMENTS_DIR", directory):
+            Path(directory, "ocr.json").write_text(json.dumps({
+                "approved": True, "title": "Synthetic OCR", "version": "1",
+                "effective_date": "2020-01-01", "text": "Synthetic test document",
+            }), encoding="utf-8")
+            self.assertEqual((await self.client.get(path, headers=headers)).status, 403)
+            for caller in (headers, other_headers):
+                accepted = await self.client.post("/api/privacy/consents", headers=caller, json={
+                    "document": "ocr", "version": "1", "action": "accepted",
+                })
+                self.assertEqual(accepted.status, 200)
+            self.assertEqual((await self.client.get(path, headers=other_headers)).status, 404)
+            self.assertEqual((await self.client.patch(path, headers=other_headers,
+                                                       json={**manual, "revision": 0})).status, 404)
+            fetched = await (await self.client.get(path, headers=headers)).json()
+            self.assertIsNone(fetched["gross_payment_amount_kopeks"])
+            self.assertNotIn("ocr_text", fetched)
+            change = await self.client.patch(path, headers=headers, json={**manual, "revision": 0})
+            self.assertEqual(change.status, 200)
+            self.assertEqual((await self.client.post(path, headers=headers,
+                                                      json={"completed": True, "revision": 0})).status, 409)
+            revision = (await change.json())["revision"]
+            conflict = await self.client.post(path, headers=headers, json={"completed": True, "revision": revision})
+            self.assertEqual(conflict.status, 409)
+            self.assertEqual([row["id"] for row in (await conflict.json())["matches"]], [original_id])
+            confirmed = await self.client.post(path, headers=headers, json={"completed": True, "revision": revision,
+                                                                             "reviewed_matches": [original_id]})
+            saved = (await confirmed.json())["order"]
+            self.assertEqual(saved["gross_payment_amount_kopeks"], 9200)
+            self.assertNotEqual(saved["id"], original_id)
+            retry = await self.client.post(path, headers=headers, json={"completed": True, "revision": revision})
+            self.assertEqual((await retry.json())["order"]["id"], saved["id"])
+            draft = database.create_work_order_candidate(123456, "taxi", "c" * 64, manual, 442)
+            draft_path = f"/api/order-candidates/{draft['candidate_id']}"
+            discard = await self.client.delete(draft_path, headers=headers,
+                                              json={"confirm": True, "revision": 0})
+            self.assertEqual(discard.status, 200)
+            self.assertEqual((await self.client.get(draft_path, headers=headers)).status, 404)
+            self.assertEqual(len(database.get_work_orders(123456)), 2)
+            cancelled = await self.client.delete(f"/api/orders/{saved['id']}", headers=headers,
+                                                json={"confirm": True, "revision": 0})
+            self.assertEqual(cancelled.status, 200)
+            result = await self.client.post(path, headers=headers, json={"completed": True, "revision": revision})
+            self.assertEqual((await result.json())["reason"], "original_cancelled")
+
+    async def test_cancelling_included_order_keeps_manual_shift_total(self):
+        import database
+        import uuid
+
+        await self.complete_onboarding(work_type="taxi")
+        now = database.get_moscow_time()
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        shift = database.add_work_shift(123456, "taxi", None, 200, 0, 25, 0, 0, 0, 1,
+                                        orders_count=1, orders_count_known=True)
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        created = await self.client.post("/api/orders/manual", headers=headers, json={
+            "work_type": "taxi", "completed": True, "request_key": str(uuid.uuid4()),
+            "entered_work_date": now.date().isoformat(), "gross_payment_amount_kopeks": 20000,
+        })
+        order = (await created.json())["order"]
+        self.assertEqual(order["accounting_status"], "needs_reconciliation")
+        path = f"/api/orders/{order['id']}"
+        response = await self.client.post(path + "/reconcile", headers=headers,
+                                          json={"mode": "included", "shift_id": shift, "revision": 0})
+        self.assertEqual(response.status, 200)
+        response = await self.client.delete(path, headers=headers, json={"confirm": True, "revision": 1})
+        self.assertEqual(response.status, 200)
+        summary = database.get_work_summary(123456, "taxi", start)
+        self.assertEqual((summary["gross_income"], summary["net_income"], summary["orders_count"]), (200, 175, 1))
+
+    async def test_first_onboarding_accepts_only_current_approved_versions(self):
+        from pathlib import Path
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        payload = {"name": "Synthetic", "work_type": "courier"}
+        with tempfile.TemporaryDirectory() as directory, patch.object(config, "LEGAL_DOCUMENTS_DIR", directory):
+            def write(name, version):
+                record = {"approved": True, "title": name, "version": version,
+                          "effective_date": "2020-01-01", "text": "Synthetic document"}
+                Path(directory, name + ".json").write_text(json.dumps(record), encoding="utf-8")
+
+            write("terms", "terms-1")
+            write("privacy", "privacy-1")
+            endpoint = "/api/onboarding"
+            docs = (await (await self.client.get(endpoint + "/documents", headers=headers)).json())["documents"]
+            self.assertEqual(docs, {"terms_version": "terms-1", "privacy_version": "privacy-1"})
+            self.assertEqual((await self.client.post(endpoint, headers=headers, json=payload)).status, 409)
+            write("privacy", "privacy-2")
+            payload["acceptance"] = {**docs, "accepted": True}
+            stale = await self.client.post(endpoint, headers=headers, json=payload)
+            self.assertEqual(stale.status, 409)
+            payload["acceptance"].update((await stale.json())["documents"])
+            for _ in range(2):
+                self.assertEqual((await self.client.post(endpoint, headers=headers, json=payload)).status, 200)
+            with sqlite3.connect(config.DB_PATH) as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT document_type, version, action, source, privacy_version FROM consent_events"
+                ).fetchall(), [("terms", "terms-1", "accepted", "onboarding", "privacy-2")])
+
+    async def test_pilot_activity_activation_and_completed_week_goal(self):
+        import database
+        from datetime import date
+
+        as_of = date(2026, 12, 23)
+        user_ids = range(100000, 101000)
+        with sqlite3.connect(config.DB_PATH) as conn:
+            conn.execute("UPDATE product_tracking SET start_date = '2026-11-01'")
+            conn.executemany(
+                "INSERT INTO users (user_id, joined_at) VALUES (?, '2026-11-22 00:00:00')",
+                [(user_id,) for user_id in user_ids],
+            )
+            conn.execute("UPDATE users SET joined_at = '2026-12-15 12:00:00' WHERE user_id >= 100998")
+            conn.execute(
+                """INSERT INTO product_events VALUES
+                   (100998, 'order_confirmed', '1', '2026-12-16 11:59:00', '2026-12-16'),
+                   (100999, 'shift_saved', '2', '2026-12-16 12:00:00', '2026-12-16')"""
+            )
+            conn.executemany(
+                "INSERT INTO user_activity_days VALUES (?, ?)",
+                [(user_id, day) for user_id in user_ids for day in
+                 ("2026-11-22", "2026-11-23", "2026-12-01", "2026-12-07", "2026-12-20")],
+            )
+        metrics = database.get_activity_metrics(as_of)
+        self.assertEqual(metrics["activation_24h"]["activated"], 1)
+        self.assertEqual(metrics["activation_24h"]["eligible"], 2)
+        self.assertTrue(metrics["goal_1000_wau_four_weeks"])
+        self.assertEqual([row["wau"] for row in metrics["completed_week_wau"]], [1000] * 4)
+
+    async def test_bot_confirmation_redirects_to_editor_after_candidate_revision(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        import database
+        with patch("logging.basicConfig"):
+            import bot
+
+        await self.complete_onboarding(work_type="taxi")
+        candidate = database.create_work_order_candidate(
+            123456, "taxi", "7" * 64, {"status": "completed", "gross_payment_amount_kopeks": 1100}, 773,
+        )
+        candidate_id = candidate["candidate_id"]
+        details = dict.fromkeys(database.ORDER_EDIT_FIELDS)
+        details["gross_payment_amount_kopeks"] = 1200
+        self.assertTrue(database.update_order_candidate(123456, candidate_id, 0, details))
+        callback = SimpleNamespace(
+            from_user=SimpleNamespace(id=123456), data=f"order_confirm:{candidate_id}",
+            answer=AsyncMock(), message=SimpleNamespace(edit_reply_markup=AsyncMock()),
+        )
+        with patch.object(bot, "_has_ocr_consent", AsyncMock(return_value=True)):
+            await bot.handle_work_order_confirmation(callback)
+        callback.answer.assert_awaited_once()
+        markup = callback.message.edit_reply_markup.await_args.kwargs["reply_markup"]
+        self.assertIn(f"order_candidate={candidate_id}", markup.inline_keyboard[0][0].web_app.url)
+        self.assertEqual(database.get_work_orders(123456), [])
+
     async def test_launch_activity_windows_and_exclusions(self):
         import database
 

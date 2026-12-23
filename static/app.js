@@ -6,6 +6,9 @@
     currency: "RUB",
     maximumFractionDigits: 0,
   });
+  const orderCurrency = new Intl.NumberFormat("ru-RU", {
+    style: "currency", currency: "RUB", maximumFractionDigits: 2, minimumFractionDigits: 0,
+  });
   const reportCategoryLabels = {
     high_demand: "Высокий спрос",
     low_demand: "Мало заказов",
@@ -339,15 +342,17 @@
   }
 
   async function api(path, options = {}) {
+    const { returnConflict = false, ...fetchOptions } = options;
     if (!hasTelegramAuth) {
       const error = new Error("Telegram authorization is required");
       error.status = 401;
       throw error;
     }
     const response = await fetch(path, {
-      ...options,
-      headers: { ...headers, ...(options.headers || {}) },
+      ...fetchOptions,
+      headers: { ...headers, ...(fetchOptions.headers || {}) },
     });
+    if (returnConflict && response.status === 409) return response;
     if (!response.ok) {
       const paymentConflict = response.status === 409
         && path === "/api/subscription/payment";
@@ -1263,6 +1268,13 @@
       ["MAU" + (summary.tracking_coverage?.mau_complete ? "" : " · неполный период"), summary.mau],
       ["Полезные действия в 3 дня за неделю" +
         (summary.tracking_coverage?.useful_7d_complete ? "" : " · неполный период"), summary.active_3_days_7d],
+      ["Новые за неделю", summary.new_wau],
+      ["Вернувшиеся за неделю", summary.returning_wau],
+      ["Активация за 24 часа", summary.activation_24h?.eligible
+        ? `${summary.activation_24h.rate_percent}% · ${summary.activation_24h.activated}/${summary.activation_24h.eligible}`
+        : "нет зрелой выборки"],
+      ["1 000 WAU четыре недели подряд", summary.goal_1000_wau_four_weeks == null
+        ? "трекинг охватывает меньше четырёх недель" : summary.goal_1000_wau_four_weeks ? "достигнуто" : "ещё нет"],
       ["Исключено тестовых и админских аккаунтов", summary.excluded_test_admin_count],
       ["Удержание D7", formatRetention(summary.retention && summary.retention.day_7)],
       ["Удержание D30", formatRetention(summary.retention && summary.retention.day_30)],
@@ -2905,7 +2917,7 @@
       title.className = "shift-title";
       const screenshotOrders = shift.source === "screenshot_orders";
       title.textContent = screenshotOrders
-        ? "Заказы по скриншотам"
+        ? "Отдельные заказы"
         : shift.district || "Смена без района";
       const subtitle = document.createElement("span");
       subtitle.className = "shift-subtitle";
@@ -3310,7 +3322,7 @@
     container.innerHTML = '<p class="loading">Загружаем подтверждённые заказы…</p>';
     try {
       const response = await api(
-        `/api/orders?${new URLSearchParams({ work_type: workType, limit: "500" })}`,
+        `/api/orders?${new URLSearchParams({ work_type: workType, limit: "500", include_cancelled: "1" })}`,
       );
       const data = await response.json();
       if (request !== ordersRequest) return;
@@ -3331,15 +3343,14 @@
         info.className = "shift-info";
         const title = document.createElement("p");
         title.className = "shift-title";
-        title.textContent = order.external_order_number
-          ? `Заказ ${order.external_order_number}`
-          : "Заказ из скриншота";
+        title.textContent = order.source === "manual" ? "Ручная запись заказа" : "Заказ из скриншота";
         const subtitle = document.createElement("p");
         subtitle.className = "shift-subtitle";
         const parts = [];
         const orderDateTime = order.completed_at || order.started_at || order.work_date;
         if (orderDateTime) parts.push(orderDateTime.slice(0, 16).replace(" ", " · "));
         if (order.work_date_source === "upload") parts.push("дата загрузки");
+        if (order.verification_status === "cancelled") parts.unshift("отменён");
         if (order.accounting_status === "needs_reconciliation") parts.push("уточни учёт");
         if (order.accounting_status === "included") parts.push("в выручке смены");
         if (order.duration_minutes != null) {
@@ -3353,18 +3364,10 @@
         money.className = "shift-money";
         const net = document.createElement("strong");
         net.className = "shift-net positive";
-        net.textContent = currency.format(order.gross_payment_amount_kopeks / 100);
+        net.textContent = orderCurrency.format(order.gross_payment_amount_kopeks / 100);
         money.append(net);
         row.append(info, money);
-        row.addEventListener("click", () => {
-          $("order-detail-title").textContent = title.textContent;
-          $("order-detail-gross").textContent = net.textContent;
-          $("order-detail-meta").textContent = subtitle.textContent;
-          $("order-detail-route").textContent = [order.origin_address, order.destination_address]
-            .filter(Boolean).join(" → ");
-          setView("orderresult");
-          renderOrderAccounting(order).catch(showError);
-        });
+        row.addEventListener("click", () => showOrderDetail(order).catch(showError));
         container.appendChild(row);
       });
     } catch (error) {
@@ -3925,76 +3928,277 @@
     }
   });
 
-  async function renderOrderAccounting(order) {
+  let orderEditor = { mode: "manual" };
+  const orderForm = $("order-editor");
+
+  function prepareOrderEditor(mode, record = {}) {
+    orderEditor = { mode, record, reviewedMatches: [], savedValues: null };
+    orderForm.reset();
+    $("order-editor-title").textContent = {
+      manual: "Записать заказ вручную", candidate: "Проверить распознанный заказ",
+      edit: "Исправить заказ",
+    }[mode];
+    $("order-finished-label").hidden = mode === "edit";
+    $("order-finished").required = mode !== "edit";
+    $("order-editor-reset").hidden = mode === "manual";
+    $("order-editor-message").textContent = mode === "candidate" && !record.entered_work_date
+      && !record.started_at && !record.completed_at
+      ? "Если дата неизвестна, заказ попадёт в день загрузки." : "";
+    $("order-gross").value = record.gross_payment_amount_kopeks == null
+      ? "" : record.gross_payment_amount_kopeks / 100;
+    $("order-cost").value = record.cash_cost_kopeks == null ? "" : record.cash_cost_kopeks / 100;
+    $("order-distance").value = record.distance_km ?? "";
+    $("order-day").value = record.entered_work_date ?? (mode === "manual" ? getMoscowDateValue() : "");
+    $("order-day").required = mode === "manual";
+    for (const [id, key] of [["order-started", "started_at"], ["order-completed", "completed_at"]]) {
+      $(id).value = (record[key] || "").replace(" ", "T");
+    }
+    $("order-day").max = getMoscowDateValue();
+    $("order-matches").hidden = true;
+    $("order-save").textContent = mode === "candidate" ? "Подтвердить заказ" : "Сохранить заказ";
+  }
+
+  function readOrderEditor() {
+    const optional = (id) => $(id).value === "" ? null : $(id).valueAsNumber;
+    return {
+      gross_payment_amount_kopeks: Math.round($("order-gross").valueAsNumber * 100),
+      cash_cost_kopeks: $("order-cost").value === "" ? null : Math.round($("order-cost").valueAsNumber * 100),
+      distance_km: optional("order-distance"),
+      entered_work_date: $("order-day").value || null,
+      started_at: $("order-started").value || null,
+      completed_at: $("order-completed").value || null,
+    };
+  }
+
+  function renderPossibleMatches(editor, matches) {
+    const box = $("order-matches");
+    box.replaceChildren();
+    box.hidden = false;
+    const introduction = document.createElement("p");
+    introduction.textContent = "Есть похожие заказы. Если нужный заказ уже записан, оставь его в истории.";
+    box.append(introduction);
+    matches.forEach((match) => {
+      const row = document.createElement("p");
+      row.textContent = `№${match.id} · ${match.completed_at || match.started_at || match.work_date} · ${orderCurrency.format(match.gross_payment_amount_kopeks / 100)}`
+        + (match.distance_km == null ? "" : ` · ${match.distance_km} км`);
+      box.append(row);
+    });
+    const distinct = document.createElement("button");
+    distinct.type = "button";
+    distinct.className = "text-button";
+    distinct.textContent = "Это другой заказ";
+    distinct.addEventListener("click", () => {
+      editor.reviewedMatches = matches.map(({ id }) => id);
+      orderForm.requestSubmit();
+    });
+    const history = document.createElement("button");
+    history.type = "button";
+    history.className = "text-button";
+    history.textContent = editor.mode === "edit" ? "Оставить без изменений" : "Это тот же заказ";
+    history.addEventListener("click", async () => {
+      if (editor.busy) return;
+      history.disabled = true;
+      try {
+        if (editor.mode === "candidate") {
+          await api(`/api/order-candidates/${editor.record.id}`, {
+            method: "DELETE", body: JSON.stringify({ confirm: true, revision: editor.record.revision }),
+          });
+        }
+        prepareOrderEditor("manual");
+        if (editor.mode === "edit") await showOrderDetail(editor.record);
+        else setView("orderlist");
+      } catch (error) { showError(error); }
+      finally { history.disabled = false; }
+    });
+    box.append(distinct, history);
+  }
+
+  prepareOrderEditor("manual");
+  $("order-editor-reset").addEventListener("click", () => prepareOrderEditor("manual"));
+  orderForm.addEventListener("input", () => {
+    orderEditor.reviewedMatches = [];
+    $("order-matches").hidden = true;
+  });
+  orderForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const editor = orderEditor;
+    if (editor.busy) return;
+    editor.busy = true;
+    $("order-save").disabled = true;
+    $("order-editor-reset").disabled = true;
+    const message = $("order-editor-message");
+    try {
+      const details = readOrderEditor();
+      const values = JSON.stringify(details);
+      let response;
+      if (editor.mode === "candidate") {
+        const path = `/api/order-candidates/${editor.record.id}`;
+        if (editor.savedValues !== values) {
+          const updated = await api(path, { method: "PATCH", returnConflict: true,
+            body: JSON.stringify({ ...details, revision: editor.record.revision }) });
+          if (updated.status === 409) {
+            message.textContent = "Черновик изменился. Открой его заново из сообщения бота.";
+            return;
+          }
+          editor.record.revision = (await updated.json()).revision;
+          editor.savedValues = values;
+        }
+        response = await api(path, { method: "POST", returnConflict: true,
+          body: JSON.stringify({ completed: true, revision: editor.record.revision,
+            reviewed_matches: editor.reviewedMatches }) });
+      } else if (editor.mode === "edit") {
+        response = await api(`/api/orders/${editor.record.id}`, { method: "PATCH", returnConflict: true,
+          body: JSON.stringify({ ...details, revision: editor.record.revision,
+            reviewed_matches: editor.reviewedMatches }) });
+      } else {
+        if (!editor.requestKey) editor.requestKey = window.crypto.randomUUID();
+        response = await api("/api/orders/manual", { method: "POST", returnConflict: true,
+          body: JSON.stringify({ ...details, work_type: workType, completed: true,
+            request_key: editor.requestKey, reviewed_matches: editor.reviewedMatches }) });
+      }
+      const result = await response.json();
+      if (response.status === 409) {
+        if (result.reason === "possible_duplicate") {
+          message.textContent = "Запись ждёт решения.";
+          renderPossibleMatches(editor, result.matches);
+        } else {
+          message.textContent = result.reason === "original_cancelled"
+            ? "Этот заказ уже отменён. Открой историю." : "Запись изменилась. Открой её заново.";
+        }
+        return;
+      }
+      prepareOrderEditor("manual");
+      await showOrderDetail(result.order);
+      loadDashboard().catch(showError);
+    } catch (error) {
+      message.textContent = error.status === 404 ? "Черновик больше недоступен." : error.message;
+    } finally {
+      editor.busy = false;
+      $("order-save").disabled = false;
+      $("order-editor-reset").disabled = false;
+    }
+  });
+
+  async function openOrderCandidate(id) {
+    setView("order");
+    const candidate = await (await api(`/api/order-candidates/${id}`)).json();
+    prepareOrderEditor("candidate", candidate);
+    $("order-editor-title").scrollIntoView({ block: "start" });
+  }
+
+  async function showOrderDetail(order) {
     const container = $("order-accounting");
     container.replaceChildren();
+    const cancelled = order.verification_status === "cancelled";
+    $("order-detail-title").textContent = order.source === "manual" ? "Ручная запись заказа" : "Заказ из скриншота";
+    $("order-detail-gross").textContent = orderCurrency.format(order.gross_payment_amount_kopeks / 100);
+    $("order-detail-status").textContent = cancelled ? "Отменён" : "Подтверждён";
+    $("order-detail-meta").textContent = order.work_date
+      + (order.work_date_source === "upload" ? " · дата загрузки" : "");
+    $("order-detail-route").textContent = "";
+    setView("orderresult");
     const status = document.createElement("p");
-    status.textContent = order.accounting_status === "needs_reconciliation"
-      ? "Сумма пока исключена из общей выручки. Укажи, входит ли выплата в смену."
-      : order.accounting_status === "included"
-        ? "Выплата входит в выручку выбранной смены."
-        : "Выплата учтена отдельно. Расходы по заказу неизвестны.";
+    status.textContent = cancelled ? "Отменённый заказ исключён из итогов."
+      : order.accounting_status === "needs_reconciliation"
+        ? "Сумма пока исключена из общей выручки. Укажи, входит ли выплата в смену."
+        : order.accounting_status === "included" ? "Выплата входит в выручку выбранной смены."
+          : "Выплата учтена отдельно.";
     container.append(status);
-    const path = `/api/orders/${order.id}/reconcile`;
-    const { shifts } = await (await api(path)).json();
+    const path = `/api/orders/${order.id}`;
+    const { history } = await (await api(path)).json();
     if (!container.contains(status)) return;
-    const select = document.createElement("select");
-    select.setAttribute("aria-label", "Смена, в которую входит выплата");
-    select.add(new Option("Выбрать смену", ""));
-    shifts.forEach((shift) => {
-      select.add(new Option(`${shift.work_date} · ${currency.format(shift.gross_income)} · №${shift.id}`,
-        String(shift.id)));
-    });
-    const addButton = (label, mode) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "text-button";
-      button.textContent = label;
-      button.addEventListener("click", async () => {
-        if (mode === "included" && !select.value) return;
-        button.disabled = true;
-        try {
-          await api(path, { method: "POST", body: JSON.stringify({
-            mode, shift_id: mode === "included" ? Number(select.value) : null,
-          }) });
-          await loadDashboard();
-          status.textContent = "Учёт обновлён.";
-        } catch (error) { showError(error); }
-        finally { button.disabled = false; }
+    if (!cancelled) {
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "text-button";
+      edit.textContent = "Исправить заказ";
+      edit.addEventListener("click", () => {
+        prepareOrderEditor("edit", order);
+        setView("order");
+        $("order-editor-title").scrollIntoView({ block: "start" });
       });
-      container.append(button);
-    };
-    if (shifts.length) {
-      container.append(select);
-      addButton("Входит в выручку смены", "included");
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "text-button danger-button";
+      cancel.textContent = "Отменить заказ";
+      cancel.addEventListener("click", async () => {
+        const prompt = order.accounting_status === "included"
+          ? "Отменить запись заказа? Проверь выручку связанной смены отдельно."
+          : "Отменить заказ и исключить его из итогов?";
+        if (!window.confirm(prompt)) return;
+        cancel.disabled = true;
+        try {
+          const response = await api(path, { method: "DELETE", returnConflict: true,
+            body: JSON.stringify({ confirm: true, revision: order.revision }) });
+          const result = await response.json();
+          if (response.status === 409) {
+            showToast("Запись изменилась. Открой её заново.");
+            return;
+          }
+          await showOrderDetail(result.order);
+          await loadDashboard();
+        } catch (error) { showError(error); }
+        finally { cancel.disabled = false; }
+      });
+      container.append(edit, cancel);
+      const { shifts } = await (await api(path + "/reconcile")).json();
+      if (!container.contains(status)) return;
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", "Смена, в которую входит выплата");
+      select.add(new Option("Выбрать смену", ""));
+      shifts.forEach((shift) => select.add(new Option(
+        `${shift.work_date} · ${currency.format(shift.gross_income)} · №${shift.id}`, String(shift.id))));
+      select.value = order.linked_shift_id == null ? "" : String(order.linked_shift_id);
+      const accountingButton = (label, mode) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "text-button";
+        button.textContent = label;
+        button.addEventListener("click", async () => {
+          if (mode === "included" && !select.value) return;
+          button.disabled = true;
+          try {
+            await api(path + "/reconcile", { method: "POST", body: JSON.stringify({
+              mode, shift_id: mode === "included" ? Number(select.value) : null, revision: order.revision,
+            }) });
+            const latest = await (await api(path)).json();
+            await showOrderDetail(latest.order);
+            await loadDashboard();
+          } catch (error) { showError(error); }
+          finally { button.disabled = false; }
+        });
+        return button;
+      };
+      if (shifts.length) container.append(select, accountingButton("Входит в выручку смены", "included"));
+      container.append(accountingButton("Учитывать отдельно", "additional"));
+      const cost = document.createElement("p");
+      cost.textContent = order.cash_cost_kopeks == null ? "Расходы не указаны."
+        : `Расходы ${orderCurrency.format(order.cash_cost_kopeks / 100)}`;
+      container.append(cost);
     }
-    addButton("Учитывать отдельно", "additional");
-    const cost = document.createElement("input");
-    cost.type = "number";
-    cost.inputMode = "decimal";
-    cost.min = "0";
-    cost.max = "1000000";
-    cost.step = "0.01";
-    cost.placeholder = "Расходы, ₽";
-    cost.setAttribute("aria-label", "Дополнительные денежные расходы по заказу, рубли");
-    if (order.cash_cost_kopeks != null) cost.value = String(order.cash_cost_kopeks / 100);
-    const saveCost = document.createElement("button");
-    saveCost.type = "button";
-    saveCost.className = "text-button";
-    saveCost.textContent = "Сохранить расходы";
-    saveCost.addEventListener("click", async () => {
-      if (!cost.checkValidity()) return;
-      saveCost.disabled = true;
-      try {
-        const kopeks = cost.value === "" ? null : Math.round(cost.valueAsNumber * 100);
-        await api(path, { method: "POST", body: JSON.stringify({ cash_cost_kopeks: kopeks }) });
-        await loadDashboard();
-        status.textContent = kopeks == null ? "Расходы не указаны." : "Расходы сохранены.";
-      } catch (error) { showError(error); }
-      finally { saveCost.disabled = false; }
-    });
-    container.append(cost, saveCost);
-
+    if (history.length) {
+      const log = document.createElement("details");
+      const heading = document.createElement("summary");
+      heading.textContent = "История изменений";
+      log.append(heading);
+      const labels = { edited: "Исправлен", cancelled: "Отменён", reconciled: "Учёт изменён" };
+      const info = (data) => {
+        const gross = orderCurrency.format(data.gross_payment_amount_kopeks / 100);
+        const cost = data.cash_cost_kopeks == null ? "расходы неизвестны"
+          : `расходы ${orderCurrency.format(data.cash_cost_kopeks / 100)}`;
+        const accounting = data.linked_shift_id ? `смена №${data.linked_shift_id}`
+          : data.accounting_mode === "additional" ? "отдельный доход" : "учёт по дате";
+        return [data.work_date, gross, cost, data.distance_km == null ? null : `${data.distance_km} км`,
+          data.started_at, data.completed_at, accounting].filter(Boolean).join(" · ");
+      };
+      history.forEach((change) => {
+        const row = document.createElement("p");
+        const date = new Date(change.changed_at);
+        row.textContent = `${labels[change.action]} · ${date.toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} · ${info(change.before_data)} → ${info(change.after_data)}`;
+        log.append(row);
+      });
+      container.append(log);
+    }
   }
 
   async function renderPrivacyConsents() {
@@ -4082,7 +4286,7 @@
     );
     $("screenshot-order-income").title = `${
       data.summary.screenshot_order_count || 0
-    } заказов найдено в истории скриншотов`;
+    } заказов в истории, включая суммы, уже учтённые в сменах`;
     $("total-expenses").textContent = nullableMoney(data.summary.total_expenses);
     $("hours-worked").textContent = `${data.summary.hours_worked} ч`;
     $("economic-profit").textContent = nullableMoney(data.summary.economic_profit);
@@ -4924,6 +5128,14 @@
     }
   });
 
+  let onboardingDocumentVersions = null;
+  function setOnboardingDocuments(documents) {
+    onboardingDocumentVersions = documents;
+    $("onboarding-documents").hidden = !documents;
+    $("onboarding-acceptance").required = Boolean(documents);
+    $("onboarding-acceptance").checked = false;
+  }
+
   $("onboarding-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -4932,14 +5144,24 @@
     button.disabled = true;
     message.textContent = "";
     try {
-      await api("/api/onboarding", {
+      const acceptance = onboardingDocumentVersions ? {
+        ...onboardingDocumentVersions, accepted: $("onboarding-acceptance").checked,
+      } : null;
+      const response = await api("/api/onboarding", {
         method: "POST",
+        returnConflict: true,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: $("onboarding-name").value.trim(),
           work_type: form.elements.work_type.value,
+          acceptance,
         }),
       });
+      if (response.status === 409) {
+        setOnboardingDocuments((await response.json()).documents);
+        message.textContent = "Ознакомься с актуальными документами и подтверди соглашение.";
+        return;
+      }
       const profile = await loadProfile();
       if (!profile.onboarding_complete) {
         throw new Error("Не удалось сохранить профиль. Попробуй ещё раз.");
@@ -5087,6 +5309,8 @@
       try {
         const profile = await loadProfile();
         if (!profile.onboarding_complete) {
+          const { documents } = await (await api("/api/onboarding/documents")).json();
+          setOnboardingDocuments(documents);
           onboardingForm.hidden = false;
           $("onboarding-title").textContent = "Расскажи о себе";
           $("onboarding-intro").textContent = "Заполни профиль один раз, чтобы открыть MOVENTA.";
@@ -5113,6 +5337,13 @@
         await loadDashboard();
         await Promise.all([loadDiaryGoals(), loadActiveShift()]);
         onboardingScreen.hidden = true;
+        const candidateId = new URLSearchParams(window.location.search).get("order_candidate");
+        if (/^[1-9][0-9]{0,15}$/.test(candidateId || "")) {
+          openOrderCandidate(candidateId).catch((error) => {
+            $("order-editor-message").textContent = error.status === 403
+              ? "Проверь согласие на OCR в разделе «Мои данные»." : "Черновик заказа недоступен.";
+          });
+        }
         loadAdminPanel().catch(showError);
         loadCityWeather().catch(showError);
         loadMapResources().catch(showError);

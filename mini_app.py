@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import sqlite3
+import uuid
 import time
 from urllib.parse import urlparse
 from datetime import date, datetime, time as datetime_time, timedelta
@@ -945,6 +946,7 @@ async def get_work_orders(request: web.Request) -> web.Response:
         user["id"],
         work_type,
         limit,
+        include_cancelled=request.query.get("include_cancelled") == "1",
     )
     summary = await asyncio.to_thread(
         database.get_work_orders_summary,
@@ -952,6 +954,166 @@ async def get_work_orders(request: web.Request) -> web.Response:
         work_type,
     )
     return web.json_response({"orders": orders, "summary": summary})
+
+
+async def _order_json(request: web.Request) -> dict:
+    try:
+        payload = await request.json()
+    except (ValueError, web.HTTPException):
+        raise web.HTTPBadRequest(text="A JSON object is required")
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="A JSON object is required")
+    return payload
+
+
+def _order_revision(payload: dict) -> int:
+    value = payload.get("revision")
+    if type(value) is not int or not 0 <= value < 2**63:
+        raise web.HTTPBadRequest(text="A valid revision is required")
+    return value
+
+
+def _reviewed_order_matches(payload: dict) -> tuple[int, ...]:
+    ids = payload.get("reviewed_matches", [])
+    if not isinstance(ids, list) or len(ids) > 1000 or any(type(item) is not int for item in ids):
+        raise web.HTTPBadRequest(text="A valid list of reviewed matches is required")
+    return tuple(ids)
+
+
+def _order_details(payload: dict, *, require_date: bool = False) -> dict:
+    details = {key: payload.get(key) for key in database.ORDER_EDIT_FIELDS}
+    for key, minimum in (("gross_payment_amount_kopeks", 1), ("cash_cost_kopeks", 0)):
+        value = details[key]
+        if key == "cash_cost_kopeks" and value is None:
+            continue
+        if type(value) is not int or not minimum <= value <= 100_000_000:
+            raise web.HTTPBadRequest(text="Amounts must be integer kopeks within range")
+    distance = details["distance_km"]
+    if distance is not None and (type(distance) not in (int, float) or not 0 <= distance <= 5000):
+        raise web.HTTPBadRequest(text="Distance must be between 0 and 5000 km")
+
+    def validate_day(day):
+        if not date(2000, 1, 1) <= day <= config.get_moscow_time().date():
+            raise ValueError("date outside supported range")
+
+    try:
+        entered = details["entered_work_date"]
+        if entered is not None:
+            parsed = date.fromisoformat(entered)
+            validate_day(parsed)
+            details["entered_work_date"] = parsed.isoformat()
+        times = {}
+        for key in ("started_at", "completed_at"):
+            value = details[key]
+            if value is None:
+                continue
+            if not isinstance(value, str) or len(value) not in (16, 19):
+                raise ValueError("timestamp requires a local date and time")
+            timestamp = datetime.fromisoformat(value)
+            if timestamp.tzinfo is not None:
+                raise ValueError("expected Moscow local time without offset")
+            validate_day(timestamp.date())
+            times[key] = timestamp
+            details[key] = timestamp.strftime("%Y-%m-%d %H:%M:%S")
+        if len(times) == 2 and times["started_at"] > times["completed_at"]:
+            raise ValueError("completion precedes start")
+        order_time = times.get("completed_at") or times.get("started_at")
+        if entered is not None and order_time and details["entered_work_date"] != order_time.date().isoformat():
+            raise ValueError("entered date differs from the date of the order")
+        if require_date and entered is None and order_time is None:
+            raise ValueError("missing order date")
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(text="Check the order date and times")
+    return details
+
+
+def _order_result(result: dict) -> web.Response:
+    reason = result.get("reason")
+    if reason in ("not_found", "candidate_not_found"):
+        raise web.HTTPNotFound()
+    if reason == "missing_payment":
+        raise web.HTTPBadRequest(text="Enter the payout before confirming")
+    return web.json_response(result, status=200 if result["saved"] else 409,
+                             headers={"Cache-Control": "no-store"})
+
+
+async def manual_order(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    payload = await _order_json(request)
+    work_type = payload.get("work_type")
+    if work_type not in ("taxi", "courier") or payload.get("completed") is not True:
+        raise web.HTTPBadRequest(text="Choose the work type and confirm completion")
+    try:
+        key = str(uuid.UUID(payload.get("request_key", "")))
+    except (AttributeError, TypeError, ValueError):
+        raise web.HTTPBadRequest(text="A valid request key is required")
+    result = await asyncio.to_thread(
+        database.save_manual_work_order, user["id"], work_type, key,
+        _order_details(payload, require_date=True), _reviewed_order_matches(payload),
+    )
+    return _order_result(result)
+
+
+async def individual_order(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    order_id = int(request.match_info["order_id"])
+    if request.method == "GET":
+        order = await asyncio.to_thread(database.get_work_order, user["id"], order_id)
+        history = await asyncio.to_thread(database.list_order_history, user["id"], order_id)
+        if order is None and not history:
+            raise web.HTTPNotFound()
+        return web.json_response({"order": order, "history": history},
+                                 headers={"Cache-Control": "no-store"})
+    payload = await _order_json(request)
+    revision = _order_revision(payload)
+    if request.method == "DELETE" and payload.get("confirm") is not True:
+        raise web.HTTPBadRequest(text="Explicit cancellation is required")
+    details = None if request.method == "DELETE" else _order_details(payload)
+    return _order_result(await asyncio.to_thread(
+        database.revise_work_order, user["id"], order_id, revision, details,
+        _reviewed_order_matches(payload),
+    ))
+
+
+async def order_candidate(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    user_id = user["id"]
+    candidate_id = int(request.match_info["candidate_id"])
+    document = await asyncio.to_thread(legal_documents.load_document, "ocr")
+    if not document or not await asyncio.to_thread(
+        database.get_consent, user_id, "ocr", document["version"]
+    ):
+        raise web.HTTPForbidden(text="Current OCR consent required")
+    if request.method == "GET":
+        candidate = await asyncio.to_thread(database.order_candidate_for_review, user_id, candidate_id)
+        if candidate is None:
+            raise web.HTTPNotFound()
+        return web.json_response(candidate, headers={"Cache-Control": "no-store"})
+    payload = await _order_json(request)
+    revision = _order_revision(payload)
+    if request.method == "PATCH":
+        saved = await asyncio.to_thread(
+            database.update_order_candidate, user_id, candidate_id, revision, _order_details(payload)
+        )
+        if not saved:
+            if not await asyncio.to_thread(database.get_work_order_candidate, candidate_id, user_id):
+                raise web.HTTPNotFound()
+            return _order_result({"saved": False, "reason": "stale_revision"})
+        return web.json_response({"revision": revision + 1})
+    if request.method == "DELETE":
+        if payload.get("confirm") is not True:
+            raise web.HTTPBadRequest(text="Explicit cancellation is required")
+        if not await asyncio.to_thread(database.cancel_work_order_candidate, candidate_id, user_id, revision):
+            if not await asyncio.to_thread(database.get_work_order_candidate, candidate_id, user_id):
+                raise web.HTTPNotFound()
+            return _order_result({"saved": False, "reason": "stale_revision"})
+        return web.json_response({"saved": True})
+    if payload.get("completed") is not True:
+        raise web.HTTPBadRequest(text="Explicit completion is required")
+    return _order_result(await asyncio.to_thread(
+        database.confirm_work_order_candidate, candidate_id, user_id, confirmed_completed=True,
+        expected_revision=revision, reviewed_matches=_reviewed_order_matches(payload),
+    ))
 
 
 async def reconcile_order(request: web.Request) -> web.Response:
@@ -963,9 +1125,7 @@ async def reconcile_order(request: web.Request) -> web.Response:
     if request.method == "GET":
         shifts = await asyncio.to_thread(database.order_reconciliation_shifts, user["id"], order_id)
         return web.json_response({"shifts": shifts})
-    payload = await request.json()
-    if not isinstance(payload, dict):
-        raise web.HTTPBadRequest()
+    payload = await _order_json(request)
     if set(payload) == {"cash_cost_kopeks"}:
         valid = await asyncio.to_thread(
             database.set_work_order_cash_cost, user["id"], order_id, payload["cash_cost_kopeks"]
@@ -977,7 +1137,8 @@ async def reconcile_order(request: web.Request) -> web.Response:
     if shift_id is not None and type(shift_id) is not int:
         raise web.HTTPBadRequest()
     ok = await asyncio.to_thread(
-        database.reconcile_work_order, user["id"], order_id, payload.get("mode"), shift_id
+        database.reconcile_work_order, user["id"], order_id, payload.get("mode"), shift_id,
+        _order_revision(payload) if "revision" in payload else None,
     )
     if not ok:
         raise web.HTTPBadRequest(text="Choose an owned shift or additional income")
@@ -1264,14 +1425,37 @@ async def save_notification_preferences(request: web.Request) -> web.Response:
     return web.json_response({"saved": True})
 
 
+def _onboarding_document_versions() -> dict | None:
+    terms = legal_documents.load_document("terms")
+    privacy = legal_documents.load_document("privacy")
+    if terms is None or privacy is None:
+        return None
+    return {"terms_version": terms["version"], "privacy_version": privacy["version"]}
+
+
+async def onboarding_documents(request: web.Request) -> web.Response:
+    _authenticated_user(request)
+    documents = await asyncio.to_thread(_onboarding_document_versions)
+    return web.json_response({"documents": documents}, headers={"Cache-Control": "no-store"})
+
+
 async def complete_onboarding(request: web.Request) -> web.Response:
     user = _authenticated_user(request)
-    try:
-        payload = await request.json()
-    except (json.JSONDecodeError, web.HTTPException):
-        raise web.HTTPBadRequest(text="Request body must be valid JSON")
-    if not isinstance(payload, dict) or set(payload) != {"name", "work_type"}:
+    payload = await _order_json(request)
+    if not {"name", "work_type"} <= payload.keys() or payload.keys() - {
+        "name", "work_type", "acceptance",
+    }:
         raise web.HTTPBadRequest(text="Name and work type are required")
+    if await asyncio.to_thread(database.is_user_onboarded, user["id"]):
+        return web.json_response({"completed": True})
+    documents = await asyncio.to_thread(_onboarding_document_versions)
+    acceptance = payload.get("acceptance")
+    if documents and (
+        not isinstance(acceptance, dict) or acceptance.get("accepted") is not True
+        or any(acceptance.get(key) != version for key, version in documents.items())
+    ):
+        return web.json_response({"completed": False, "documents": documents}, status=409,
+                                 headers={"Cache-Control": "no-store"})
 
     name = payload["name"]
     work_type = payload["work_type"]
@@ -1292,6 +1476,7 @@ async def complete_onboarding(request: web.Request) -> web.Response:
         user["id"],
         name.strip(),
         work_type,
+        **(documents or {}),
     )
     await asyncio.to_thread(database.get_subscription_access, user["id"])
     return web.json_response({"completed": True})
@@ -2509,6 +2694,7 @@ def create_app() -> web.Application:
         cancel_subscription_renewal,
     )
     app.router.add_post("/api/yookassa/webhook", yookassa_webhook)
+    app.router.add_get("/api/onboarding/documents", onboarding_documents)
     app.router.add_post("/api/onboarding", complete_onboarding)
     app.router.add_put("/api/profile", save_profile)
     app.router.add_put("/api/profile/active", set_active_work_profile)
@@ -2525,6 +2711,11 @@ def create_app() -> web.Application:
     app.router.add_post("/api/privacy/consents", privacy_consents)
     app.router.add_post("/api/activity/recommendation", recommendation_open)
     app.router.add_get("/api/orders/summary", get_work_orders_summary)
+    app.router.add_post("/api/orders/manual", manual_order)
+    for method in ("GET", "PATCH", "DELETE"):
+        app.router.add_route(method, r"/api/orders/{order_id:\d+}", individual_order)
+    for method in ("GET", "PATCH", "POST", "DELETE"):
+        app.router.add_route(method, r"/api/order-candidates/{candidate_id:\d+}", order_candidate)
     app.router.add_get(r"/api/orders/{order_id:\d+}/reconcile", reconcile_order)
     app.router.add_post(r"/api/orders/{order_id:\d+}/reconcile", reconcile_order)
     app.router.add_get("/api/shifts/active", get_active_shift)

@@ -104,6 +104,7 @@ def _order_work_date(parsed: Dict, registered_at: str) -> str:
     for value in (
         parsed.get("completed_at"),
         parsed.get("started_at"),
+        parsed.get("entered_work_date"),
         registered_at,
     ):
         if isinstance(value, str) and len(value) >= 10:
@@ -423,8 +424,9 @@ def init_db():
         "work_orders": {"candidate_id": "INTEGER", "telegram_message_id": "INTEGER",
                         "accounting_mode": "TEXT", "linked_shift_id": "INTEGER",
                         "order_identity": "TEXT", "xp_pending": "INTEGER NOT NULL DEFAULT 0",
-                        "cash_cost_kopeks": "INTEGER"},
-        "work_order_candidates": {"order_id": "INTEGER"},
+                        "cash_cost_kopeks": "INTEGER", "manual_request_key": "TEXT",
+                        "revision": "INTEGER NOT NULL DEFAULT 0", "entered_work_date": "TEXT"},
+        "work_order_candidates": {"order_id": "INTEGER", "revision": "INTEGER NOT NULL DEFAULT 0"},
     }.items():
         existing = {row[1] for row in cursor.execute(f"PRAGMA table_info({table})")}
         for column, kind in columns.items():
@@ -445,6 +447,21 @@ def init_db():
     cursor.execute("""
         CREATE UNIQUE INDEX IF NOT EXISTS idx_work_orders_identity
         ON work_orders (user_id, order_identity) WHERE order_identity IS NOT NULL
+    """)
+    cursor.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_work_orders_manual_request
+        ON work_orders(user_id, manual_request_key) WHERE manual_request_key IS NOT NULL
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS work_order_history (
+            order_id INTEGER NOT NULL, revision INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            action TEXT NOT NULL, changed_at TEXT NOT NULL,
+            before_data TEXT NOT NULL, after_data TEXT NOT NULL,
+            PRIMARY KEY(order_id, revision)
+        )
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_work_order_history_user ON work_order_history(user_id)
     """)
     cursor.execute(f"""
         CREATE VIEW IF NOT EXISTS financial_orders AS
@@ -489,6 +506,8 @@ def init_db():
             utc_timestamp TEXT NOT NULL, source TEXT NOT NULL
         )
     """)
+    if "privacy_version" not in {row[1] for row in cursor.execute("PRAGMA table_info(consent_events)")}:
+        cursor.execute("ALTER TABLE consent_events ADD COLUMN privacy_version TEXT")
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_consent_user_type ON consent_events(user_id, document_type, id)
     """)
@@ -2509,7 +2528,7 @@ def award_gamification_xp(
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
         if event_key.startswith("work_order:") and not conn.execute(
-            "SELECT 1 FROM work_orders WHERE user_id = ? AND id = ?",
+            "SELECT 1 FROM work_orders WHERE user_id = ? AND id = ? AND verification_status = 'confirmed'",
             (user_id, event_key.partition(":")[2]),
         ).fetchone():
             return {"awarded": 0}
@@ -3147,7 +3166,7 @@ def update_gamification_task(
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
         if event_key.startswith("work_order:") and not conn.execute(
-            "SELECT 1 FROM work_orders WHERE user_id = ? AND id = ?",
+            "SELECT 1 FROM work_orders WHERE user_id = ? AND id = ? AND verification_status = 'confirmed'",
             (user_id, event_key.partition(":")[2]),
         ).fetchone():
             return False
@@ -3900,7 +3919,10 @@ def is_user_onboarded(user_id: int) -> bool:
     return bool(row and row[0])
 
 
-def complete_onboarding(user_id: int, preferred_name: str, work_type: str) -> bool:
+def complete_onboarding(
+    user_id: int, preferred_name: str, work_type: str, *,
+    terms_version: str | None = None, privacy_version: str | None = None,
+) -> bool:
     if work_type not in {"taxi", "courier"}:
         raise ValueError("Unsupported work type")
 
@@ -3929,6 +3951,13 @@ def complete_onboarding(user_id: int, preferred_name: str, work_type: str) -> bo
                 """,
                 (user_id, work_type, now),
             )
+            if terms_version and privacy_version:
+                conn.execute(
+                    """INSERT INTO consent_events
+                       (user_id, document_type, version, action, utc_timestamp, source, privacy_version)
+                       VALUES (?, 'terms', ?, 'accepted', ?, 'onboarding', ?)""",
+                    (user_id, terms_version, datetime.now(timezone.utc).isoformat(), privacy_version),
+                )
     award_gamification_xp(
         user_id,
         "profile_complete",
@@ -4342,7 +4371,8 @@ def get_work_order_candidate(candidate_id: int, user_id: int) -> Dict | None:
 
 
 def confirm_work_order_candidate(
-    candidate_id: int, user_id: int, *, confirmed_completed: bool = False
+    candidate_id: int, user_id: int, *, confirmed_completed: bool = False,
+    expected_revision: int | None = None, reviewed_matches: tuple = (),
 ) -> Dict:
     with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
         conn.row_factory = sqlite3.Row
@@ -4351,16 +4381,211 @@ def confirm_work_order_candidate(
             "SELECT * FROM work_order_candidates WHERE id = ? AND user_id = ?",
             (candidate_id, user_id),
         ).fetchone()
-        if candidate is None:
+        if candidate is None or not conn.execute(
+            "SELECT 1 FROM users WHERE user_id = ? AND is_active = 1", (user_id,),
+        ).fetchone():
             return {"saved": False, "reason": "candidate_not_found"}
         order_id = candidate["order_id"]
         if not order_id:
-            order_id, reason = _insert_confirmed_order(conn, candidate, confirmed_completed)
+            if expected_revision is not None and candidate["revision"] != expected_revision:
+                return {"saved": False, "reason": "stale_revision"}
+            if expected_revision is None and candidate["revision"] != 0:
+                return {"saved": False, "reason": "stale_revision"}
+            order_id, reason = _insert_confirmed_order(conn, candidate, confirmed_completed, reviewed_matches)
             if order_id is None:
-                return {"saved": False, "reason": reason}
+                return {"saved": False, **(reason if isinstance(reason, dict) else {"reason": reason})}
 
     process_order_xp(order_id)
-    return {"saved": True, "order_id": order_id, "order": get_work_order(user_id, order_id)}
+    order = get_work_order(user_id, order_id)
+    if order is None:
+        return {"saved": False, "reason": "original_cancelled"}
+    return {"saved": True, "order_id": order_id, "order": order}
+
+
+ORDER_EDIT_FIELDS = (
+    "gross_payment_amount_kopeks", "cash_cost_kopeks", "distance_km",
+    "entered_work_date", "started_at", "completed_at",
+)
+ORDER_HISTORY_FIELDS = (*ORDER_EDIT_FIELDS, "work_date", "accounting_mode", "linked_shift_id",
+                        "verification_status")
+
+
+def _similar_order_matches(conn, user_id, work_type, details, work_date, exclude_id=0):
+    """Only compare orders with independently known dates; vague matches are advisory."""
+    timestamp = details.get("completed_at") or details.get("started_at")
+    if not (timestamp or details.get("entered_work_date")):
+        return []
+    rows = conn.execute(
+        """
+        SELECT id, source, work_date, gross_payment_amount_kopeks, distance_km, started_at, completed_at
+        FROM work_orders
+        WHERE user_id = ? AND work_type = ? AND work_date = ? AND id <> ?
+          AND verification_status = 'confirmed' AND gross_payment_amount_kopeks = ?
+          AND (entered_work_date IS NOT NULL OR started_at IS NOT NULL OR completed_at IS NOT NULL)
+          AND (
+            ABS((julianday(COALESCE(completed_at, started_at)) - julianday(?)) * 1440) <= 15.001
+            OR ABS(distance_km - ?) <= 0.15
+            OR (? IS NOT NULL AND ? IS NULL AND ? IS NULL)
+          )
+        ORDER BY id DESC
+        """,
+        (user_id, work_type, work_date, exclude_id, details.get("gross_payment_amount_kopeks"),
+         timestamp, details.get("distance_km"), details.get("entered_work_date"),
+         timestamp, details.get("distance_km")),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _order_edits(details):
+    return {key: details.get(key) for key in ORDER_EDIT_FIELDS}
+
+
+def _order_history(conn, before, after, action):
+    def snapshot(row):
+        return json.dumps({key: row[key] for key in ORDER_HISTORY_FIELDS}, ensure_ascii=False)
+    conn.execute(
+        """INSERT INTO work_order_history
+           (order_id, revision, user_id, action, changed_at, before_data, after_data)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (after["id"], after["revision"], after["user_id"], action,
+         datetime.now(timezone.utc).isoformat(), snapshot(before), snapshot(after)),
+    )
+
+
+def list_order_history(user_id, order_id):
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """SELECT revision, action, changed_at, before_data, after_data
+               FROM work_order_history WHERE user_id = ? AND order_id = ?
+               ORDER BY revision DESC""", (user_id, order_id),
+        ).fetchall()
+    return [{**dict(row), "before_data": json.loads(row["before_data"]),
+             "after_data": json.loads(row["after_data"])} for row in rows]
+
+
+def revise_work_order(user_id, order_id, expected_revision, details, reviewed_matches=()):
+    """Apply an edit or cancel, together with its history and daily projections."""
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM work_orders WHERE user_id = ? AND id = ?", (user_id, order_id)
+        ).fetchone()
+        if row is None:
+            return {"saved": False, "reason": "not_found"}
+        if details is None and row["verification_status"] == "cancelled":
+            return {"saved": True, "order": _public_work_order(row)}
+        if row["verification_status"] != "confirmed" or row["revision"] != expected_revision:
+            return {"saved": False, "reason": "stale_revision"}
+
+        if details is None:
+            conn.execute(
+                """UPDATE work_orders SET verification_status = 'cancelled', status = 'cancelled',
+                   xp_pending = 0, revision = revision + 1 WHERE id = ?""", (order_id,)
+            )
+            conn.execute(
+                "DELETE FROM product_events WHERE user_id = ? AND event_type = 'order_confirmed' AND event_id = ?",
+                (user_id, str(order_id)),
+            )
+            changed_date = row["work_date"]
+            action = "cancelled"
+        else:
+            work_date = _order_work_date(details, row["registered_at"])
+            if all(row[key] == details[key] for key in ORDER_EDIT_FIELDS):
+                return {"saved": True, "order": _public_work_order(row)}
+            identity_fields = ("gross_payment_amount_kopeks", "started_at", "completed_at",
+                               "entered_work_date", "distance_km")
+            if any(row[key] != details[key] for key in identity_fields):
+                matches = _similar_order_matches(conn, user_id, row["work_type"], details, work_date, order_id)
+                if any(match["id"] not in reviewed_matches for match in matches):
+                    return {"saved": False, "reason": "possible_duplicate", "matches": matches}
+            changed_date = work_date
+            action = "edited"
+            account_date_changed = int(work_date != row["work_date"])
+            conn.execute(
+                """
+                UPDATE work_orders SET gross_payment_amount_kopeks = ?, cash_cost_kopeks = ?,
+                    distance_km = ?, entered_work_date = ?, started_at = ?, completed_at = ?,
+                    work_date = ?, duration_minutes = ?, revision = revision + 1,
+                    accounting_mode = CASE WHEN ? THEN NULL ELSE accounting_mode END,
+                    linked_shift_id = CASE WHEN ? THEN NULL ELSE linked_shift_id END
+                WHERE id = ?
+                """,
+                (*[details[key] for key in ORDER_EDIT_FIELDS], work_date, _order_duration_minutes(details),
+                 account_date_changed, account_date_changed, order_id),
+            )
+        updated = conn.execute("SELECT * FROM work_orders WHERE id = ?", (order_id,)).fetchone()
+        _order_history(conn, row, updated, action)
+        for day in {row["work_date"], changed_date} - {None, ""}:
+            _sync_screenshot_order_shift(conn, user_id, row["work_type"], day)
+    return {"saved": True, "order": get_work_order(user_id, order_id) or _public_work_order(updated)}
+
+
+def save_manual_work_order(user_id, work_type, request_key, details, reviewed_matches=()):
+    now = config.moscow_time_str()
+    work_date = _order_work_date(details, now)
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute(
+            "SELECT * FROM work_orders WHERE user_id = ? AND manual_request_key = ?",
+            (user_id, request_key),
+        ).fetchone()
+        if old:
+            order_id = old["id"]
+            if old["verification_status"] != "confirmed":
+                return {"saved": False, "reason": "original_cancelled"}
+        else:
+            if not conn.execute("SELECT 1 FROM users WHERE user_id = ? AND is_active = 1", (user_id,)).fetchone():
+                return {"saved": False, "reason": "not_found"}
+            matches = _similar_order_matches(conn, user_id, work_type, details, work_date)
+            if any(match["id"] not in reviewed_matches for match in matches):
+                return {"saved": False, "reason": "possible_duplicate", "matches": matches}
+            order_id = conn.execute(
+                """
+                INSERT INTO work_orders (
+                    user_id, work_type, source, status, verification_status, manual_request_key,
+                    registered_at, work_date, duration_minutes, xp_pending, gross_payment_amount_kopeks,
+                    cash_cost_kopeks, distance_km, entered_work_date, started_at, completed_at
+                ) VALUES (?, ?, 'manual', 'completed', 'confirmed', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+                """,
+                (user_id, work_type, request_key, now, work_date, _order_duration_minutes(details),
+                 *[details[key] for key in ORDER_EDIT_FIELDS]),
+            ).lastrowid
+            _record_product_event(conn, user_id, "order_confirmed", str(order_id))
+            _sync_screenshot_order_shift(conn, user_id, work_type, work_date)
+    process_order_xp(order_id)
+    order = get_work_order(user_id, order_id)
+    return {"saved": True, "order": order} if order else {"saved": False, "reason": "original_cancelled"}
+
+
+def order_candidate_for_review(user_id, candidate_id):
+    candidate = get_work_order_candidate(candidate_id, user_id)
+    if candidate is None:
+        return None
+    parsed = json.loads(candidate["parsed_data"])
+    return {"id": candidate_id, "work_type": candidate["work_type"], "revision": candidate["revision"],
+            "work_date": _order_work_date(parsed, candidate["created_at"]), **_order_edits(parsed)}
+
+
+def update_order_candidate(user_id, candidate_id, revision, details):
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """SELECT parsed_data FROM work_order_candidates WHERE user_id = ? AND id = ?
+               AND status = 'pending' AND expires_at >= ? AND revision = ?""",
+            (user_id, candidate_id, config.moscow_time_str(), revision),
+        ).fetchone()
+        if row is None:
+            return False
+        data = json.loads(row[0])
+        data.update(details)
+        conn.execute(
+            """UPDATE work_order_candidates SET parsed_data = ?, revision = revision + 1
+               WHERE id = ?""", (json.dumps(data, ensure_ascii=False), candidate_id),
+        )
+        return True
 
 
 def process_order_xp(order_id: int | None = None) -> None:
@@ -4380,7 +4605,7 @@ def process_order_xp(order_id: int | None = None) -> None:
             conn.execute("UPDATE work_orders SET xp_pending = 0 WHERE id = ?", (saved_id,))
 
 
-def _insert_confirmed_order(conn, candidate, confirmed_completed):
+def _insert_confirmed_order(conn, candidate, confirmed_completed, reviewed_matches):
     user_id = candidate["user_id"]
     candidate_id = candidate["id"]
     if candidate["status"] != "pending" or candidate["expires_at"] < config.moscow_time_str():
@@ -4394,19 +4619,24 @@ def _insert_confirmed_order(conn, candidate, confirmed_completed):
     ):
         return None, "completion_required"
     existing = conn.execute(
-        """SELECT id FROM work_orders WHERE user_id = ? AND verification_status = 'confirmed'
+        """SELECT id, verification_status FROM work_orders WHERE user_id = ?
            AND (image_sha256 = ? OR telegram_message_id = ? OR order_identity = ?) ORDER BY id LIMIT 1""",
         (user_id, candidate["image_sha256"], candidate["telegram_message_id"], parsed.get("order_identity")),
     ).fetchone()
     if existing:
+        if existing["verification_status"] != "confirmed":
+            return None, "original_cancelled"
         conn.execute(
-            "UPDATE work_order_candidates SET status = 'confirmed', order_id = ? WHERE id = ?",
+            "UPDATE work_order_candidates SET status = 'confirmed', order_id = ?, parsed_data = '{}' WHERE id = ?",
             (existing[0], candidate_id),
         )
         return existing[0], None
 
     registered_at = candidate["created_at"]
     work_date = _order_work_date(parsed, registered_at)
+    matches = _similar_order_matches(conn, user_id, candidate["work_type"], parsed, work_date)
+    if any(match["id"] not in reviewed_matches for match in matches):
+        return None, {"reason": "possible_duplicate", "matches": matches}
     duration_minutes = _order_duration_minutes(parsed)
     cursor = conn.execute(
         """
@@ -4423,12 +4653,13 @@ def _insert_confirmed_order(conn, candidate, confirmed_completed):
             source, image_sha256, recognition_confidence,
             field_confidence, ocr_text, verification_status,
             registered_at, work_date, duration_minutes,
-            possible_duplicate, candidate_id, telegram_message_id, order_identity, xp_pending
+            possible_duplicate, candidate_id, telegram_message_id, order_identity, xp_pending,
+            entered_work_date, cash_cost_kopeks
         )
         VALUES (
             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             ?,
-            ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, 1
+            ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?
         )
         """,
         (
@@ -4466,6 +4697,8 @@ def _insert_confirmed_order(conn, candidate, confirmed_completed):
             candidate_id,
             candidate["telegram_message_id"],
             parsed.get("order_identity"),
+            parsed.get("entered_work_date"),
+            parsed.get("cash_cost_kopeks"),
         ),
     )
     order_id = cursor.lastrowid
@@ -4483,36 +4716,60 @@ def _insert_confirmed_order(conn, candidate, confirmed_completed):
     return order_id, None
 
 
-def reconcile_work_order(user_id: int, order_id: int, mode: str, shift_id: int | None) -> bool:
+def reconcile_work_order(
+    user_id: int, order_id: int, mode: str, shift_id: int | None, expected_revision: int | None = None
+) -> bool:
     if mode not in ("included", "additional") or (mode == "included") != (shift_id is not None):
         return False
     with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM work_orders WHERE id = ? AND user_id = ? AND verification_status = 'confirmed'",
+            (order_id, user_id),
+        ).fetchone()
+        if not row or (expected_revision is not None and row["revision"] != expected_revision):
+            return False
+        if (row["accounting_mode"], row["linked_shift_id"]) == (mode, shift_id):
+            return True
         cursor = conn.execute(
             """
-            UPDATE work_orders AS o SET accounting_mode = ?, linked_shift_id = ?
-            WHERE o.id = ? AND o.user_id = ? AND o.verification_status = 'confirmed'
-              AND (? IS NULL OR EXISTS (
-                  SELECT 1 FROM work_shifts s WHERE s.id = ? AND s.user_id = o.user_id
-                    AND s.work_type = o.work_type AND s.source <> 'screenshot_orders'
-              ))
+            UPDATE work_orders AS o SET accounting_mode = ?, linked_shift_id = ?, revision = revision + 1
+            WHERE o.id = ? AND (? IS NULL OR EXISTS (
+                SELECT 1 FROM work_shifts s WHERE s.id = ? AND s.user_id = o.user_id
+                  AND s.work_type = o.work_type AND s.source <> 'screenshot_orders'
+            ))
             """,
-            (mode, shift_id, order_id, user_id, shift_id, shift_id),
+            (mode, shift_id, order_id, shift_id, shift_id),
         )
-        return cursor.rowcount == 1
+        if cursor.rowcount != 1:
+            return False
+        updated = conn.execute("SELECT * FROM work_orders WHERE id = ?", (order_id,)).fetchone()
+        _order_history(conn, row, updated, "reconciled")
+        return True
 
 
 def set_work_order_cash_cost(user_id: int, order_id: int, cost: int | None) -> bool:
     if cost is not None and (type(cost) is not int or not 0 <= cost <= 100_000_000):
         return False
     with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
-        return conn.execute(
-            """
-            UPDATE work_orders SET cash_cost_kopeks = ?
-            WHERE id = ? AND user_id = ? AND verification_status = 'confirmed'
-            """,
-            (cost, order_id, user_id),
-        ).rowcount == 1
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM work_orders WHERE id = ? AND user_id = ? AND verification_status = 'confirmed'",
+            (order_id, user_id),
+        ).fetchone()
+        if not row:
+            return False
+        if row["cash_cost_kopeks"] == cost:
+            return True
+        conn.execute(
+            "UPDATE work_orders SET cash_cost_kopeks = ?, revision = revision + 1 WHERE id = ?",
+            (cost, order_id),
+        )
+        updated = conn.execute("SELECT * FROM work_orders WHERE id = ?", (order_id,)).fetchone()
+        _order_history(conn, row, updated, "edited")
+        return True
 
 
 def order_reconciliation_shifts(user_id: int, order_id: int) -> list[dict]:
@@ -4537,24 +4794,28 @@ def _public_work_order(row) -> dict:
                   "destination_address", "image_sha256", "telegram_message_id", "candidate_id",
                   "order_identity", "xp_pending"):
         result.pop(field, None)
+    result.pop("manual_request_key", None)
     result["work_date_source"] = (
-        "recognized" if result.get("started_at") or result.get("completed_at") else "upload"
+        "entered" if result.get("entered_work_date")
+        else "recognized" if result.get("started_at") or result.get("completed_at") else "upload"
     )
     return result
 
 
-def cancel_work_order_candidate(candidate_id: int, user_id: int) -> bool:
-    with closing(sqlite3.connect(config.DB_PATH)) as conn:
-        with conn:
-            cursor = conn.execute(
-                """
-                UPDATE work_order_candidates
-                SET status = 'cancelled'
-                WHERE id = ? AND user_id = ? AND status = 'pending'
-                """,
-                (candidate_id, user_id),
-            )
-    return cursor.rowcount > 0
+def cancel_work_order_candidate(
+    candidate_id: int, user_id: int, expected_revision: int | None = None
+) -> bool:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        cursor = conn.execute(
+            """
+            UPDATE work_order_candidates
+            SET status = 'cancelled', parsed_data = '{}'
+            WHERE id = ? AND user_id = ? AND status = 'pending'
+              AND (? IS NULL OR revision = ?)
+            """,
+            (candidate_id, user_id, expected_revision, expected_revision),
+        )
+        return cursor.rowcount == 1
 
 
 def get_work_order(user_id: int, order_id: int) -> Dict | None:
@@ -4567,22 +4828,26 @@ def get_work_order(user_id: int, order_id: int) -> Dict | None:
     return _public_work_order(row) if row else None
 
 
-def get_work_orders(user_id: int, work_type: str | None = None, limit: int = 100) -> List[Dict]:
+def get_work_orders(
+    user_id: int, work_type: str | None = None, limit: int = 100, *, include_cancelled: bool = False
+) -> List[Dict]:
     limit = max(1, min(500, int(limit)))
-    params: list[object] = [user_id]
+    params: list[object] = [user_id, include_cancelled]
     work_filter = ""
     if work_type in {"taxi", "courier"}:
-        work_filter = "AND work_type = ?"
+        work_filter = "AND o.work_type = ?"
         params.append(work_type)
     params.append(limit)
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             f"""
-            SELECT * FROM financial_orders
-            WHERE user_id = ? AND verification_status = 'confirmed'
+            SELECT o.*, f.accounting_status FROM work_orders o
+            LEFT JOIN financial_orders f ON f.id = o.id
+            WHERE o.user_id = ? AND (o.verification_status = 'confirmed'
+                                    OR (? AND o.verification_status = 'cancelled'))
             {work_filter}
-            ORDER BY COALESCE(completed_at, registered_at) DESC
+            ORDER BY COALESCE(o.completed_at, o.registered_at) DESC, o.id DESC
             LIMIT ?
             """,
             tuple(params),
@@ -5045,6 +5310,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     since_text = since.strftime("%Y-%m-%d %H:%M:%S")
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
         totals = conn.execute(
             f"""
             SELECT SUM(source <> 'screenshot_orders') AS shifts,
@@ -5076,7 +5342,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                    COALESCE(SUM(gross_payment_amount_kopeks), 0) AS gross_kopeks,
                    SUM(accounting_status = 'needs_reconciliation') AS unresolved,
                    SUM(accounting_status = 'counted' AND cash_cost_kopeks IS NULL) AS unknown_costs,
-                   SUM(started_at IS NULL AND completed_at IS NULL) AS unknown_dates
+                   SUM(started_at IS NULL AND completed_at IS NULL AND entered_work_date IS NULL) AS unknown_dates
             FROM financial_orders
             WHERE user_id = ? AND work_type = ?
               AND verification_status = 'confirmed'
@@ -5172,6 +5438,22 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             """,
             (user_id, work_type, since_text),
         ).fetchall()
+        courier_totals = conn.execute(
+            f"""
+            SELECT COALESCE(SUM(CASE WHEN orders_count_known = 1 THEN orders_count ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN orders_count_known = 1 THEN hours_worked ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN orders_count_known = 1
+                       THEN gross_income + tips - fuel_cost - commission_cost
+                         - maintenance_cost - other_cost - rental_cost
+                         - insurance_cost - tax_cost - charging_cost - connectivity_cost
+                       ELSE 0 END), 0),
+                   SUM(CASE WHEN orders_count_known = 1 THEN 1 ELSE 0 END)
+            FROM financial_shifts
+            WHERE user_id = ? AND work_type = ?
+              AND {SHIFT_PERIOD_SQL} >= ?
+            """,
+            (user_id, work_type, since.strftime("%Y-%m-%d %H:%M:%S")),
+        ).fetchone()
 
     totals = dict(totals)
     expenses = {
@@ -5195,23 +5477,6 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     orders_count = int(totals["orders_count"])
     hours_worked = round(float(totals["hours_worked"]), 2)
     net_income = round(gross_income + tips - total_expenses, 2)
-    with closing(sqlite3.connect(config.DB_PATH)) as conn:
-        courier_totals = conn.execute(
-            f"""
-            SELECT COALESCE(SUM(CASE WHEN orders_count_known = 1 THEN orders_count ELSE 0 END), 0),
-                   COALESCE(SUM(CASE WHEN orders_count_known = 1 THEN hours_worked ELSE 0 END), 0),
-                   COALESCE(SUM(CASE WHEN orders_count_known = 1
-                       THEN gross_income + tips - fuel_cost - commission_cost
-                         - maintenance_cost - other_cost - rental_cost
-                         - insurance_cost - tax_cost - charging_cost - connectivity_cost
-                       ELSE 0 END), 0),
-                   SUM(CASE WHEN orders_count_known = 1 THEN 1 ELSE 0 END)
-            FROM financial_shifts
-            WHERE user_id = ? AND work_type = ?
-              AND {SHIFT_PERIOD_SQL} >= ?
-            """,
-            (user_id, work_type, since.strftime("%Y-%m-%d %H:%M:%S")),
-        ).fetchone()
     known_orders = int(courier_totals[0] or 0)
     known_order_hours = float(courier_totals[1] or 0)
     known_order_net = float(courier_totals[2] or 0)
@@ -6151,9 +6416,73 @@ def get_activity_metrics(as_of: date) -> Dict:
         useful_since = conn.execute(
             "SELECT start_date FROM product_tracking WHERE name = 'useful'"
         ).fetchone()[0]
+        prior_monday = as_of - timedelta(days=as_of.weekday())
+        first_week = prior_monday - timedelta(days=28)
+        completed_weeks = [
+            ((first_week + timedelta(days=7 * index)).isoformat(),
+             (first_week + timedelta(days=7 * index + 6)).isoformat())
+            for index in range(4)
+        ]
+        weekly = conn.execute(
+            f"""
+            WITH weeks(start_day, end_day) AS (VALUES (?, ?), (?, ?), (?, ?), (?, ?))
+            SELECT w.start_day, w.end_day, COUNT(DISTINCT a.user_id)
+            FROM weeks w LEFT JOIN user_activity_days a
+              ON a.activity_date BETWEEN w.start_day AND w.end_day
+              AND a.user_id IN ({users_sql})
+            GROUP BY w.start_day, w.end_day ORDER BY w.start_day
+            """,
+            (*[day for week in completed_weeks for day in week], *excluded),
+        ).fetchall()
+        new_wau = conn.execute(
+            f"""
+            SELECT COUNT(DISTINCT a.user_id) FROM user_activity_days a
+            JOIN users u ON u.user_id = a.user_id
+            WHERE a.activity_date BETWEEN ? AND ? AND a.user_id IN ({users_sql})
+              AND date(u.joined_at, '+3 hours') BETWEEN ? AND ?
+            """,
+            (cutoff_7, today, *excluded, cutoff_7, today),
+        ).fetchone()[0]
+
+        def local_midnight_utc(day):
+            return datetime.combine(day, datetime.min.time(), config.MOSCOW_TZ).astimezone(
+                timezone.utc
+            ).strftime("%Y-%m-%d %H:%M:%S")
+
+        earliest = max(as_of - timedelta(days=29), date.fromisoformat(useful_since) + timedelta(days=1))
+        latest = as_of - timedelta(days=1)
+        activation = conn.execute(
+            f"""
+            WITH cohort AS (
+                SELECT user_id, joined_at FROM users WHERE user_id IN ({users_sql})
+                  AND joined_at >= ? AND joined_at <= ?
+            )
+            SELECT COUNT(*), COALESCE(SUM(EXISTS (
+                SELECT 1 FROM product_events p WHERE p.user_id = cohort.user_id
+                  AND p.utc_timestamp >= cohort.joined_at
+                  AND p.utc_timestamp < datetime(cohort.joined_at, '+24 hours')
+            )), 0)
+            FROM cohort
+            """,
+            (*excluded, local_midnight_utc(earliest), local_midnight_utc(latest)),
+        ).fetchone()
+    weekly_windows = [
+        {"start": start, "end": end, "wau": count, "complete": bool(since and since < start)}
+        for start, end, count in weekly
+    ]
+    complete_weeks = all(week["complete"] for week in weekly_windows)
     return {
         "dau": counts[0], "wau": counts[1], "mau": counts[2], "active_3_days_7d": regular,
         "excluded_test_admin_count": excluded_count,
+        "new_wau": new_wau, "returning_wau": counts[1] - new_wau,
+        "activation_24h": {
+            "eligible": activation[0], "activated": activation[1],
+            "rate_percent": round(100 * activation[1] / activation[0], 1) if activation[0] else None,
+        },
+        "completed_week_wau": weekly_windows,
+        "goal_1000_wau_four_weeks": (
+            all(week["wau"] >= 1000 for week in weekly_windows) if complete_weeks else None
+        ),
         "tracking_coverage": {
             "earliest_activity": since, "useful_tracking_since": useful_since,
             "wau_complete": bool(since and since < cutoff_7),
@@ -7015,6 +7344,7 @@ def export_user_data(user_id: int) -> Dict:
         "shifts": ("work_shifts", "user_id"),
         "orders": ("work_orders", "user_id"),
         "order_candidates": ("work_order_candidates", "user_id"),
+        "order_history": ("work_order_history", "user_id"),
         "reports": ("driver_reports", "user_id"),
         "subscriptions": ("user_subscriptions", "user_id"),
         "payments": ("telegram_star_payments", "user_id"),
@@ -7093,7 +7423,7 @@ def delete_user_data(user_id: int) -> None:
     user_tables = (
         "coefficients", "locations", "user_activity_days", "work_shifts",
         "consent_events", "product_events",
-        "work_orders", "work_order_candidates",
+        "work_orders", "work_order_candidates", "work_order_history",
         "api_rate_limits", "driver_reports",
         "driver_profiles", "user_subscriptions", "payment_support_pending",
         "document_reminder_log", "telegram_star_payments",
