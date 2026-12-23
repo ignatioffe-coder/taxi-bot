@@ -1316,3 +1316,42 @@ body{background:#090b0e}
   #view-overview .profit-amount{font-size:35px}
   #view-diary .metric-card{padding:10px}
 }
+
+
+/* MOVENTA reference geometry on production screens */
+#view-districts{display:none}
+#view-districts.active{display:grid;gap:12px;padding-top:0}
+#view-districts>.page-intro{display:none}
+#view-districts>.reference-map-toolbar{order:0;margin:0;justify-content:flex-end}
+#view-districts>.location-context{display:none}
+#view-districts>.map-card{display:none}
+#view-districts>.reports-block,#view-districts>.report-card,#view-districts>.coefficient-card{display:none}
+#view-districts>.search-box{order:1;display:flex;align-items:center;gap:10px;height:54px;margin:0;padding:0 16px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--muted)}
+#view-districts>.search-box input{height:100%;padding:0;border:0;background:transparent;color:var(--text);font-size:16px;outline:0}
+#view-districts>.district-groups{order:2;display:grid;gap:10px;margin:0}
+#view-districts .district-group{overflow:hidden;border:1px solid var(--line);border-radius:18px;background:var(--surface)}
+#view-districts .district-group summary{display:flex;align-items:center;justify-content:space-between;min-height:80px;padding:0 16px;list-style:none;font-size:16px;font-weight:760;cursor:pointer}
+#view-districts .district-group summary::-webkit-details-marker{display:none}
+#view-districts .district-group summary:after{content:"+";color:var(--muted);font-size:22px;font-weight:400}
+#view-districts .district-group[open] summary:after{content:"−"}
+#view-districts .okrug-meta{color:var(--muted);font-weight:500;font-size:14px;margin-left:auto;margin-right:12px}
+#view-districts .district-rows{padding:0 16px 10px;border-top:1px solid var(--line)}
+#view-districts .district-row{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+#view-districts .district-row:last-child{border-bottom:0}
+#view-districts .district-name{font-weight:650}
+#view-districts .district-stat{color:var(--muted);text-align:right;font-size:12px}
+#view-districts>.reference-map-toolbar:before{content:"MOVENTA";margin-right:auto;color:var(--text);font-size:24px;font-weight:850;letter-spacing:-.7px}
+#view-districts>.reference-map-toolbar:after{content:"мини-приложение";position:absolute;left:16px;margin-top:34px;color:var(--muted);font-size:13px;font-weight:600}
+#view-districts>.reference-map-toolbar{position:relative;padding-top:4px;padding-bottom:48px}
+#view-districts>.reference-map-toolbar .reference-map-tabs{display:none}
+#view-districts>.reference-map-toolbar .reference-location-button{width:42px;height:42px;padding:0;border:1px solid var(--line);border-radius:13px;background:var(--surface-raised);font-size:0}
+#view-districts>.reference-map-toolbar .reference-location-button:before{content:"↻";font-size:22px;color:var(--text)}
+#view-diary .page-intro h2{font-size:30px}
+#view-diary .metric-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#view-diary .finance-tabs{height:62px;padding:4px;border-radius:16px}
+#view-diary .finance-tab{font-size:16px}
+#view-diary .finance-tab.active{border-radius:13px}
+#view-profile .page-intro h2{font-size:30px}
+#view-profile .profile-identity,#view-profile .profile-directions-card,#view-profile .admin-panel{border-radius:18px}
+#view-profile .profile-direction-chip{display:block;width:100%;padding:13px 16px;border:1px solid rgba(115,219,170,.25);border-radius:14px;background:rgba(115,219,170,.09);color:var(--mint);font-weight:700}
+@media(max-width:380px){#view-districts>.reference-map-toolbar:before{font-size:22px}#view-districts .district-group summary{min-height:72px;padding-inline:14px;font-size:15px}}
