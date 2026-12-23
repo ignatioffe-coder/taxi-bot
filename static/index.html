@@ -55,6 +55,15 @@
         <button type="button" class="period-button" data-period="month">Месяц</button>
       </div>
 
+      <article class="profit-card">
+        <div class="profit-topline"><span id="profit-period-label">СЕГОДНЯ · ЧИСТЫМИ</span><span class="profit-dot">●</span></div>
+        <p class="profit-caption">После расходов</p>
+        <strong class="profit-amount" id="net-income">—</strong>
+        <div class="profit-meta"><span id="shift-count">0 смен</span><span class="meta-separator">·</span><span id="hourly-income">—/ч</span></div>
+        <p id="period-comparison" class="period-comparison"></p>
+        <div class="profit-decoration" aria-hidden="true"></div>
+      </article>
+
       <section id="now-decision-card" class="now-decision-card" aria-live="polite">
         <div class="now-decision-topline"><span class="eyebrow">РЕШЕНИЕ НА СЕЙЧАС</span><span id="now-decision-badge" class="now-decision-badge">MOVENTA</span></div>
         <h2 id="now-decision-title">Считаем выгодный следующий шаг</h2>
@@ -65,18 +74,9 @@
         </div>
       </section>
 
-      <article class="profit-card">
-        <div class="profit-topline"><span id="profit-period-label">ИТОГ ЗА НЕДЕЛЮ</span><span class="profit-dot">●</span></div>
-        <p class="profit-caption">Чистый доход</p>
-        <strong class="profit-amount" id="net-income">—</strong>
-        <div class="profit-meta"><span id="shift-count">0 смен</span><span class="meta-separator">·</span><span id="hourly-income">—/ч</span></div>
-        <p id="period-comparison" class="period-comparison"></p>
-        <div class="profit-decoration" aria-hidden="true"></div>
-      </article>
-
       <div class="quick-actions" aria-label="Быстрые действия">
-        <button type="button" class="quick-action quick-action-primary" data-open-view="diary"><span class="quick-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 6 9 6-9 6Z"/></svg></span><span>Начать смену</span></button>
-        <button type="button" class="quick-action" data-open-view="districts"><span class="quick-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s7-5.2 7-12a7 7 0 1 0-14 0c0 6.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg></span><span>Карта выгоды</span></button>
+        <button type="button" class="quick-action quick-action-primary" data-open-view="diary"><span class="quick-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 6 9 6-9 6Z"/></svg></span><span>Добавить заказ</span></button>
+        <button type="button" class="quick-action" data-open-view="districts"><span class="quick-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s7-5.2 7-12a7 7 0 1 0-14 0c0 6.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg></span><span>Финансы</span></button>
       </div>
 
       <section id="return-hook" class="return-hook" aria-live="polite">
@@ -287,6 +287,14 @@
 
     <section class="view" id="view-districts">
       <div class="page-intro"><p class="eyebrow">СПРОС В ГОРОДЕ</p><h2>Карта районов</h2><p>Переключай коэффициенты водителей и прогнозный сигнал. Прогноз — оценка на основе доступных наблюдений, а не число заказов.</p></div>
+      <div class="reference-map-toolbar">
+        <div class="reference-map-tabs">
+          <button type="button" class="reference-map-tab active" data-map-layer="forecast">Прогноз</button>
+          <button type="button" class="reference-map-tab" data-map-layer="coefficients">Коэффициенты</button>
+        </div>
+        <button type="button" class="reference-location-button" id="reference-location-button">⌖ Моё место</button>
+      </div>
+
     <section id="location-context" class="location-context" aria-live="polite">
       <div class="location-context-icon" aria-hidden="true">⌖</div>
       <div class="location-context-copy">
