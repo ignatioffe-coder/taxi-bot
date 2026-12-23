@@ -1,639 +1,814 @@
-<!doctype html>
+<!DOCTYPE html>
+
 <html lang="ru">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#11151b">
-  <title>MOVENTA</title>
-  <link rel="stylesheet" href="/static/styles.css?v=51">
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script src="/static/app.js?v=43" defer></script>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1, viewport-fit=cover" name="viewport"/>
+<meta content="#0e1013" name="theme-color"/>
+<title>MOVENTA</title>
+<link href="/static/styles.css?v=200" rel="stylesheet"/>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script defer="" src="/static/app.js?v=200"></script>
 </head>
 <body>
-  <main class="app-shell">
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">M</div>
-        <div><p class="eyebrow">MOVENTA</p><p class="brand-city">Москва · работа рядом</p><p id="city-weather" class="brand-weather">Погода загружается…</p><p id="city-weather-outlook" class="brand-weather-outlook" hidden></p></div>
-      </div>
-      <button id="refresh" class="icon-button" aria-label="Обновить данные">↻</button>
-    </header>
+<main class="app-shell" data-active-view="overview">
+<header class="topbar">
+<div class="head-left"><button aria-label="Назад" class="back" hidden="" id="page-back" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"></path></svg></span></button><div class="brand" id="header-brand"><div aria-hidden="true" class="brandmark">M</div>MOVENTA</div><h1 hidden="" id="page-title" tabindex="-1"></h1></div>
+<button aria-controls="role-options" aria-expanded="false" class="role" id="role-control" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m5 11 2-6h10l2 6M3 11h18v7H3v-7Zm3 7v2m12-2v2M6 14h2m8 0h2"></path></svg></span><span id="role-label">Таксист</span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></svg></span></button>
+</header><div aria-label="Вид работы" class="mode-switch" hidden="" id="role-options" role="group">
+<button class="mode-button active" data-work-type="taxi" type="button">
+<span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m5 11 2-6h10l2 6M3 11h18v7H3v-7Zm3 7v2m12-2v2M6 14h2m8 0h2"></path></svg></span>
+Таксист
+</button>
+<button class="mode-button" data-work-type="courier" type="button">
+<span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="14" x="5" y="6"></rect><path d="M9 6V3h6v3m-7 6h8"></path></svg></span>
+Курьер
+</button>
+</div>
 
-    <section class="welcome">
-      <div><p class="eyebrow" id="today-label">ТВОЯ РАБОТА</p><h1>Привет, <span id="driver-name">водитель</span></h1></div>
-      <div class="avatar" id="avatar">В</div>
-    </section>
+<nav aria-label="Разделы приложения" class="bottom-nav">
+<button aria-current="page" class="nav-button active" data-view="overview" type="button">
+<span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="7" rx="1.5" width="7" x="3" y="3"></rect><rect height="7" rx="1.5" width="7" x="14" y="3"></rect><rect height="7" rx="1.5" width="7" x="3" y="14"></rect><rect height="7" rx="1.5" width="7" x="14" y="14"></rect></svg></span>
+Обзор
+</button>
+<button class="nav-button" data-view="districts" type="button">
+<span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M12 21s7-6 7-12a7 7 0 1 0-14 0c0 6 7 12 7 12Z"></path><circle cx="12" cy="9" r="2.5"></circle></svg></span>
+Карта
+</button>
+<button class="nav-button" data-view="diary" type="button">
+<span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="14" rx="3" width="18" x="3" y="5"></rect><path d="M3 9h18M15 14h2"></path></svg></span>
+Финансы
+</button>
+<button class="nav-button" data-view="profile" type="button">
+<span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"></path></svg></span>
+Профиль
+</button>
+</nav>
 
-    <div class="mode-switch" role="group" aria-label="Вид работы">
-      <button type="button" class="mode-button active" data-work-type="taxi">🚕 Такси</button>
-      <button type="button" class="mode-button" data-work-type="courier">📦 Курьер</button>
-    </div>
+<section class="view active" data-owner="overview" data-title="Обзор" id="view-overview">
+<div class="row"><button class="location" data-open-view="districts" id="overview-location" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"></circle><path d="M12 2v4m0 12v4M2 12h4m12 0h4"></path></svg></span><span id="overview-district">Москва</span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></svg></span></button>
+<p class="brand-weather" id="city-weather"></p>
+</div>
+<article class="card hero"><span class="label">Сегодня · чистыми</span><div class="big" id="today-net">—</div><div class="muted">После указанных расходов</div><div class="line"></div><div class="grid3"><div class="metric"><span class="micro">Выручка</span><b id="today-gross">—</b></div><div class="metric"><span class="micro">Расходы</span><b id="today-expenses">—</b></div><div class="metric"><span class="micro">В час</span><b id="today-hourly">—</b></div></div></article>
+<div class="grid2"><button class="action" data-open-view="order" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Добавить заказ</button><button class="secondary" data-open-view="diary" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="14" rx="3" width="18" x="3" y="5"></rect><path d="M3 9h18M15 14h2"></path></svg></span>Финансы</button></div>
+<div id="overview-shift-mount"><section aria-labelledby="active-shift-title" class="section-block active-shift-card" id="active-shift-card">
+<div class="section-heading">
+<div><p class="eyebrow">Текущая смена</p><strong id="active-shift-title">Смена не начата</strong></div>
+<span class="small-label active-shift-status" id="active-shift-status">Ожидание</span>
+</div>
+<p class="forecast-note" id="active-shift-caption"></p>
+<div class="active-shift-timer" hidden="" id="active-shift-timer">
+<div class="active-shift-clock">
+<span aria-hidden="true" class="active-shift-indicator"></span>
+<div class="active-shift-clock-copy">
+<span class="active-shift-clock-label" id="active-shift-clock-label">ВРЕМЯ В РАБОТЕ</span>
+<strong id="active-shift-elapsed">00:00:00</strong>
+</div>
+<span class="active-shift-clock-state" id="active-shift-clock-state">Идёт</span>
+</div>
+<div class="active-shift-pause-row">
+<span>Время пауз</span>
+<strong id="active-shift-paused-duration">00:00:00</strong>
+</div>
+</div>
+<div class="active-shift-actions">
+<button class="primary-button" id="start-shift" type="button"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 5 12 7-12 7V5Z"></path></svg></span>Начать смену</button>
+<button class="text-button" hidden="" id="pause-shift" type="button">Ⅱ  Пауза</button>
+<button class="text-button" hidden="" id="resume-shift" type="button">▶  Продолжить</button>
+<button class="primary-button" hidden="" id="complete-shift" type="button">Завершить смену <span>→</span></button>
+</div>
+<p class="form-message" id="active-shift-message" role="status"></p>
+</section></div>
+<section aria-live="polite" class="now-decision-card card" id="now-decision-card">
+<div class="now-decision-topline"><span class="eyebrow">Следующий шаг</span><span class="now-decision-badge" id="now-decision-badge">Оценка</span></div>
+<h2 id="now-decision-title">Недостаточно данных</h2>
+<p id="now-decision-copy">Здесь появится рекомендация по доступным данным прогноза.</p>
+<div class="now-decision-meta">
+<span id="now-decision-income">—</span>
+<span id="now-decision-confidence"></span>
+</div>
+<button class="ghost" data-open-view="districts" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"></path></svg></span>Открыть карту</button>
+</section>
+<section aria-label="Прогресс MOVENTA" class="gamification-overview-card gamification-entry card" id="overview-gamification"><span aria-hidden="true" class="badge"><span class="icon"><svg viewBox="0 0 24 24"><path d="M8 3h8v9a4 4 0 0 1-8 0V3ZM8 5H4v3a5 5 0 0 0 4 5m8-8h4v3a5 5 0 0 1-4 5M12 16v5m-4 0h8"></path></svg></span></span><div class="grow">
+<div class="gamification-overview-head">
+<div><span class="return-hook-kicker">Мой прогресс</span><strong id="overview-gamification-level">Новичок</strong></div>
+<span class="gamification-xp" id="overview-gamification-xp">0 XP</span>
+</div>
+<div class="gamification-progress-line"><span id="overview-gamification-progress"></span></div>
+<div class="gamification-overview-meta">
+<span id="overview-gamification-streak">Серия: 0 дней</span>
+<span id="overview-gamification-next">Следующий уровень — скоро</span>
+</div>
+<button class="gamification-open-button" data-open-view="gamification" type="button">Задания и достижения ›</button>
+</div></section>
+<section aria-label="Цель по доходу на неделю" class="weekly-goal-card card">
+<div class="weekly-goal-heading">
+<div><p class="eyebrow">ЦЕЛЬ НА НЕДЕЛЮ</p><strong id="weekly-goal-title">Цель не задана</strong></div>
+<button class="text-button" data-open-view="goals" type="button">Настроить</button>
+</div>
+<div class="weekly-goal-track"><span id="weekly-goal-progress"></span></div>
+<p class="weekly-goal-caption" id="weekly-goal-caption">Укажи цель, чтобы увидеть прогресс.</p>
+</section>
 
-    <nav class="bottom-nav" aria-label="Разделы приложения">
-      <button class="nav-button active" data-view="overview"><span>◫</span>Обзор</button>
-      <button class="nav-button" data-view="districts"><span>⌖</span>Карта</button>
-      <button class="nav-button" data-view="diary"><span>▦</span>Дневник</button>
-      <button class="nav-button" data-view="news"><span>◫</span>Новости</button>
-      <button class="nav-button" data-view="profile"><span>◉</span>Профиль</button>
-    </nav>
+</section>
+<section class="view" data-owner="diary" data-title="Финансы" id="view-diary">
+<div aria-label="Разделы финансов" class="finance-tabs" id="finance-tabs" role="group">
+<button aria-pressed="true" class="finance-tab active" data-finance-tab="summary" type="button">Сводка</button>
+<button aria-pressed="false" class="finance-tab" data-finance-tab="orders" type="button">Заказы</button>
+<button aria-pressed="false" class="finance-tab" data-finance-tab="shifts" type="button">Смены</button>
+</div>
+<div aria-label="Период статистики" class="period-switch" role="group">
+<button aria-pressed="true" class="period-button active" data-period="day" type="button">День</button>
+<button aria-pressed="false" class="period-button" data-period="week" type="button">Неделя</button>
+<button aria-pressed="false" class="period-button" data-period="month" type="button">Месяц</button>
+</div>
+<div class="finance-panel" data-finance-panel="summary" id="finance-summary">
+<article class="card hero"><span class="label" id="finance-period-label">Чистыми · сегодня</span><div class="big" id="finance-net">—</div><div class="grid2"><div class="metric"><span class="micro">Выручка</span><b id="finance-gross">—</b></div><div class="metric"><span class="micro">Расходы</span><b id="finance-expenses">—</b></div></div><div class="line"></div><div class="row"><span class="muted">Доход за час</span><b id="finance-hourly">—</b></div></article>
+<div class="grid2"><button class="action" data-open-view="order" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Добавить заказ</button><button class="secondary" data-open-view="shifts" id="finance-add-expense" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></span>Добавить расход</button></div>
+<article class="card">
+<div class="row"><h3>Динамика прибыли</h3><span class="micro">7 дней</span></div>
+<div class="week-chart" id="finance-chart"><p class="empty-note">Нет данных за период.</p></div>
+<div class="row"><span class="muted">По записанным сменам</span><button class="ghost" data-open-view="analytics" type="button">Детали ›</button></div>
+</article>
 
-    <section class="view active" id="view-overview">
-      <div class="period-switch" role="group" aria-label="Период статистики">
-        <button type="button" class="period-button" data-period="day">День</button>
-        <button type="button" class="period-button active" data-period="week">Неделя</button>
-        <button type="button" class="period-button" data-period="month">Месяц</button>
-      </div>
+<div class="card list"><button class="item" data-open-view="analytics" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M4 19h16M6 16v-4m6 4V7m6 9V4"></path></svg></span></span><span class="grow"><b>Структура расходов</b><span class="micro">Транспорт, комиссия, прочее</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="goals" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="5"></circle><circle cx="12" cy="12" r="1"></circle></svg></span></span><span class="grow"><b>Личные цели</b><span class="micro">План и факт</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button></div>
+</div>
+<div class="finance-panel" data-finance-panel="orders" hidden="" id="finance-orders">
+<button class="action" data-open-view="order" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Добавить заказ</button>
+<section class="section-block card" id="orders-card">
+<div class="section-heading">
+<div><p class="eyebrow">СКРИНОТЧЕТЫ</p><h3>Заказы из Telegram</h3></div>
+</div>
+<div aria-live="polite" class="recent-list" id="screenshot-orders-list">
+<p class="loading">Загружаем подтвержденные заказы…</p>
+</div>
+</section>
+</div>
+<div class="finance-panel" data-finance-panel="shifts" hidden="" id="finance-shifts">
+<div id="finance-shift-mount"></div>
+<button class="secondary" data-open-view="shifts" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></span>Записать прошлую смену</button>
+<section class="section-block">
+<div class="section-heading"><div><p class="eyebrow">ИСТОРИЯ</p><h2>Последние смены</h2></div><button class="text-button" data-open-view="shifts">Добавить</button></div>
+<div class="recent-list" id="recent-shifts"><p class="empty-note">Добавь первую смену — здесь появится история.</p></div>
+</section>
+</div>
 
-      <article class="profit-card">
-        <div class="profit-topline"><span id="profit-period-label">ИТОГ ЗА НЕДЕЛЮ</span><span class="profit-dot">●</span></div>
-        <p class="profit-caption">Чистый доход</p>
-        <strong class="profit-amount" id="net-income">—</strong>
-        <div class="profit-meta"><span id="shift-count">0 смен</span><span class="meta-separator">·</span><span id="hourly-income">—/ч</span></div>
-        <p id="period-comparison" class="period-comparison"></p>
-        <div class="profit-decoration" aria-hidden="true"></div>
-      </article>
+</section>
+<section class="view" data-owner="profile" data-title="Новости и обновления" id="view-news">
+<div class="page-intro">
+<p class="eyebrow">ИНФОРМАЦИЯ</p>
+<h2>Новости и обновления</h2>
+</div>
+<div aria-label="Раздел новостей" class="period-switch" role="group">
+<button class="period-button active" data-news-kind="news" type="button">Новости</button>
+<button class="period-button" data-news-kind="update" type="button">Обновления</button>
+</div>
+<div aria-label="Категория новостей" class="horizon-switch" id="news-category-filter" role="group"></div>
+<section class="section-block">
+<div aria-busy="true" aria-live="polite" class="recent-list" id="news-list">
+<p class="loading">Загружаем новости…</p>
+</div>
+</section>
+<details class="form-card data-form">
+<summary><strong>Предложить новость</strong></summary>
+<form id="news-submit-form">
+<div class="field"><label for="news-submit-title">Заголовок</label><input id="news-submit-title" maxlength="150" minlength="5" name="title" required="" type="text"/></div>
+<div class="field"><label for="news-submit-summary">Текст</label><textarea id="news-submit-summary" maxlength="4000" minlength="10" name="summary" required=""></textarea></div>
+<div class="field"><label for="news-submit-category">Категория</label><select id="news-submit-category" name="category_slug" required=""></select></div>
+<div class="field"><label for="news-submit-source">Ссылка на источник</label><input id="news-submit-source" maxlength="1000" name="source_url" type="url"/></div>
+<div class="field"><label for="news-submit-image">Ссылка на изображение</label><input id="news-submit-image" maxlength="1000" name="image_url" type="url"/></div>
+<button class="primary-button" type="submit">Отправить на модерацию <span>→</span></button>
+<p class="form-message" id="news-submit-message" role="status"></p>
+</form>
+</details>
+</section>
+<section class="view" data-owner="districts" data-title="Карта" id="view-districts"><div class="forecast-controls">
+<div aria-label="Горизонт прогноза" class="horizon-switch" hidden="" id="horizon-switch" role="group">
+<button class="horizon-button" data-horizon="30" type="button">30 мин</button>
+<button class="horizon-button active" data-horizon="60" type="button">60 мин</button>
+<button class="horizon-button" data-horizon="120" type="button">120 мин</button>
+</div>
+<span class="forecast-chip" hidden="" id="forecast-chip">стартовая оценка по заведениям</span>
+</div>
+<div class="reference-map-toolbar">
+<div class="reference-map-tabs">
+<button class="reference-map-tab active" data-map-layer="forecast" type="button">Прогноз</button>
+<button class="reference-map-tab" data-map-layer="coefficients" type="button">Наблюдения</button>
+</div>
 
-      <section class="weekly-goal-card" aria-label="Цель по доходу на неделю">
-        <div class="weekly-goal-heading">
-          <div><p class="eyebrow">ЦЕЛЬ НА НЕДЕЛЮ</p><strong id="weekly-goal-title">Цель не задана</strong></div>
-          <button type="button" class="text-button" data-open-view="profile">Настроить</button>
-        </div>
-        <div class="weekly-goal-track"><span id="weekly-goal-progress"></span></div>
-        <p id="weekly-goal-caption" class="weekly-goal-caption">Укажи цель в профиле — приложение покажет прогресс.</p>
-      </section>
+<div class="map-tools-row"><span class="muted">Москва</span><label class="muted">Район <select aria-label="Выбрать район" id="map-manual-district"><option value="">Выбрать вручную</option></select></label><button class="reference-location-button" id="reference-location-button" type="button">⌖ Моё место</button></div></div>
+<section aria-live="polite" class="location-context" hidden="" id="location-context">
+<div aria-hidden="true" class="location-context-icon">⌖</div>
+<div class="location-context-copy">
+<span class="return-hook-kicker">ТЫ СЕЙЧАС ЗДЕСЬ</span>
+<strong id="current-district-name">Определяем район…</strong>
+<small id="current-district-status">Разреши геолокацию — MOVENTA сама подберёт ближайший район</small>
+</div>
+<button class="text-button" id="refresh-location" type="button">Обновить</button>
+<p class="brand-weather-outlook" hidden="" id="city-weather-outlook"></p>
+<button aria-label="Обновить данные" class="icon-button" id="refresh">
+<span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"></path></svg></span>
+</button>
+</section>
+<section class="map-card">
+<div class="map-heading"><div><p class="eyebrow">МОСКВА · 132 РАЙОНА</p><h3>Ситуация на карте</h3></div><span class="map-badge" id="map-report-count">Загрузка…</span></div>
+<label class="map-layer-control" for="map-layer" hidden="">Слой карты
+          <select aria-label="Слой карты" id="map-layer">
+<option value="coefficients">Коэффициенты</option>
+<option selected="" value="forecast">Прогноз районов</option>
+</select>
+</label>
+<div aria-label="Карта районов Москвы" id="coefficient-map" role="application"></div>
+<div aria-label="Легенда карты" class="map-legend" id="map-legend">
+<span><i class="legend-dot no-data"></i>Нет данных</span>
+<span><i class="legend-dot low"></i>&lt;1,3x</span>
+<span><i class="legend-dot mid-low"></i>1,3–1,5x</span>
+<span><i class="legend-dot medium"></i>1,6–1,9x</span>
+<span><i class="legend-dot high"></i>2,0–2,4x</span>
+<span><i class="legend-dot peak"></i>от 2,5x</span>
+<span><i class="legend-dot community"></i>есть сообщения</span>
+</div>
+<p class="map-attribution">Карта © Яндекс · границы районов: OpenStreetMap contributors (ODbL)</p>
+<p class="form-message" id="map-message" role="status"></p>
+</section>
+<button class="action" data-open-view="report" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></span>Передать данные</button>
+<div class="card list"><button class="item" data-open-view="forecast" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5m-18 4 9 5 9-5"></path></svg></span></span><span class="grow"><b>Прогноз и районы</b><span class="micro">Показатели и источники</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="observations" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M12 21s7-6 7-12a7 7 0 1 0-14 0c0 6 7 12 7 12Z"></path><circle cx="12" cy="9" r="2.5"></circle></svg></span></span><span class="grow"><b>Наблюдения</b><span class="micro">Сообщения сообщества</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button></div>
+</section>
+<section class="view" data-owner="diary" data-title="Смена" id="view-shifts">
+<div class="page-intro"><p class="eyebrow">ЛИЧНЫЕ ФИНАНСЫ</p><h2 id="shift-page-title">Новая смена</h2><p>Запиши выручку и расходы, чтобы видеть реальный доход после затрат.</p></div>
+<form class="form-card data-form" id="shift-form">
+<div class="form-heading"><span class="form-icon">₽</span><div><p class="eyebrow">ИТОГИ РАБОТЫ</p><h3 id="shift-form-title">Доходы</h3></div></div>
+<div class="form-row shift-meta-row">
+<div class="field"><label for="shift-district">Район <span class="optional">необязательно</span></label><select id="shift-district" name="district"><option value="">Не указывать</option></select></div>
+<div class="field"><label for="work-date">Дата</label><input id="work-date" name="work_date" required="" type="date"/></div>
+</div>
+<div class="form-row">
+<div class="field"><label for="gross-income-input">Выручка, ₽</label><input id="gross-income-input" inputmode="decimal" max="1000000" min="0" name="gross_income" placeholder="Например, 8500" required="" step="1" type="number"/></div>
+<div class="field"><label for="tips-input">Чаевые, ₽</label><input id="tips-input" inputmode="decimal" max="1000000" min="0" name="tips" placeholder="0" step="1" type="number"/></div>
+</div>
+<div class="form-row">
+<div class="field"><label for="hours-input">Часов на линии</label><input id="hours-input" inputmode="decimal" max="24" min="0" name="hours_worked" placeholder="Например, 8" step="0.01" type="number"/><p class="field-hint" id="hours-input-hint">Нужно для расчёта ₽/ч.</p></div>
+<div class="field"><label for="fuel-cost-input">Топливо, ₽</label><input id="fuel-cost-input" inputmode="decimal" max="1000000" min="0" name="fuel_cost" placeholder="0" step="1" type="number"/></div>
+</div>
+<div class="field native-time-field" hidden="" id="shift-start-field"><label for="shift-started-at">Начало смены <span class="optional">необязательно</span></label><input id="shift-started-at" name="started_at" type="datetime-local"/><p class="field-hint">Фактическое время начала помогает сравнивать курьерские смены для выбранного часа.</p></div>
+<div class="form-row">
+<div class="field"><label for="orders-count-input">Заказов <span class="optional">необязательно</span></label><input id="orders-count-input" inputmode="numeric" max="1000" min="0" name="orders_count" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="distance-km-input">Пробег, км <span class="optional">необязательно</span></label><input id="distance-km-input" inputmode="decimal" max="2000" min="0" name="distance_km" placeholder="0" step="0.1" type="number"/></div>
+</div>
+<details class="expense-details">
+<summary><span>Добавить остальные расходы</span><span class="summary-plus">＋</span></summary>
+<div class="form-row">
+<div class="field"><label for="commission-cost-input">Комиссии, ₽</label><input id="commission-cost-input" inputmode="decimal" max="1000000" min="0" name="commission_cost" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="maintenance-cost-input">Обслуживание, ₽</label><input id="maintenance-cost-input" inputmode="decimal" max="1000000" min="0" name="maintenance_cost" placeholder="0" step="1" type="number"/></div>
+</div>
+<div class="form-row">
+<div class="field"><label for="rental-cost-input">Аренда, ₽</label><input id="rental-cost-input" inputmode="decimal" max="1000000" min="0" name="rental_cost" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="insurance-cost-input">Страхование, ₽</label><input id="insurance-cost-input" inputmode="decimal" max="1000000" min="0" name="insurance_cost" placeholder="0" step="1" type="number"/></div>
+</div>
+<div class="form-row">
+<div class="field"><label for="tax-cost-input">Налоги, ₽</label><input id="tax-cost-input" inputmode="decimal" max="1000000" min="0" name="tax_cost" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="depreciation-cost-input">Амортизация, ₽</label><input id="depreciation-cost-input" inputmode="decimal" max="1000000" min="0" name="depreciation_cost" placeholder="0" step="1" type="number"/></div>
+</div>
+<div class="form-row">
+<div class="field"><label for="charging-cost-input">Зарядка, ₽</label><input id="charging-cost-input" inputmode="decimal" max="1000000" min="0" name="charging_cost" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="connectivity-cost-input">Связь, ₽</label><input id="connectivity-cost-input" inputmode="decimal" max="1000000" min="0" name="connectivity_cost" placeholder="0" step="1" type="number"/></div>
+</div>
+<div class="field"><label for="other-cost-input">Другие расходы, ₽</label><input id="other-cost-input" inputmode="decimal" max="1000000" min="0" name="other_cost" placeholder="0" step="1" type="number"/></div>
+</details>
+<div class="field" hidden="" id="shift-edit-reason-field">
+<label for="shift-edit-reason">Причина исправления</label>
+<input id="shift-edit-reason" maxlength="500" minlength="3" name="edit_reason" type="text"/>
+</div>
+<div class="net-preview"><span>Чистый доход за смену</span><strong id="shift-net-preview">0 ₽</strong></div>
+<button class="primary-button" id="save-shift" type="submit">Сохранить смену <span>→</span></button>
+<button class="text-button" hidden="" id="cancel-shift-edit" type="button">Отменить редактирование</button>
+<p class="form-message" id="shift-message" role="status"></p>
+</form>
+<section class="section-block shifts-history">
+<div class="section-heading"><div><p class="eyebrow">ЗАПИСИ</p><h2>Смены за период</h2></div></div>
+<div class="recent-list" id="shift-history"></div>
+</section>
+</section>
+<section class="view" data-owner="overview" data-title="Мой прогресс" id="view-gamification">
 
-      <div class="metric-grid">
-        <article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Доходы всего</span><strong id="gross-income">—</strong></article>
-        <article class="metric-card"><span class="metric-icon expense-icon">↘</span><span class="metric-label">Расходы</span><strong id="total-expenses">—</strong></article>
-        <article class="metric-card"><span class="metric-icon hours-icon">◷</span><span class="metric-label">На линии</span><strong id="hours-worked">—</strong></article>
-        <article class="metric-card"><span class="metric-icon expense-icon">₽</span><span class="metric-label">Прибыль с амортизацией</span><strong id="economic-profit">—</strong></article>
-        <article class="metric-card"><span class="metric-icon hours-icon">⌁</span><span class="metric-label">Расходы на км</span><strong id="expenses-per-km">—</strong></article>
-        <article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Средний чек</span><strong id="average-check">—</strong></article>
-        <article class="metric-card"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Время на заказ</span><strong id="average-order-duration">—</strong></article>
-      </div>
-      <section id="courier-shift-insights" class="section-block" hidden>
-        <div class="section-heading"><div><p class="eyebrow">ДНЕВНИК КУРЬЕРА</p><h2>Эффективность записанных смен</h2></div></div>
-        <p class="forecast-note">Показатели рассчитаны по сохранённым сменам, это не оценка выплат Яндекс Про.</p>
-        <div class="metric-grid">
-          <article class="metric-card"><span class="metric-label">Записанный чистый доход/ч</span><strong id="courier-net-hour">—</strong></article>
-          <article class="metric-card"><span class="metric-label">Заказов/ч · только смены с указанным числом</span><strong id="courier-orders-hour">—</strong></article>
-          <article class="metric-card"><span class="metric-label">Записанный чистый доход/заказ</span><strong id="courier-net-order">—</strong></article>
-          <article class="metric-card"><span class="metric-label">Пробег · расходы на км</span><strong id="courier-distance-cost">—</strong></article>
-        </div>
-      </section>
+<section class="game-hero">
+<div aria-hidden="true" class="game-hero-glow"></div>
+<div class="game-hero-top">
+<div class="game-level-orb"><span id="gamification-level-number">01</span></div>
+<div class="game-hero-copy">
+<span class="game-kicker">ТЕКУЩИЙ УРОВЕНЬ</span>
+<h1 id="gamification-level">Новичок</h1>
+<p id="gamification-next-label">До следующего уровня — 100 XP</p>
+</div>
+<div class="game-xp-total"><strong id="gamification-xp">0</strong><span>XP</span></div>
+</div>
+<div class="game-progress-wrap">
+<div class="game-progress-track"><span id="gamification-progress"></span></div>
+<div class="game-progress-meta"><span>Прогресс уровня</span><strong id="gamification-progress-label">0%</strong></div>
+</div>
+</section>
+<section class="game-stats">
+<article class="game-stat-card game-stat-streak">
+<span class="game-stat-icon">♨</span>
+<div><strong id="gamification-streak">Серия 0 дн.</strong><span>Твой лучший результат: 0 дн.</span></div>
+</article>
+<article class="game-stat-card">
+<span class="game-stat-icon">₽</span>
+<div><strong id="gamification-focus">—</strong><span>заданий выполнено</span></div>
+</article>
+</section>
+<div class="card list"><button class="item" data-open-view="missions" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="5"></circle><circle cx="12" cy="12" r="1"></circle></svg></span></span><span class="grow"><b>Задания</b><span class="micro">Текущие действия</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="badges" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M8 3h8v9a4 4 0 0 1-8 0V3ZM8 5H4v3a5 5 0 0 0 4 5m8-8h4v3a5 5 0 0 1-4 5M12 16v5m-4 0h8"></path></svg></span></span><span class="grow"><b>Достижения</b><span class="micro">Полученные награды</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button></div>
+</section>
+<section class="view" data-owner="profile" data-title="Профиль" id="view-profile">
+<section class="card row">
+<span class="profile-avatar" id="profile-avatar">—</span>
+<div class="grow"><h2 id="profile-name">Водитель</h2><p class="muted" id="profile-role-copy">Таксист · Telegram</p></div>
+<span class="pill orange" id="profile-tier">—</span>
+</section>
+<div class="card list"><button class="item" data-open-view="transport" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m5 11 2-6h10l2 6M3 11h18v7H3v-7Zm3 7v2m12-2v2M6 14h2m8 0h2"></path></svg></span></span><span class="grow"><b>Рабочий профиль</b><span class="micro">Роль и транспорт</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="notifications" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M5 18h14l-2-4V9a5 5 0 0 0-10 0v5l-2 4ZM10 21h4"></path></svg></span></span><span class="grow"><b>Уведомления</b><span class="micro">Частота и рабочее время</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="documents" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6V3Zm9 0v4h4M9 11h6m-6 4h6"></path></svg></span></span><span class="grow"><b>Документы</b><span class="micro">Сроки и напоминания</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="plan" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="13" rx="1" width="16" x="4" y="8"></rect><path d="M3 8h18v4H3m9-4v13M12 8c-5 0-6-5-3-5 2 0 3 3 3 5Zm0 0c5 0 6-5 3-5-2 0-3 3-3 5Z"></path></svg></span></span><span class="grow"><b>Подписка MOVENTA</b><span class="micro">Текущий тариф и возможности</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button></div>
+<div class="card list"><button class="item" data-open-view="news" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6V3Zm9 0v4h4M9 11h6m-6 4h6"></path></svg></span></span><span class="grow"><b>Новости и обновления</b><span class="micro">Что нового в MOVENTA</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="privacy" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-5 8-8 9-3-1-8-4-8-9V6l8-3Z"></path><path d="m9 12 2 2 4-4"></path></svg></span></span><span class="grow"><b>Мои данные</b><span class="micro">Экспорт и конфиденциальность</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="support" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 5m0 3h.01"></path></svg></span></span><span class="grow"><b>Помощь</b><span class="micro">Связь с поддержкой</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button></div>
+<div class="card list" hidden="" id="profile-privileged"><button class="item" data-open-view="partner" hidden="" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m10 13 4-4m-7 6-1 1a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0m2 10a3 3 0 0 0 4 0l5-5a3 3 0 0 0-4-4l-1 1"></path></svg></span></span><span class="grow"><b>Кабинет партнёра</b><span class="micro">Коды и вознаграждения</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="admin" hidden="" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M5 12 3 9l2-4 4 1 3-3 3 3 4-1 2 4-2 3 2 3-2 4-4-1-3 3-3-3-4 1-2-4 2-3Z"></path></svg></span></span><span class="grow"><b>Админ-панель</b><span class="micro">Управление MOVENTA</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button></div>
+</section>
 
-      <section class="section-block">
-        <div class="section-heading"><div><p class="eyebrow">РАСХОДЫ</p><h2>Куда уходят деньги</h2></div></div>
-        <article class="expense-breakdown" id="expense-breakdown"></article>
-      </section>
-
-      <section class="section-block">
-        <div class="section-heading"><div><p class="eyebrow">ДИНАМИКА</p><h2>Чистый доход</h2></div><span class="muted small-label">7 дней</span></div>
-        <article class="chart-card"><div id="week-chart" class="week-chart"><p class="loading">Загружаем статистику…</p></div></article>
-      </section>
-      <section class="section-block">
-        <div class="section-heading"><div><p class="eyebrow">ЭФФЕКТИВНОСТЬ</p><h2>Доход/ч по дням недели</h2></div></div>
-        <div id="weekday-efficiency" class="weekday-efficiency"></div>
-      </section>
-
-      <section class="section-block">
-        <div class="section-heading"><div><p id="forecast-eyebrow" class="eyebrow">ПРОГНОЗ АКТИВНОСТИ</p><h2 id="forecast-title">Перспективные районы</h2></div><button class="text-button" data-open-view="districts">Все районы</button></div>
-        <p id="forecast-note" class="forecast-note"></p>
-        <div class="forecast-controls">
-          <div id="horizon-switch" class="horizon-switch" role="group" aria-label="Горизонт прогноза" hidden>
-            <button type="button" class="horizon-button" data-horizon="30">30 мин</button>
-            <button type="button" class="horizon-button active" data-horizon="60">60 мин</button>
-            <button type="button" class="horizon-button" data-horizon="120">120 мин</button>
-          </div>
-          <span id="forecast-chip" class="forecast-chip" hidden>стартовая оценка по заведениям</span>
-        </div>
-        <div id="recommendations" class="recommendations"><p class="loading">Подбираем районы…</p></div>
-        <section id="after-delivery" class="after-delivery" hidden>
-          <label id="delivered-district-label" for="delivered-district">После высадки пассажира в районе</label>
-          <select id="delivered-district"><option value="">Выбери район высадки пассажира</option></select>
-          <p id="after-delivery-result" class="forecast-note">Покажем только приблизительный ориентир рядом — не маршрут и не ETA.</p>
-        </section>
-        <section id="pickup-delay-panel" class="pickup-delay-panel" hidden>
-          <strong>Ожидание заказа</strong>
-          <div id="pickup-delay-list"></div>
-          <p class="forecast-note">Отдельные недавние сообщения таксистов; они не считаются спросом и не меняют его балл.</p>
-        </section>
-      </section>
-
-      <section class="section-block">
-        <div class="section-heading"><div><p class="eyebrow">ИСТОРИЯ</p><h2>Последние смены</h2></div><button class="text-button" data-open-view="shifts">Добавить</button></div>
-        <div id="recent-shifts" class="recent-list"><p class="empty-note">Добавь первую смену — здесь появится история.</p></div>
-      </section>
-    </section>
-
-    <section class="view" id="view-diary">
-      <div class="page-intro">
-        <p class="eyebrow">ЛИЧНЫЙ УЧЁТ</p>
-        <h2>Дневник</h2>
-        <p>Отдельные цели и смены для выбранного режима работы.</p>
-      </div>
-      <section class="section-block active-shift-card" aria-labelledby="active-shift-title">
-        <div class="section-heading">
-          <div><p class="eyebrow">ТЕКУЩАЯ СМЕНА</p><h3 id="active-shift-title">Смена не начата</h3></div>
-          <span id="active-shift-status" class="small-label active-shift-status">Ожидание</span>
-        </div>
-        <p id="active-shift-caption" class="forecast-note">Начало фиксируется сервером по московскому времени.</p>
-        <div id="active-shift-timer" class="active-shift-timer" hidden>
-          <div class="active-shift-clock">
-            <span class="active-shift-indicator" aria-hidden="true"></span>
-            <div class="active-shift-clock-copy">
-              <span id="active-shift-clock-label" class="active-shift-clock-label">ВРЕМЯ В РАБОТЕ</span>
-              <strong id="active-shift-elapsed">00:00:00</strong>
-            </div>
-            <span id="active-shift-clock-state" class="active-shift-clock-state">Идёт</span>
-          </div>
-          <div class="active-shift-pause-row">
-            <span>Время пауз</span>
-            <strong id="active-shift-paused-duration">00:00:00</strong>
-          </div>
-        </div>
-        <div class="active-shift-actions">
-          <button id="start-shift" class="primary-button" type="button">Начать смену <span>→</span></button>
-          <button id="pause-shift" class="text-button" type="button" hidden>Ⅱ&nbsp; Пауза</button>
-          <button id="resume-shift" class="text-button" type="button" hidden>▶&nbsp; Продолжить</button>
-          <button id="complete-shift" class="primary-button" type="button" hidden>Завершить смену <span>→</span></button>
-        </div>
-        <p id="active-shift-message" class="form-message" role="status"></p>
-      </section>
-      <section class="section-block">
-        <div class="section-heading">
-          <div><p class="eyebrow">ЦЕЛИ</p><h3 id="diary-goals-title">Цели работы</h3></div>
-        </div>
-        <div id="diary-goals" class="recent-list">
-          <p class="empty-note">Цели пока не заданы.</p>
-        </div>
-      </section>
-      <form id="goal-form" class="form-card data-form">
-        <div class="form-heading"><span class="form-icon">◎</span><div><p class="eyebrow">НОВАЯ ЦЕЛЬ</p><h3>План на период</h3></div></div>
-        <div class="form-row">
-          <div class="field"><label for="goal-period">Период</label><select id="goal-period" name="period_type"><option value="day">День</option><option value="week">Неделя</option><option value="month">Месяц</option></select></div>
-          <div class="field"><label for="goal-metric">Метрика</label><select id="goal-metric" name="metric_type"><option value="net_profit">Чистая прибыль, ₽</option><option value="gross_income">Выручка, ₽</option><option value="orders">Поездки / доставки</option><option value="shifts">Количество смен</option></select></div>
-        </div>
-        <div class="field"><label for="goal-target">Целевое значение</label><input id="goal-target" name="target_value" type="number" min="1" max="1000000" step="1" required></div>
-        <button id="save-goal" class="primary-button" type="submit">Сохранить цель <span>→</span></button>
-        <p id="goal-message" class="form-message" role="status"></p>
-      </form>
-      <button class="primary-button" type="button" data-open-view="shifts">Открыть журнал смен <span>→</span></button>
-    </section>
-
-    <section class="view" id="view-news">
-      <div class="page-intro">
-        <p class="eyebrow">ИНФОРМАЦИЯ</p>
-        <h2>Новости и обновления</h2>
-      </div>
-      <div class="period-switch" role="group" aria-label="Раздел новостей">
-        <button type="button" class="period-button active" data-news-kind="news">Новости</button>
-        <button type="button" class="period-button" data-news-kind="update">Обновления</button>
-      </div>
-      <div id="news-category-filter" class="horizon-switch" role="group" aria-label="Категория новостей"></div>
-      <section class="section-block">
-        <div id="news-list" class="recent-list">
-          <p class="loading">Загружаем новости…</p>
-        </div>
-      </section>
-      <details class="form-card data-form">
-        <summary><strong>Предложить новость</strong></summary>
-        <form id="news-submit-form">
-          <div class="field"><label for="news-submit-title">Заголовок</label><input id="news-submit-title" name="title" type="text" minlength="5" maxlength="150" required></div>
-          <div class="field"><label for="news-submit-summary">Текст</label><textarea id="news-submit-summary" name="summary" minlength="10" maxlength="4000" required></textarea></div>
-          <div class="field"><label for="news-submit-category">Категория</label><select id="news-submit-category" name="category_slug" required></select></div>
-          <div class="field"><label for="news-submit-source">Ссылка на источник</label><input id="news-submit-source" name="source_url" type="url" maxlength="1000"></div>
-          <div class="field"><label for="news-submit-image">Ссылка на изображение</label><input id="news-submit-image" name="image_url" type="url" maxlength="1000"></div>
-          <button class="primary-button" type="submit">Отправить на модерацию <span>→</span></button>
-          <p id="news-submit-message" class="form-message" role="status"></p>
-        </form>
-      </details>
-    </section>
-
-    <section class="view" id="view-districts">
-      <div class="page-intro"><p class="eyebrow">СПРОС В ГОРОДЕ</p><h2>Карта районов</h2><p>Переключай коэффициенты водителей и прогнозный сигнал. Прогноз — оценка на основе доступных наблюдений, а не число заказов.</p></div>
-      <section class="map-card">
-        <div class="map-heading"><div><p class="eyebrow">МОСКВА · 132 РАЙОНА</p><h3>Ситуация на карте</h3></div><span id="map-report-count" class="map-badge">Загрузка…</span></div>
-        <label class="map-layer-control" for="map-layer">Слой карты
-          <select id="map-layer" aria-label="Слой карты">
-            <option value="coefficients">Коэффициенты</option>
-            <option value="forecast">Прогноз районов</option>
-          </select>
-        </label>
-        <div id="coefficient-map" role="application" aria-label="Карта районов Москвы"></div>
-        <div id="map-legend" class="map-legend" aria-label="Легенда карты">
-          <span><i class="legend-dot no-data"></i>Нет данных</span>
-          <span><i class="legend-dot low"></i>&lt;1,3x</span>
-          <span><i class="legend-dot mid-low"></i>1,3–1,5x</span>
-          <span><i class="legend-dot medium"></i>1,6–1,9x</span>
-          <span><i class="legend-dot high"></i>2,0–2,4x</span>
-          <span><i class="legend-dot peak"></i>от 2,5x</span>
-          <span><i class="legend-dot community"></i>есть сообщения</span>
-        </div>
-        <p class="map-attribution">Карта © Яндекс · границы районов: OpenStreetMap contributors (ODbL)</p>
-        <p id="map-message" class="form-message" role="status"></p>
-      </section>
-      <section class="section-block reports-block">
-        <div class="section-heading"><div><p class="eyebrow">СООБЩЕНИЯ ВОДИТЕЛЕЙ</p><h2>Что происходит рядом</h2></div><button id="refresh-reports" class="text-button" type="button">Обновить</button></div>
-        <p class="reports-disclaimer">Сообщения от сообщества, не подтверждённые данные о заказах. Они автоматически исчезают через несколько часов и используются отдельно от прогнозного балла спроса.</p>
-        <div id="driver-reports" class="driver-reports"><p class="loading">Загружаем сообщения…</p></div>
-      </section>
-      <section class="form-card report-card">
-        <div class="form-heading"><span class="form-icon">◉</span><div><p class="eyebrow">СООБЩЕСТВО</p><h3>Сообщить об обстановке</h3></div></div>
-        <form id="report-form" class="data-form">
-          <label for="report-category">Что происходит</label>
-          <select id="report-category" name="category" required></select>
-          <label for="report-district">Район</label>
-          <select id="report-district" name="district" required><option value="">Выбери район</option></select>
-          <label for="report-details">Короткая заметка <span class="optional">необязательно</span></label>
-          <textarea id="report-details" name="details" maxlength="280" rows="2" placeholder="Например, очередь начинается у главного входа"></textarea>
-          <button class="primary-button" type="submit">Отправить сообщение <span>→</span></button>
-        </form>
-        <p id="report-message" class="form-message" role="status"></p>
-      </section>
-
-      <label class="search-box"><span>⌕</span><input id="district-search" type="search" placeholder="Найти район или округ"></label>
-      <div id="district-groups" class="district-groups"><p class="loading">Загружаем районы…</p></div>
-
-      <section class="form-card coefficient-card">
-        <div class="form-heading"><span class="form-icon">↗</span><div><p class="eyebrow">ПОМОГИ СООБЩЕСТВУ</p><h3>Сообщить коэффициент</h3></div></div>
-        <form id="coefficient-form" class="data-form">
-          <label for="coefficient-district">Район</label>
-          <select id="coefficient-district" name="district" required><option value="">Выбери район</option></select>
-          <div class="form-row">
-            <div class="field"><label for="coefficient">Коэффициент</label><div class="number-wrap"><input id="coefficient" name="coefficient" type="number" min="0.5" max="5" step="0.1" placeholder="1.8" required><span>x</span></div></div>
-            <div class="field"><label for="weather">Погода</label><select id="weather" name="weather"><option value="">Не указывать</option><option>Ясно</option><option>Облачно</option><option>Дождь</option><option>Снег</option><option>Туман</option><option>Гроза</option></select></div>
-          </div>
-          <button class="primary-button" type="submit">Отправить коэффициент <span>→</span></button>
-        </form>
-        <p id="coefficient-message" class="form-message" role="status"></p>
-      </section>
-    </section>
-
-    <section class="view" id="view-shifts">
-      <div class="page-intro"><p class="eyebrow">ЛИЧНЫЕ ФИНАНСЫ</p><h2 id="shift-page-title">Новая смена</h2><p>Запиши выручку и расходы, чтобы видеть реальный доход после затрат.</p></div>
-      <form id="shift-form" class="form-card data-form">
-        <div class="form-heading"><span class="form-icon">₽</span><div><p class="eyebrow">ИТОГИ РАБОТЫ</p><h3 id="shift-form-title">Доходы</h3></div></div>
-        <div class="field"><label for="shift-district">Район работы <span class="optional">необязательно</span></label><select id="shift-district" name="district"><option value="">Не указывать</option></select><p class="field-hint">Район нужен, чтобы смена попала в персональный прогноз районов.</p></div>
-        <div class="field"><label for="work-date">Дата смены</label><input id="work-date" name="work_date" type="date" required><p class="field-hint">Выбери день, к которому отнести эту смену.</p></div>
-        <div class="form-row">
-          <div class="field"><label for="gross-income-input">Выручка, ₽</label><input id="gross-income-input" name="gross_income" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="Например, 8500" required></div>
-          <div class="field"><label for="tips-input">Чаевые, ₽</label><input id="tips-input" name="tips" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
-        </div>
-        <div class="form-row">
-          <div class="field"><label for="hours-input">Часов на линии</label><input id="hours-input" name="hours_worked" type="number" min="0" max="24" step="0.01" inputmode="decimal" placeholder="Например, 8"><p id="hours-input-hint" class="field-hint">Без часов не посчитать доход в час.</p></div>
-          <div class="field"><label for="fuel-cost-input">Топливо, ₽</label><input id="fuel-cost-input" name="fuel_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
-        </div>
-        <div id="shift-start-field" class="field native-time-field" hidden><label for="shift-started-at">Начало смены <span class="optional">необязательно</span></label><input id="shift-started-at" name="started_at" type="datetime-local"><p class="field-hint">Фактическое время начала помогает сравнивать курьерские смены для выбранного часа.</p></div>
-        <div class="form-row">
-          <div class="field"><label for="orders-count-input">Заказов <span class="optional">необязательно</span></label><input id="orders-count-input" name="orders_count" type="number" min="0" max="1000" step="1" inputmode="numeric" placeholder="0"><p class="field-hint">Укажи и ноль, если заказов не было: это улучшит прогноз заказов/ч.</p></div>
-          <div class="field"><label for="distance-km-input">Пробег, км <span class="optional">необязательно</span></label><input id="distance-km-input" name="distance_km" type="number" min="0" max="2000" step="0.1" inputmode="decimal" placeholder="0"></div>
-        </div>
-
-        <details class="expense-details">
-          <summary><span>Добавить остальные расходы</span><span class="summary-plus">＋</span></summary>
-          <div class="form-row">
-            <div class="field"><label for="commission-cost-input">Комиссии, ₽</label><input id="commission-cost-input" name="commission_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
-            <div class="field"><label for="maintenance-cost-input">Обслуживание, ₽</label><input id="maintenance-cost-input" name="maintenance_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
-          </div>
-          <div class="form-row">
-            <div class="field"><label for="rental-cost-input">Аренда, ₽</label><input id="rental-cost-input" name="rental_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
-            <div class="field"><label for="insurance-cost-input">Страхование, ₽</label><input id="insurance-cost-input" name="insurance_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
-          </div>
-          <div class="form-row">
-            <div class="field"><label for="tax-cost-input">Налоги, ₽</label><input id="tax-cost-input" name="tax_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
-            <div class="field"><label for="depreciation-cost-input">Амортизация, ₽</label><input id="depreciation-cost-input" name="depreciation_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
-          </div>
-          <div class="form-row">
-            <div class="field"><label for="charging-cost-input">Зарядка, ₽</label><input id="charging-cost-input" name="charging_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
-            <div class="field"><label for="connectivity-cost-input">Связь, ₽</label><input id="connectivity-cost-input" name="connectivity_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
-          </div>
-          <div class="field"><label for="other-cost-input">Другие расходы, ₽</label><input id="other-cost-input" name="other_cost" type="number" min="0" max="1000000" step="1" inputmode="decimal" placeholder="0"></div>
-        </details>
-
-        <div id="shift-edit-reason-field" class="field" hidden>
-          <label for="shift-edit-reason">Причина исправления</label>
-          <input id="shift-edit-reason" name="edit_reason" type="text" minlength="3" maxlength="500">
-        </div>
-        <div class="net-preview"><span>Чистый доход за смену</span><strong id="shift-net-preview">0 ₽</strong></div>
-        <button id="save-shift" class="primary-button" type="submit">Сохранить смену <span>→</span></button>
-        <button id="cancel-shift-edit" class="text-button" type="button" hidden>Отменить редактирование</button>
-        <p id="shift-message" class="form-message" role="status"></p>
-      </form>
-
-      <section class="section-block shifts-history">
-        <div class="section-heading"><div><p class="eyebrow">ЗАПИСИ</p><h2>Смены за период</h2></div></div>
-        <div id="shift-history" class="recent-list"></div>
-      </section>
-    </section>
-
-    <section class="view" id="view-profile">
-      <div class="page-intro"><p class="eyebrow">ТВОИ ДАННЫЕ</p><h2>Профиль водителя</h2><p>Работа, уведомления и настройки аккаунта.</p></div>
-      <section class="profile-identity"><span class="avatar" id="profile-avatar">В</span><div><p class="eyebrow">АККАУНТ TELEGRAM</p><strong id="profile-name">Водитель</strong></div></section>
-      <section class="profile-directions-card">
-        <div class="section-heading"><div><p class="eyebrow">НАПРАВЛЕНИЯ</p><h3>Твоя работа</h3></div></div>
-        <div id="profile-directions-list" class="profile-directions-list"></div>
-        <button id="add-direction-button" class="text-button" type="button">Добавить направление</button>
-      </section>
-      <section id="gamification-card" class="profile-subscription-card" aria-label="Прогресс MOVENTA">
-        <div class="profile-subscription-heading"><div><p class="eyebrow">МОЙ ПРОГРЕСС</p><h3 id="gamification-level">Новичок</h3></div><span id="gamification-xp" class="subscription-badge">0 XP</span></div>
-        <div class="weekly-goal-track"><span id="gamification-progress"></span></div>
-        <p id="gamification-streak" class="profile-subscription-info">Серия активности: 0 дней</p>
-        <details class="profile-documents">
-          <summary><strong>Достижения и задания</strong></summary>
-          <div id="gamification-achievements" class="recent-list"></div>
-          <div id="gamification-tasks" class="recent-list"></div>
-        </details>
-      </section>
-      <section id="admin-panel" class="admin-panel" hidden>
-        <div class="section-heading"><div><p class="eyebrow">УПРАВЛЕНИЕ MOVENTA</p><h3>Панель администратора</h3></div><button id="admin-refresh" class="text-button" type="button">Обновить</button></div>
-        <div id="admin-metrics" class="admin-metrics"></div>
-        <div id="admin-forecast-quality" class="admin-forecast-quality"></div>
-        <details id="admin-news-management" class="admin-gamification-config">
-          <summary><strong>Новости, обновления и медиа</strong></summary>
-          <p class="admin-config-note">Публикуйте новости и обновления, добавляйте изображения по HTTPS-ссылке и проверяйте предложения пользователей.</p>
-          <form id="admin-news-category-form" class="admin-config-form">
-            <strong class="admin-config-title">Создать или изменить категорию</strong>
-            <label class="admin-config-field">Системный ключ
-              <input name="slug" type="text" maxlength="80" required>
-            </label>
-            <label class="admin-config-field">Название
-              <input name="title" type="text" maxlength="100" required>
-            </label>
-            <label class="admin-config-field">Аудитория
+<section class="view" data-owner="diary" data-title="Добавить заказ" id="view-order">
+<article class="card form"><div class="badge"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span></div><h2>Скриншот заказа</h2><p class="muted">Отправь скриншот выполненного заказа боту MOVENTA в Telegram. Если кадров несколько, отправь их одним альбомом. Проверь распознанные суммы и подтверди заказ в чате.</p><button class="action" id="order-open-chat" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Перейти в чат с ботом</button><button class="secondary" data-open-view="orderlist" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6V3Zm9 0v4h4M9 11h6m-6 4h6"></path></svg></span>История заказов</button></article>
+</section>
+<section class="view" data-owner="diary" data-title="История заказов" id="view-orderlist">
+<div id="orderlist-mount"></div>
+</section>
+<section class="view" data-owner="diary" data-title="Результат анализа" id="view-orderresult">
+  <article class="card hero">
+    <div class="row"><span class="label">Выручка по заказу</span><span class="pill green">Подтверждён</span></div>
+    <div class="big" id="order-detail-gross">—</div>
+    <h2 id="order-detail-title"></h2>
+    <p class="muted" id="order-detail-meta"></p>
+    <p class="muted" id="order-detail-route"></p>
+  </article>
+</section>
+<section class="view" data-owner="diary" data-title="Мои цели" id="view-goals">
+<section class="section-block">
+<div class="section-heading">
+<div><p class="eyebrow">ЦЕЛИ</p><h3 id="diary-goals-title">Цели работы</h3></div>
+</div>
+<div class="recent-list" id="diary-goals">
+<p class="empty-note">Цели пока не заданы.</p>
+</div>
+</section>
+<button class="action" data-open-view="goal" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></span>Новая цель</button>
+<button class="secondary" data-open-view="transport" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="5"></circle><circle cx="12" cy="12" r="1"></circle></svg></span>Цель на неделю в профиле</button>
+</section>
+<section class="view" data-owner="diary" data-title="Новая цель" id="view-goal">
+<form class="form-card data-form" id="goal-form">
+<div class="form-heading"><span class="form-icon">◎</span><div><p class="eyebrow">НОВАЯ ЦЕЛЬ</p><h3>План на период</h3></div></div>
+<div class="form-row">
+<div class="field"><label for="goal-period">Период</label><select id="goal-period" name="period_type"><option value="day">День</option><option value="week">Неделя</option><option value="month">Месяц</option></select></div>
+<div class="field"><label for="goal-metric">Метрика</label><select id="goal-metric" name="metric_type"><option value="net_profit">Чистая прибыль, ₽</option><option value="gross_income">Выручка, ₽</option><option value="orders">Поездки / доставки</option><option value="shifts">Количество смен</option></select></div>
+</div>
+<div class="field"><label for="goal-target">Целевое значение</label><input id="goal-target" max="1000000" min="1" name="target_value" required="" step="1" type="number"/></div>
+<button class="primary-button" id="save-goal" type="submit">Сохранить цель <span>→</span></button>
+<p class="form-message" id="goal-message" role="status"></p>
+</form>
+</section>
+<section class="view" data-owner="diary" data-title="Аналитика" id="view-analytics">
+<div class="metric-grid">
+<article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Доходы всего</span><strong id="gross-income">—</strong></article>
+<article class="metric-card"><span class="metric-icon income-icon">↗</span><span class="metric-label">Заказы из скриншотов</span><strong id="screenshot-order-income">—</strong></article>
+<article class="metric-card"><span class="metric-icon expense-icon">↘</span><span class="metric-label">Расходы</span><strong id="total-expenses">—</strong></article>
+<article class="metric-card"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Учтено времени</span><strong id="hours-worked">—</strong></article>
+<article class="metric-card overview-secondary-metric"><span class="metric-icon expense-icon">₽</span><span class="metric-label">Прибыль с амортизацией</span><strong id="economic-profit">—</strong></article>
+<article class="metric-card overview-secondary-metric"><span class="metric-icon hours-icon">⌁</span><span class="metric-label">Расходы на км</span><strong id="expenses-per-km">—</strong></article>
+<article class="metric-card overview-secondary-metric"><span class="metric-icon income-icon">↗</span><span class="metric-label">Средний чек</span><strong id="average-check">—</strong></article>
+<article class="metric-card overview-secondary-metric"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Время на заказ</span><strong id="average-order-duration">—</strong></article>
+</div>
+<section class="section-block" hidden="" id="courier-shift-insights">
+<div class="section-heading"><div><p class="eyebrow">ДНЕВНИК КУРЬЕРА</p><h2>Эффективность записанных смен</h2></div></div>
+<p class="forecast-note">Показатели рассчитаны по сохранённым сменам, это не оценка выплат Яндекс Про.</p>
+<div class="metric-grid">
+<article class="metric-card"><span class="metric-label">Записанный чистый доход/ч</span><strong id="courier-net-hour">—</strong></article>
+<article class="metric-card"><span class="metric-label">Заказов/ч · только смены с указанным числом</span><strong id="courier-orders-hour">—</strong></article>
+<article class="metric-card"><span class="metric-label">Записанный чистый доход/заказ</span><strong id="courier-net-order">—</strong></article>
+<article class="metric-card"><span class="metric-label">Пробег · расходы на км</span><strong id="courier-distance-cost">—</strong></article>
+</div>
+</section>
+<section class="section-block">
+<div class="section-heading"><div><p class="eyebrow">РАСХОДЫ</p><h2>Куда уходят деньги</h2></div></div>
+<article class="expense-breakdown" id="expense-breakdown"></article>
+</section>
+<section class="section-block">
+<div class="section-heading"><div><p class="eyebrow">ДИНАМИКА</p><h2>Чистый доход</h2></div><span class="muted small-label">7 дней</span></div>
+<article class="chart-card"><div class="week-chart" id="week-chart"><p class="loading">Загружаем статистику…</p></div></article>
+</section>
+<section class="section-block">
+<div class="section-heading"><div><p class="eyebrow">ЭФФЕКТИВНОСТЬ</p><h2>Доход/ч по дням недели</h2></div></div>
+<p class="forecast-note">Для заказов по скриншотам учитывается сумма времени заказов; ожидание между ними не включено.</p>
+<div class="weekday-efficiency" id="weekday-efficiency"></div>
+</section>
+<p class="period-comparison" id="period-comparison"></p></section>
+<section class="view" data-owner="districts" data-title="Прогноз района" id="view-forecast">
+<label class="search-box"><span>⌕</span><input id="district-search" placeholder="Найти район или округ" type="search"/></label>
+<div class="district-groups" id="district-groups"><p class="loading">Загружаем районы…</p></div>
+<section class="section-block">
+<div class="section-heading"><div><p class="eyebrow" id="forecast-eyebrow">ВЫГОДА ПО РАЙОНАМ</p><h2 id="forecast-title">Куда ехать дальше</h2></div><button class="text-button" data-open-view="districts" id="open-all-districts">Все районы</button></div>
+<p class="forecast-note" id="forecast-note"></p>
+<div class="recommendations" id="recommendations"><p class="loading">Подбираем районы…</p></div>
+<section class="after-delivery" hidden="" id="after-delivery">
+<label for="delivered-district" id="delivered-district-label">После высадки пассажира в районе</label>
+<select id="delivered-district"><option value="">Выбери район высадки пассажира</option></select>
+<p class="forecast-note" id="after-delivery-result">Покажем только приблизительный ориентир рядом — не маршрут и не ETA.</p>
+</section>
+<section class="pickup-delay-panel" hidden="" id="pickup-delay-panel">
+<strong>Ожидание заказа</strong>
+<div id="pickup-delay-list"></div>
+<p class="forecast-note">Отдельные недавние сообщения таксистов; они не считаются спросом и не меняют его балл.</p>
+</section>
+</section>
+</section>
+<section class="view" data-owner="districts" data-title="Наблюдения" id="view-observations">
+<section class="section-block reports-block">
+<div class="section-heading"><div><p class="eyebrow">СООБЩЕНИЯ ВОДИТЕЛЕЙ</p><h2>Что происходит рядом</h2></div><button class="text-button" id="refresh-reports" type="button">Обновить</button></div>
+<p class="reports-disclaimer">Сообщения от сообщества, не подтверждённые данные о заказах. Они автоматически исчезают через несколько часов и используются отдельно от прогнозного балла спроса.</p>
+<div class="driver-reports" id="driver-reports"><p class="loading">Загружаем сообщения…</p></div>
+</section>
+</section>
+<section class="view" data-owner="districts" data-title="Передать данные" id="view-report">
+<section class="form-card report-card">
+<div class="form-heading"><span class="form-icon">◉</span><div><p class="eyebrow">СООБЩЕСТВО</p><h3>Сообщить об обстановке</h3></div></div>
+<form class="data-form" id="report-form">
+<label for="report-category">Что происходит</label>
+<select id="report-category" name="category" required=""></select>
+<label for="report-district">Район</label>
+<select id="report-district" name="district" required=""><option value="">Выбери район</option></select>
+<label for="report-details">Короткая заметка <span class="optional">необязательно</span></label>
+<textarea id="report-details" maxlength="280" name="details" placeholder="Например, очередь начинается у главного входа" rows="2"></textarea>
+<button class="primary-button" type="submit">Отправить сообщение <span>→</span></button>
+</form>
+<p class="form-message" id="report-message" role="status"></p>
+</section>
+<section class="form-card coefficient-card">
+<div class="form-heading"><span class="form-icon">↗</span><div><p class="eyebrow">ПОМОГИ СООБЩЕСТВУ</p><h3>Сообщить коэффициент</h3></div></div>
+<form class="data-form" id="coefficient-form">
+<label for="coefficient-district">Район</label>
+<select id="coefficient-district" name="district" required=""><option value="">Выбери район</option></select>
+<div class="form-row">
+<div class="field"><label for="coefficient" id="coefficient-label">Коэффициент</label><div class="number-wrap"><input id="coefficient" inputmode="decimal" max="5" min="0.5" name="coefficient" placeholder="1.8" required="" step="0.1" type="number"/><span id="coefficient-unit">x</span></div><p class="field-hint" id="coefficient-hint">Например, 1.8x</p></div>
+<div class="field"><label for="weather">Погода</label><select id="weather" name="weather"><option value="">Не указывать</option><option>Ясно</option><option>Облачно</option><option>Дождь</option><option>Снег</option><option>Туман</option><option>Гроза</option></select></div>
+</div>
+<button class="primary-button" type="submit">Отправить коэффициент <span>→</span></button>
+</form>
+<p class="form-message" id="coefficient-message" role="status"></p>
+</section>
+</section>
+<section class="view" data-owner="overview" data-title="Задания" id="view-missions">
+<section class="game-section">
+<div class="game-section-head">
+<div><span class="game-kicker">ДВИГАЙСЯ ДАЛЬШЕ</span><h3>Задания на сегодня</h3></div>
+<span class="game-section-count" id="gamification-tasks-count">0 / 0</span>
+</div>
+<div class="game-task-list" id="gamification-tasks"></div>
+</section>
+</section>
+<section class="view" data-owner="overview" data-title="Достижения" id="view-badges">
+<section class="game-section">
+<div class="game-section-head">
+<div><span class="game-kicker">ТВОИ РЕЗУЛЬТАТЫ</span><h3>Достижения</h3></div>
+<span class="game-section-count" id="gamification-achievements-count">0</span>
+</div>
+<div class="game-achievement-grid" id="gamification-achievements"></div>
+</section>
+</section>
+<section class="view" data-owner="profile" data-title="Работа и транспорт" id="view-transport">
+<section class="profile-directions-card">
+<div class="section-heading"><div><p class="eyebrow">НАПРАВЛЕНИЯ</p><h3>Твоя работа</h3></div></div>
+<div class="profile-directions-list" id="profile-directions-list"></div>
+<button class="text-button" id="add-direction-button" type="button">Добавить направление</button>
+</section>
+<form class="form-card data-form profile-form" id="profile-form">
+<div class="form-heading"><span class="form-icon">◉</span><div><p class="eyebrow">О ТЕБЕ</p><h3>Работа и транспорт</h3></div></div>
+<label for="profile-work-type">Основной вид работы</label>
+<select id="profile-work-type" name="work_type"><option value="taxi">Такси</option><option value="courier">Курьер</option></select>
+<div class="field">
+<label for="base-bonus-level">Уровень базовой доплаты</label>
+<select id="base-bonus-level" name="base_bonus_level">
+<option value="">Не указан</option>
+<option value="bronze">Бронза · 10%</option>
+<option value="silver">Серебро · 15%</option>
+<option value="gold">Золото · 20%</option>
+<option value="platinum">Платинум · 25%</option>
+</select>
+<small class="field-hint">Нужен, чтобы отделять базовую доплату от повышенного спроса.</small>
+</div>
+<div class="form-row">
+<div class="field"><label for="vehicle-type">Транспорт</label><select id="vehicle-type" name="vehicle_type"><option value="">Не указывать</option><option value="car">Автомобиль</option><option value="motorcycle">Мотоцикл</option><option value="bicycle">Велосипед</option><option value="scooter">Самокат</option><option value="foot">Пешком</option><option value="other">Другое</option></select></div>
+<div class="field"><label for="fuel-type">Топливо</label><select id="fuel-type" name="fuel_type"><option value="">Не указывать</option><option value="petrol">Бензин</option><option value="diesel">Дизель</option><option value="electric">Электро</option><option value="hybrid">Гибрид</option><option value="other">Другое</option></select></div>
+</div>
+<div class="form-row">
+<div class="field"><label for="vehicle-make">Марка</label><input id="vehicle-make" maxlength="80" name="vehicle_make" placeholder="Например, Kia" type="text"/></div>
+<div class="field"><label for="vehicle-model">Модель</label><input id="vehicle-model" maxlength="80" name="vehicle_model" placeholder="Например, Rio" type="text"/></div>
+</div>
+<div class="field"><label for="profile-city">Город работы</label><input id="profile-city" maxlength="80" name="city" placeholder="Например, Москва" type="text"/></div>
+<div class="form-row">
+<div class="field"><label for="vehicle-year">Год выпуска</label><input id="vehicle-year" max="2100" min="1980" name="vehicle_year" placeholder="2022" type="number"/></div>
+<div class="field"><label for="weekly-income-goal">Цель на неделю, ₽</label><input id="weekly-income-goal" inputmode="decimal" max="1000000" min="0" name="weekly_income_goal" placeholder="Например, 50000" step="1000" type="number"/></div>
+</div>
+<button class="primary-button" id="save-profile" type="submit">Сохранить профиль <span>→</span></button>
+<p class="form-message" id="profile-message" role="status"></p>
+</form>
+</section>
+<section class="view" data-owner="profile" data-title="Документы" id="view-documents">
+<details class="profile-documents" open="">
+<summary><span><small>СРОКИ ДЕЙСТВИЯ</small><strong>Документы</strong></span></summary>
+<div class="profile-documents-content">
+<div class="document-status-list" id="document-status-list"></div>
+<label for="medical-book-expiry">Медицинская книжка</label><input form="profile-form" id="medical-book-expiry" name="medical_book_expiry" type="date"/>
+<label for="license-expiry">Водительское удостоверение</label><input form="profile-form" id="license-expiry" name="license_expiry" type="date"/>
+<label for="osago-expiry">Полис ОСАГО</label><input form="profile-form" id="osago-expiry" name="osago_expiry" type="date"/>
+<label for="inspection-expiry">Техосмотр</label><input form="profile-form" id="inspection-expiry" name="inspection_expiry" type="date"/>
+<label for="taxi-permit-expiry">Разрешение такси</label><input form="profile-form" id="taxi-permit-expiry" name="taxi_permit_expiry" type="date"/>
+</div>
+</details>
+<label class="reminder-toggle" for="reminders-enabled"><span><strong>Напоминать в Telegram</strong><small>За 7 дней, за 1 день и в день окончания</small></span><input checked="" form="profile-form" id="reminders-enabled" name="reminders_enabled" type="checkbox"/></label>
+<button class="action" form="profile-form" type="submit">Сохранить документы</button><p class="form-message" id="document-message" role="status"></p>
+</section>
+<section class="view" data-owner="profile" data-title="Уведомления" id="view-notifications">
+<details class="notification-card" open="">
+<summary class="profile-section-summary"><span><small class="eyebrow">УВЕДОМЛЕНИЯ</small><strong>Что присылать</strong></span></summary>
+<p>Присылаем, когда спрос растёт, начинается непогода или появились сообщения о пробках и ДТП. Настройки сохраняются в профиле, «тихие часы» и частота соблюдаются.</p>
+<form class="notification-form" id="notification-form">
+<label class="notification-option"><span>Изменения спроса</span><input name="demand_changes" type="checkbox"/></label>
+<label class="notification-option"><span>Перспективные районы</span><input name="promising_areas" type="checkbox"/></label>
+<label class="notification-option"><span>Погода</span><input name="weather_changes" type="checkbox"/></label>
+<label class="notification-option"><span>События рядом с рабочими районами</span><input type="checkbox" name="city_events"></label>
+<label class="notification-option"><span>Сообщения водителей о дорогах</span><input name="traffic_events" type="checkbox"/></label>
+<label class="notification-option"><span>Персональные рекомендации</span><input name="personal_recommendations" type="checkbox"/></label>
+<label class="notification-option"><span>Напоминания о документах</span><input name="financial_reminders" type="checkbox"/></label>
+<details class="courier-alert-settings" id="courier-alert-settings">
+<summary>Районы и рабочее время курьера</summary>
+<label for="watched-districts">Выбери районы <span class="optional">если ничего не выбрано — весь город</span></label>
+<select id="watched-districts" multiple="" name="watched_districts" size="4"></select>
+<div class="form-row notification-schedule">
+<div class="field native-time-field"><label for="work-start">Рабочие уведомления с</label><input id="work-start" name="work_start" type="time"/></div>
+<div class="field native-time-field"><label for="work-end">Рабочие уведомления до</label><input id="work-end" name="work_end" type="time"/></div>
+</div>
+<p class="field-hint">Окно действует только на курьерские уведомления.</p>
+</details>
+<button class="primary-button" type="submit">Сохранить настройки <span>→</span></button>
+</form>
+<p class="form-message" id="notification-message" role="status"></p>
+</details>
+</section>
+<section class="view" data-owner="profile" data-title="Мои данные" id="view-privacy">
+<details class="privacy-card" open="">
+<summary class="profile-section-summary"><span><small class="eyebrow">КОНФИДЕНЦИАЛЬНОСТЬ</small><strong>Твои данные</strong></span></summary>
+<p>Можно скачать копию или удалить данные приложения. Перед удалением активной платной подписки сначала отключи автопродление и дождись окончания оплаченного периода.</p>
+<div class="privacy-actions">
+<button class="text-button" id="export-data" type="button">Скачать копию</button>
+<button class="text-button danger-button" id="delete-data" type="button">Удалить данные</button>
+</div>
+<p class="form-message" id="privacy-message" role="status"></p>
+</details>
+</section>
+<section class="view" data-owner="profile" data-title="Помощь" id="view-support">
+<div class="card"><h2>Поддержка MOVENTA</h2><p>Напиши боту MOVENTA. Для вопросов по оплате отправь <code>/paysupport</code>.</p></div>
+</section>
+<section class="view" data-owner="profile" data-protected="" data-title="Кабинет партнёра" id="view-partner">
+<section aria-label="Кабинет партнёра" class="profile-subscription-card" hidden="" id="partner-profile-card">
+<div class="profile-subscription-heading"><div><p class="eyebrow">MOVENTA PARTNERS</p><h3>Кабинет партнёра</h3></div></div>
+<p class="profile-subscription-info" id="partner-profile-info">Загрузка партнёра…</p>
+<div class="recent-list" id="partner-profile-codes"></div>
+<p class="profile-subscription-info" id="partner-payout-status" role="status"></p>
+<button class="primary-button" id="partner-payout-request" type="button">
+<span>Запросить выплату доступного баланса</span><span aria-hidden="true">→</span>
+</button>
+</section>
+</section>
+<section class="view" data-owner="profile" data-protected="" data-title="Управление MOVENTA" id="view-admin">
+<section class="admin-panel" hidden="" id="admin-panel">
+<div class="section-heading"><div><p class="eyebrow">УПРАВЛЕНИЕ MOVENTA</p><h3>Панель администратора</h3></div><button class="text-button" id="admin-refresh" type="button">Обновить</button></div>
+<div class="admin-metrics" id="admin-metrics"></div>
+<div class="admin-forecast-quality" id="admin-forecast-quality"></div>
+<p class="eyebrow admin-reports-label">ИСТОЧНИКИ ДАННЫХ</p>
+<div class="admin-source-list" id="admin-data-sources"></div>
+<details class="admin-gamification-config" id="admin-user-management">
+<summary><strong>Пользователи</strong></summary>
+<p class="admin-config-note">Поиск по точному Telegram ID. В общем списке — 50 последних аккаунтов. Показываются только направления, тариф и даты активности; личные поля профиля не раскрываются. Ограничение доступа не отменяет подписку или автопродление.</p>
+<form class="admin-config-form" id="admin-users-search">
+<label class="admin-config-field">Telegram ID
+              <input inputmode="numeric" min="1" name="user_id" step="1" type="number"/>
+</label>
+<button class="text-button" type="submit">Найти</button>
+<button class="text-button" id="admin-users-reset" type="button">Последние 50</button>
+</form>
+<div class="admin-reports" id="admin-users-list"></div>
+</details>
+<details class="admin-gamification-config" id="admin-news-management">
+<summary><strong>Новости, обновления и медиа</strong></summary>
+<p class="admin-config-note">Публикуйте новости и обновления, добавляйте изображения по HTTPS-ссылке и проверяйте предложения пользователей.</p>
+<form class="admin-config-form" id="admin-news-category-form">
+<strong class="admin-config-title">Создать или изменить категорию</strong>
+<label class="admin-config-field">Системный ключ
+              <input maxlength="80" name="slug" required="" type="text"/>
+</label>
+<label class="admin-config-field">Название
+              <input maxlength="100" name="title" required="" type="text"/>
+</label>
+<label class="admin-config-field">Аудитория
               <select name="audience">
-                <option value="all">Все</option>
-                <option value="taxi">Такси</option>
-                <option value="courier">Курьеры</option>
-              </select>
-            </label>
-            <label class="admin-config-field">Порядок
-              <input name="sort_order" type="number" step="1" value="0" required>
-            </label>
-            <label class="admin-config-toggle">Категория активна
-              <input name="active" type="checkbox" checked>
-            </label>
-            <button class="text-button" type="submit">Сохранить категорию</button>
-          </form>
-          <div id="admin-news-categories" class="admin-reports"></div>
-          <form id="admin-news-post-form" class="admin-config-form">
-            <strong class="admin-config-title">Новая публикация</strong>
-            <label class="admin-config-field">Тип
+<option value="all">Все</option>
+<option value="taxi">Такси</option>
+<option value="courier">Курьеры</option>
+</select>
+</label>
+<label class="admin-config-field">Порядок
+              <input name="sort_order" required="" step="1" type="number" value="0"/>
+</label>
+<label class="admin-config-toggle">Категория активна
+              <input checked="" name="active" type="checkbox"/>
+</label>
+<button class="text-button" type="submit">Сохранить категорию</button>
+</form>
+<div class="admin-reports" id="admin-news-categories"></div>
+<form class="admin-config-form" id="admin-news-post-form">
+<strong class="admin-config-title">Новая публикация</strong>
+<label class="admin-config-field">Тип
               <select name="kind">
-                <option value="news">Новость</option>
-                <option value="update">Обновление MOVENTA</option>
-              </select>
-            </label>
-            <label class="admin-config-field">Категория
-              <select name="category_slug" required></select>
-            </label>
-            <label class="admin-config-field">Заголовок
-              <input name="title" type="text" minlength="3" maxlength="150" required>
-            </label>
-            <label class="admin-config-field">Краткий текст
-              <textarea name="summary" maxlength="1000"></textarea>
-            </label>
-            <label class="admin-config-field">Полный текст
-              <textarea name="body" maxlength="10000"></textarea>
-            </label>
-            <label class="admin-config-field">Источник
-              <input name="source_name" type="text" maxlength="120">
-            </label>
-            <label class="admin-config-field">Ссылка на источник (HTTP/HTTPS)
-              <input name="source_url" type="url" maxlength="1000">
-            </label>
-            <label class="admin-config-field">Ссылка на изображение (HTTPS)
-              <input name="image_url" type="url" maxlength="1000">
-            </label>
-            <label class="admin-config-toggle">Для такси
-              <input name="taxi" type="checkbox">
-            </label>
-            <label class="admin-config-toggle">Для курьеров
-              <input name="courier" type="checkbox">
-            </label>
-            <label class="admin-config-toggle">Опубликовать сразу
-              <input name="publish" type="checkbox">
-            </label>
-            <button class="text-button" type="submit">Сохранить публикацию</button>
-          </form>
-          <p class="eyebrow admin-reports-label">ПРЕДЛОЖЕНИЯ ПОЛЬЗОВАТЕЛЕЙ</p>
-          <div id="admin-news-submissions" class="admin-reports"></div>
-        </details>
-        <details id="admin-partner-management" class="admin-gamification-config">
-          <summary><strong>Управление партнёрами и промокодами</strong></summary>
-          <p class="admin-config-note">Отключение запрещает новые применения. Начатые оплаты сохраняют зафиксированные условия промокода.</p>
-          <form id="admin-ambassador-create" class="admin-config-form">
-            <label class="admin-config-field">Telegram ID партнёра
-              <input name="user_id" type="number" min="1" step="1" required>
-            </label>
-            <button class="text-button" type="submit">Добавить партнёра</button>
-          </form>
-          <div id="admin-ambassadors" class="admin-reports"></div>
-          <p class="eyebrow admin-reports-label">ПРОМОКОДЫ</p>
-          <form id="admin-promo-create" class="admin-config-form">
-            <label class="admin-config-field">Telegram ID партнёра
-              <input name="ambassador_user_id" type="number" min="1" step="1" required>
-            </label>
-            <label class="admin-config-field">Промокод
-              <input name="code" type="text" minlength="3" maxlength="40" required>
-            </label>
-            <label class="admin-config-field">Скидка, %
-              <input name="discount_percent" type="number" min="0" max="100" step="1" value="15" required>
-            </label>
-            <button class="text-button" type="submit">Создать промокод</button>
-          </form>
-          <div id="admin-partner-promos" class="admin-reports"></div>
-        </details>
-        <details id="admin-partner-rule-config" class="admin-gamification-config">
-          <summary><strong>Правила партнёрских начислений</strong></summary>
-          <p class="admin-config-note">Правило применяется к новым платежам и начислениям, которые повторно проверяются вручную. Изменения сохраняются в журнале.</p>
-          <div id="admin-partner-rules" class="admin-config-list"></div>
-        </details>
-        <p class="eyebrow admin-reports-label">ПРОВЕРКА НАЧИСЛЕНИЙ БЕЗ ПРАВИЛА</p>
-        <p class="admin-config-note">После настройки подходящего правила проверьте начисление повторно. Без действующего правила оно останется в очереди.</p>
-        <div id="admin-partner-review" class="admin-reports"></div>
-        <p class="eyebrow admin-reports-label">КОРРЕКТИРОВКА НЕВЫПЛАЧЕННЫХ НАЧИСЛЕНИЙ</p>
-        <p class="admin-config-note">Можно изменить начисление со статусом «доступно», пока оно не зарезервировано для выплаты. Каждое изменение требует причины и записывается в журнал.</p>
-        <div id="admin-partner-accruals" class="admin-reports"></div>
-        <p class="eyebrow admin-reports-label">ЗАПРОСЫ НА ВЫПЛАТУ ПАРТНЁРАМ</p>
-        <div id="admin-partner-payouts" class="admin-reports"></div>
-        <p class="eyebrow admin-reports-label">НЕДЕЛЬНЫЙ РЕЕСТР ВЫПЛАТ</p>
-        <p class="admin-config-note">Показываются только фактически подтверждённые выплаты за неделю с понедельника по воскресенье (московское время).</p>
-        <form id="admin-partner-register-form" class="admin-config-form">
-          <label class="admin-config-field" for="admin-partner-register-week">Начало недели</label>
-          <input id="admin-partner-register-week" name="week_start" type="date" required>
-          <button class="text-button" type="submit">Показать реестр</button>
-          <button id="admin-partner-register-export" class="text-button" type="button" disabled>Скачать CSV</button>
-        </form>
-        <p id="admin-partner-register-summary" class="admin-config-note" role="status"></p>
-        <p class="eyebrow admin-reports-label">ИТОГО ПО ПАРТНЁРАМ</p>
-        <div id="admin-partner-register-partners" class="admin-reports"></div>
-        <p class="eyebrow admin-reports-label">ВЫПЛАТЫ И СОСТАВ НАЧИСЛЕНИЙ</p>
-        <div id="admin-partner-register" class="admin-reports"></div>
-        <details id="admin-gamification-config" class="admin-gamification-config">
-          <summary><strong>Правила геймификации</strong></summary>
-          <p class="admin-config-note">Настройки применяются к новым действиям; уже записанный прогресс и XP не пересчитываются.</p>
-          <p class="eyebrow admin-reports-label">XP ЗА ДЕЙСТВИЯ</p>
-          <div id="admin-xp-settings" class="admin-config-list"></div>
-          <p class="eyebrow admin-reports-label">УРОВНИ</p>
-          <div id="admin-xp-levels" class="admin-config-list"></div>
-          <p class="eyebrow admin-reports-label">ДОСТИЖЕНИЯ</p>
-          <div id="admin-achievements" class="admin-config-list"></div>
-          <p class="eyebrow admin-reports-label">ЗАДАНИЯ</p>
-          <div id="admin-gamification-tasks" class="admin-config-list"></div>
-        </details>
-        <p class="eyebrow admin-reports-label">АКТУАЛЬНЫЕ СООБЩЕНИЯ</p>
-        <div id="admin-reports" class="admin-reports"></div>
-        <p id="admin-message" class="form-message" role="status"></p>
-      </section>
-      <section class="profile-subscription-card" aria-label="Подписка MOVENTA">
-        <div class="profile-subscription-heading">
-          <div><p class="eyebrow">MOVENTA</p><h3>Подписка</h3></div>
-          <span id="profile-subscription-badge" class="subscription-badge">Загрузка…</span>
-        </div>
-        <p id="profile-subscription-info" class="profile-subscription-info"></p>
-        <button id="profile-subscription-button" class="primary-button" type="button">
-          <span id="profile-subscription-button-label">Оплатить сейчас</span><span>→</span>
-        </button>
-      </section>
-      <section id="partner-profile-card" class="profile-subscription-card" aria-label="Кабинет партнёра" hidden>
-        <div class="profile-subscription-heading"><div><p class="eyebrow">MOVENTA PARTNERS</p><h3>Кабинет партнёра</h3></div></div>
-        <p id="partner-profile-info" class="profile-subscription-info">Загрузка партнёра…</p>
-        <div id="partner-profile-codes" class="recent-list"></div>
-        <p id="partner-payout-status" class="profile-subscription-info" role="status"></p>
-        <button id="partner-payout-request" class="primary-button" type="button">
-          <span>Запросить выплату доступного баланса</span><span aria-hidden="true">→</span>
-        </button>
-      </section>
-      <form id="profile-form" class="form-card data-form profile-form">
-        <div class="form-heading"><span class="form-icon">◉</span><div><p class="eyebrow">О ТЕБЕ</p><h3>Работа и транспорт</h3></div></div>
-        <label for="profile-work-type">Основной вид работы</label>
-        <select id="profile-work-type" name="work_type"><option value="taxi">Такси</option><option value="courier">Курьер</option></select>
-        <div class="form-row">
-          <div class="field"><label for="vehicle-type">Транспорт</label><select id="vehicle-type" name="vehicle_type"><option value="">Не указывать</option><option value="car">Автомобиль</option><option value="motorcycle">Мотоцикл</option><option value="bicycle">Велосипед</option><option value="scooter">Самокат</option><option value="foot">Пешком</option><option value="other">Другое</option></select></div>
-          <div class="field"><label for="fuel-type">Топливо</label><select id="fuel-type" name="fuel_type"><option value="">Не указывать</option><option value="petrol">Бензин</option><option value="diesel">Дизель</option><option value="electric">Электро</option><option value="hybrid">Гибрид</option><option value="other">Другое</option></select></div>
-        </div>
-        <div class="form-row">
-          <div class="field"><label for="vehicle-make">Марка</label><input id="vehicle-make" name="vehicle_make" type="text" maxlength="80" placeholder="Например, Kia"></div>
-          <div class="field"><label for="vehicle-model">Модель</label><input id="vehicle-model" name="vehicle_model" type="text" maxlength="80" placeholder="Например, Rio"></div>
-        </div>
-        <div class="field"><label for="profile-city">Город работы</label><input id="profile-city" name="city" type="text" maxlength="80" placeholder="Например, Москва"></div>
-        <div class="form-row">
-          <div class="field"><label for="vehicle-year">Год выпуска</label><input id="vehicle-year" name="vehicle_year" type="number" min="1980" max="2100" placeholder="2022"></div>
-          <div class="field"><label for="weekly-income-goal">Цель на неделю, ₽</label><input id="weekly-income-goal" name="weekly_income_goal" type="number" min="0" max="1000000" step="1000" inputmode="decimal" placeholder="Например, 50000"></div>
-        </div>
-
-        <details class="profile-documents">
-          <summary><span><small>СРОКИ ДЕЙСТВИЯ</small><strong>Документы</strong></span></summary>
-          <div class="profile-documents-content">
-            <div id="document-status-list" class="document-status-list"></div>
-            <label for="medical-book-expiry">Медицинская книжка</label><input id="medical-book-expiry" name="medical_book_expiry" type="date">
-            <label for="license-expiry">Водительское удостоверение</label><input id="license-expiry" name="license_expiry" type="date">
-            <label for="osago-expiry">Полис ОСАГО</label><input id="osago-expiry" name="osago_expiry" type="date">
-            <label for="inspection-expiry">Техосмотр</label><input id="inspection-expiry" name="inspection_expiry" type="date">
-            <label for="taxi-permit-expiry">Разрешение такси</label><input id="taxi-permit-expiry" name="taxi_permit_expiry" type="date">
-          </div>
-        </details>
-
-        <label class="reminder-toggle" for="reminders-enabled"><span><strong>Напоминать в Telegram</strong><small>За 7 дней, за 1 день и в день окончания</small></span><input id="reminders-enabled" name="reminders_enabled" type="checkbox" checked></label>
-        <button id="save-profile" class="primary-button" type="submit">Сохранить профиль <span>→</span></button>
-        <p id="profile-message" class="form-message" role="status"></p>
-      </form>
-      <details class="notification-card">
-        <summary class="profile-section-summary"><span><small class="eyebrow">УВЕДОМЛЕНИЯ</small><strong>Что присылать</strong></span></summary>
-        <p>Присылаем, когда спрос растёт, начинается непогода или появились сообщения о пробках и ДТП. Настройки сохраняются в профиле, «тихие часы» и частота соблюдаются.</p>
-        <form id="notification-form" class="notification-form">
-          <label class="notification-option"><span>Изменения спроса</span><input type="checkbox" name="demand_changes"></label>
-          <label class="notification-option"><span>Перспективные районы</span><input type="checkbox" name="promising_areas"></label>
-          <label class="notification-option"><span>Погода</span><input type="checkbox" name="weather_changes"></label>
-          <label class="notification-option"><span>Уведомления о мероприятиях <span class="optional">пока недоступны</span></span><input type="checkbox" name="city_events" disabled></label>
-          <label class="notification-option"><span>Сообщения водителей о дорогах</span><input type="checkbox" name="traffic_events"></label>
-          <label class="notification-option"><span>Персональные рекомендации</span><input type="checkbox" name="personal_recommendations"></label>
-          <label class="notification-option"><span>Напоминания о документах</span><input type="checkbox" name="financial_reminders"></label>
-          <details id="courier-alert-settings" class="courier-alert-settings">
-            <summary>Районы и рабочее время курьера</summary>
-            <label for="watched-districts">Выбери районы <span class="optional">если ничего не выбрано — весь город</span></label>
-            <select id="watched-districts" name="watched_districts" multiple size="4"></select>
-            <div class="form-row notification-schedule">
-              <div class="field native-time-field"><label for="work-start">Рабочие уведомления с</label><input id="work-start" name="work_start" type="time"></div>
-              <div class="field native-time-field"><label for="work-end">до</label><input id="work-end" name="work_end" type="time"></div>
-            </div>
-            <p class="field-hint">Окно действует только на курьерские уведомления.</p>
-          </details>
-          <button class="primary-button" type="submit">Сохранить настройки <span>→</span></button>
-        </form>
-        <p id="notification-message" class="form-message" role="status"></p>
-      </details>
-      <details class="privacy-card">
-        <summary class="profile-section-summary"><span><small class="eyebrow">КОНФИДЕНЦИАЛЬНОСТЬ</small><strong>Твои данные</strong></span></summary>
-        <p>Можно скачать копию или удалить данные приложения. Перед удалением активной платной подписки сначала отключи автопродление и дождись окончания оплаченного периода.</p>
-        <div class="privacy-actions">
-          <button id="export-data" class="text-button" type="button">Скачать копию</button>
-          <button id="delete-data" class="text-button danger-button" type="button">Удалить данные</button>
-        </div>
-        <p id="privacy-message" class="form-message" role="status"></p>
-      </details>
-    </section>
-
-    <footer class="app-footer">Доходы и расходы видны только тебе</footer>
-  </main>
-  <section id="subscription-screen" class="subscription-screen" hidden role="dialog" aria-modal="true" aria-labelledby="subscription-title">
-    <div class="subscription-card">
-      <div class="brand-mark" aria-hidden="true">M</div>
-      <p class="eyebrow">ПОДПИСКА MOVENTA</p>
-      <h1 id="subscription-title">Пробный период закончился</h1>
-      <p id="subscription-status" class="subscription-intro">Полный доступ на 7 дней бесплатно, затем подписка.</p>
-      <ul class="subscription-benefits">
-        <li>Прогноз по 132 районам на 30, 60 и 120 минут</li>
-        <li>В одном балле: коэффициенты, погода, сообщения водителей и плотность заведений</li>
-        <li>Деньги под контролем: чистая прибыль, доход в час и расходы на километр</li>
-        <li>Карта коэффициентов и сообщения сообщества</li>
-        <li>Уведомления, когда спрос начинает расти</li>
-      </ul>
-      <div class="subscription-price"><strong id="subscription-price-amount">500 ₽</strong><span id="subscription-period-label">за 30 дней · продление вручную</span></div>
-      <p id="subscription-price-note" class="subscription-price-note">Оплата разовая — 500 ₽ за 30 дней на защищённой странице ЮKassa. Автоматических списаний нет; новый период можно оплатить вручную.</p>
-      <div class="field"><label for="subscription-promo-code">Промокод партнёра <span class="optional">необязательно</span></label><input id="subscription-promo-code" name="promo_code" type="text" maxlength="40" autocomplete="off" placeholder="Например, MOVENTA15"><p id="subscription-promo-preview" class="field-hint"></p></div>
-      <details id="subscription-terms" class="subscription-help">
-        <summary>Условия подписки</summary>
-        <ul>
-          <li>Пробный доступ — 7 дней с момента заполнения профиля, один раз на аккаунт Telegram.</li>
-          <li>Подписку можно оплатить в любой момент. Если текущий оплаченный период ещё действует, новый период начнётся после него; во время пробного периода или после его окончания — после оплаты.</li>
-          <li id="subscription-renewal-term">Подписка стоит 500 ₽ за 30 дней. Оплата разовая; новый период оформляется вручную.</li>
-          <li id="subscription-cancel-term" hidden>Автопродление можно отключить в профиле MOVENTA. Новых списаний не будет, доступ останется до конца оплаченного периода.</li>
-          <li>По вопросам оплаты отправь команду /paysupport боту MOVENTA.</li>
-        </ul>
-      </details>
-      <label class="subscription-consent" for="subscription-consent">
-        <input id="subscription-consent" type="checkbox">
-        <span>Я принимаю <a href="#subscription-terms">условия</a>, <span id="subscription-consent-detail">подтверждаю разовую оплату 500 ₽ за 30 дней.</span></span>
-      </label>
-      <button id="subscribe-button" class="primary-button" type="button" disabled>
-        <span id="subscribe-button-label">Оплатить подписку</span><span>→</span>
-      </button>
-      <button id="subscription-cancel-button" class="text-button danger-button" type="button" hidden>Отключить автопродление</button>
-      <p id="subscription-message" class="form-message" role="status"></p>
-      <p class="subscription-support">Проблема с оплатой? Напиши боту <code>/paysupport</code>.</p>
-    </div>
-  </section>
-  <section id="onboarding-screen" class="onboarding-screen" hidden>
-    <div class="onboarding-card">
-      <div class="brand-mark" aria-hidden="true">M</div>
-      <p class="eyebrow">ПЕРВЫЙ ШАГ</p>
-      <h1 id="onboarding-title">Проверяем профиль…</h1>
-      <p id="onboarding-intro" class="onboarding-intro">Это займёт пару секунд.</p>
-      <form id="onboarding-form" class="data-form" hidden>
-        <label for="onboarding-name">Как тебя зовут? Только имя</label>
-        <input id="onboarding-name" name="name" type="text" maxlength="40" autocomplete="given-name" required>
-        <fieldset class="onboarding-options">
-          <legend>Кем ты работаешь?</legend>
-          <label><input type="radio" name="work_type" value="taxi" required><span>🚕 Такси</span></label>
-          <label><input type="radio" name="work_type" value="courier" required><span>📦 Курьер</span></label>
-        </fieldset>
-        <button id="complete-onboarding" class="primary-button" type="submit">Продолжить <span>→</span></button>
-      </form>
-      <p id="onboarding-message" class="form-message" role="status">Проверяем профиль…</p>
-    </div>
-  </section>
-  <div id="toast" class="toast" role="status"></div>
+<option value="news">Новость</option>
+<option value="update">Обновление MOVENTA</option>
+</select>
+</label>
+<label class="admin-config-field">Категория
+              <select name="category_slug" required=""></select>
+</label>
+<label class="admin-config-field">Заголовок
+              <input maxlength="150" minlength="3" name="title" required="" type="text"/>
+</label>
+<label class="admin-config-field">Краткий текст
+              <textarea maxlength="1000" name="summary"></textarea>
+</label>
+<label class="admin-config-field">Полный текст
+              <textarea maxlength="10000" name="body"></textarea>
+</label>
+<label class="admin-config-field">Источник
+              <input maxlength="120" name="source_name" type="text"/>
+</label>
+<label class="admin-config-field">Ссылка на источник (HTTP/HTTPS)
+              <input maxlength="1000" name="source_url" type="url"/>
+</label>
+<label class="admin-config-field">Ссылка на изображение (HTTPS)
+              <input maxlength="1000" name="image_url" type="url"/>
+</label>
+<label class="admin-config-toggle">Для такси
+              <input name="taxi" type="checkbox"/>
+</label>
+<label class="admin-config-toggle">Для курьеров
+              <input name="courier" type="checkbox"/>
+</label>
+<label class="admin-config-toggle">Опубликовать сразу
+              <input name="publish" type="checkbox"/>
+</label>
+<button class="text-button" type="submit">Сохранить публикацию</button>
+</form>
+<p class="eyebrow admin-reports-label">ПРЕДЛОЖЕНИЯ ПОЛЬЗОВАТЕЛЕЙ</p>
+<div class="admin-reports" id="admin-news-submissions"></div>
+</details>
+<details class="admin-gamification-config" id="admin-partner-management">
+<summary><strong>Управление партнёрами и промокодами</strong></summary>
+<p class="admin-config-note">Отключение запрещает новые применения. Начатые оплаты сохраняют зафиксированные условия промокода.</p>
+<form class="admin-config-form" id="admin-ambassador-create">
+<label class="admin-config-field">Telegram ID партнёра
+              <input min="1" name="user_id" required="" step="1" type="number"/>
+</label>
+<button class="text-button" type="submit">Добавить партнёра</button>
+</form>
+<div class="admin-reports" id="admin-ambassadors"></div>
+<p class="eyebrow admin-reports-label">ПРОМОКОДЫ</p>
+<form class="admin-config-form" id="admin-promo-create">
+<label class="admin-config-field">Telegram ID партнёра
+              <input min="1" name="ambassador_user_id" required="" step="1" type="number"/>
+</label>
+<label class="admin-config-field">Промокод
+              <input maxlength="40" minlength="3" name="code" required="" type="text"/>
+</label>
+<label class="admin-config-field">Скидка, %
+              <input max="100" min="0" name="discount_percent" required="" step="1" type="number" value="15"/>
+</label>
+<button class="text-button" type="submit">Создать промокод</button>
+</form>
+<div class="admin-reports" id="admin-partner-promos"></div>
+</details>
+<details class="admin-gamification-config" id="admin-partner-rule-config">
+<summary><strong>Правила партнёрских начислений</strong></summary>
+<p class="admin-config-note">Правило применяется к новым платежам и начислениям, которые повторно проверяются вручную. Изменения сохраняются в журнале.</p>
+<div class="admin-config-list" id="admin-partner-rules"></div>
+</details>
+<p class="eyebrow admin-reports-label">ПРОВЕРКА НАЧИСЛЕНИЙ БЕЗ ПРАВИЛА</p>
+<p class="admin-config-note">После настройки подходящего правила проверьте начисление повторно. Без действующего правила оно останется в очереди.</p>
+<div class="admin-reports" id="admin-partner-review"></div>
+<p class="eyebrow admin-reports-label">КОРРЕКТИРОВКА НЕВЫПЛАЧЕННЫХ НАЧИСЛЕНИЙ</p>
+<p class="admin-config-note">Можно изменить начисление со статусом «доступно», пока оно не зарезервировано для выплаты. Каждое изменение требует причины и записывается в журнал.</p>
+<div class="admin-reports" id="admin-partner-accruals"></div>
+<p class="eyebrow admin-reports-label">ЗАПРОСЫ НА ВЫПЛАТУ ПАРТНЁРАМ</p>
+<div class="admin-reports" id="admin-partner-payouts"></div>
+<p class="eyebrow admin-reports-label">НЕДЕЛЬНЫЙ РЕЕСТР ВЫПЛАТ</p>
+<p class="admin-config-note">Показываются только фактически подтверждённые выплаты за неделю с понедельника по воскресенье (московское время).</p>
+<form class="admin-config-form" id="admin-partner-register-form">
+<label class="admin-config-field" for="admin-partner-register-week">Начало недели</label>
+<input id="admin-partner-register-week" name="week_start" required="" type="date"/>
+<button class="text-button" type="submit">Показать реестр</button>
+<button class="text-button" disabled="" id="admin-partner-register-export" type="button">Скачать CSV</button>
+</form>
+<p class="admin-config-note" id="admin-partner-register-summary" role="status"></p>
+<p class="eyebrow admin-reports-label">ИТОГО ПО ПАРТНЁРАМ</p>
+<div class="admin-reports" id="admin-partner-register-partners"></div>
+<p class="eyebrow admin-reports-label">ВЫПЛАТЫ И СОСТАВ НАЧИСЛЕНИЙ</p>
+<div class="admin-reports" id="admin-partner-register"></div>
+<details class="admin-gamification-config" id="admin-gamification-config">
+<summary><strong>Правила геймификации</strong></summary>
+<p class="admin-config-note">Настройки применяются к новым действиям; уже записанный прогресс и XP не пересчитываются.</p>
+<p class="eyebrow admin-reports-label">XP ЗА ДЕЙСТВИЯ</p>
+<div class="admin-config-list" id="admin-xp-settings"></div>
+<p class="eyebrow admin-reports-label">УРОВНИ</p>
+<div class="admin-config-list" id="admin-xp-levels"></div>
+<p class="eyebrow admin-reports-label">ДОСТИЖЕНИЯ</p>
+<div class="admin-config-list" id="admin-achievements"></div>
+<p class="eyebrow admin-reports-label">ЗАДАНИЯ</p>
+<div class="admin-config-list" id="admin-gamification-tasks"></div>
+</details>
+<p class="eyebrow admin-reports-label">АКТУАЛЬНЫЕ СООБЩЕНИЯ</p>
+<div class="admin-reports" id="admin-reports"></div>
+<p class="form-message" id="admin-message" role="status"></p>
+</section>
+</section>
+<section class="view" data-owner="profile" data-title="Подписка" id="view-plan">
+<section aria-label="Подписка MOVENTA" class="profile-subscription-card">
+<div class="profile-subscription-heading">
+<div><p class="eyebrow">MOVENTA</p><h3>Подписка</h3></div>
+<span class="subscription-badge" id="profile-subscription-badge">Загрузка…</span>
+</div>
+<p class="profile-subscription-info" id="profile-subscription-info"></p>
+<button class="primary-button" id="profile-subscription-button" type="button">
+<span id="profile-subscription-button-label">Оплатить сейчас</span><span>→</span>
+</button>
+</section>
+</section>
+</main>
+<section aria-labelledby="subscription-title" aria-modal="true" class="subscription-screen" hidden="" id="subscription-screen" role="dialog">
+<div class="subscription-card"><button aria-label="Закрыть" class="icon-btn" id="subscription-close" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"></path></svg></span></button>
+<div aria-hidden="true" class="brand-mark">M</div>
+<p class="eyebrow">ПОДПИСКА MOVENTA</p>
+<h1 id="subscription-title">Выбери тариф MOVENTA</h1>
+<p class="subscription-intro" id="subscription-status">Выбери тариф MOVENTA — доступ меняется после подтверждения оплаты.</p>
+<div aria-label="Тарифы MOVENTA" class="subscription-plans" id="subscription-plans" role="group"></div>
+<div class="subscription-price"><strong id="subscription-price-amount">299 ₽</strong><span id="subscription-period-label">за 30 дней · продление вручную</span></div>
+<p class="subscription-price-note" id="subscription-price-note">Оплата на защищённой странице ЮKassa.</p>
+<div class="field"><label for="subscription-promo-code">Промокод партнёра <span class="optional">необязательно</span></label><input autocomplete="off" id="subscription-promo-code" maxlength="40" name="promo_code" placeholder="Например, MOVENTA15" type="text"/><p class="field-hint" id="subscription-promo-preview"></p></div>
+<details class="subscription-help" id="subscription-terms">
+<summary>Условия подписки</summary>
+<ul>
+<li>Free бесплатен. Premium стоит 299 ₽ за 30 дней, Pro — 499 ₽ за 30 дней.</li>
+<li>Если тариф уже оплачен, повторная оплата продлит именно этот тариф после текущего периода. Сменить его можно после окончания доступа.</li>
+<li id="subscription-renewal-term">Оплата разовая; новый период оформляется вручную.</li>
+<li hidden="" id="subscription-cancel-term">Автопродление можно отключить в профиле MOVENTA. Новых списаний не будет, доступ останется до конца оплаченного периода.</li>
+<li>По вопросам оплаты отправь команду /paysupport боту MOVENTA.</li>
+</ul>
+</details>
+<label class="subscription-consent" for="subscription-consent">
+<input id="subscription-consent" type="checkbox"/>
+<span>Я принимаю <a href="#subscription-terms">условия</a>, <span id="subscription-consent-detail">подтверждаю выбранный тариф.</span></span>
+</label>
+<button class="primary-button" disabled="" id="subscribe-button" type="button">
+<span id="subscribe-button-label">Оплатить подписку</span><span>→</span>
+</button>
+<button class="text-button danger-button" hidden="" id="subscription-cancel-button" type="button">Отключить автопродление</button>
+<p class="form-message" id="subscription-message" role="status"></p>
+<p class="subscription-support">Проблема с оплатой? Напиши боту <code>/paysupport</code>.</p>
+</div>
+</section>
+<section class="onboarding-screen" hidden="" id="onboarding-screen">
+<div class="onboarding-card">
+<div aria-hidden="true" class="brand-mark">M</div>
+<p class="eyebrow">ПЕРВЫЙ ШАГ</p>
+<h1 id="onboarding-title">Проверяем профиль…</h1>
+<p class="onboarding-intro" id="onboarding-intro">Скриншот заказа → решение по выгоде → понятный итог смены.</p>
+<ul class="onboarding-benefits"><li>Считаем доход за час и километр</li><li>Показываем, где работать выгоднее</li><li>Запоминаем твою реальную статистику</li></ul>
+<form class="data-form" hidden="" id="onboarding-form">
+<label for="onboarding-name">Как к тебе обращаться?</label>
+<input autocomplete="given-name" id="onboarding-name" maxlength="40" name="name" required="" type="text"/>
+<fieldset class="onboarding-options">
+<legend>Что ты выполняешь?</legend>
+<label><input name="work_type" required="" type="radio" value="taxi"/><span>Такси</span></label>
+<label><input name="work_type" required="" type="radio" value="courier"/><span>Доставка</span></label>
+</fieldset>
+<button class="primary-button" id="complete-onboarding" type="submit">Продолжить <span>→</span></button>
+</form>
+<p class="form-message" id="onboarding-message" role="status">Проверяем профиль…</p>
+</div>
+</section>
+<div class="toast" id="toast" role="status"></div>
+<dialog aria-labelledby="district-sheet-title" id="district-sheet">
+<div class="handle"></div>
+<div class="row"><h2 id="district-sheet-title">Район</h2><form method="dialog"><button aria-label="Закрыть" class="icon-btn">×</button></form></div>
+<p class="muted" id="district-sheet-details"></p>
+<button class="action" id="district-sheet-report" type="button">Передать данные</button>
+</dialog>
 </body>
 </html>

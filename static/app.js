@@ -39,8 +39,11 @@
   const hasTelegramAuth = Boolean(tg && tg.initData);
   let workType = "taxi";
   let availableWorkTypes = [];
-  let period = "week";
-  let mapLayer = "coefficients";
+  let period = "day";
+  let financeTab = "summary";
+  let dashboardRequest = 0;
+  let ordersRequest = 0;
+  let mapLayer = "forecast";
   let districtGroups = [];
   let districtCenters = {};
   let districtBoundaries = {};
@@ -52,8 +55,9 @@
   let coefficientMapDataSignature = null;
   let coefficientMapRenderVersion = 0;
   let coefficientMapViewportSize = "";
-  let preferredName = "";
   let currentSubscription = null;
+  let selectedPlanId = "premium";
+  let paymentBaselinePaidUntil = 0;
   let watchedDistricts = [];
   let paymentInProgress = false;
   let activeShift = null;
@@ -63,13 +67,71 @@
   let newsCategory = "";
   let currentPartnerRegister = null;
 
+  function updateTelegramSafeAreaInsets() {
+    const safeArea = tg && tg.safeAreaInset;
+    const contentSafeArea = tg && tg.contentSafeAreaInset;
+    ["top", "right", "bottom", "left"].forEach((edge) => {
+      const safeInset = Math.max(0, Number(safeArea && safeArea[edge]) || 0);
+      const contentInset = Math.max(0, Number(contentSafeArea && contentSafeArea[edge]) || 0);
+      document.documentElement.style.setProperty(
+        `--telegram-safe-area-${edge}`,
+        `${Math.max(safeInset, contentInset)}px`,
+      );
+    });
+  }
+
+  function updateAppViewportHeight() {
+    const visualViewport = window.visualViewport;
+    const visualHeight = visualViewport && visualViewport.height;
+    const telegramHeight = tg && tg.viewportHeight;
+    const height = visualHeight || telegramHeight || window.innerHeight;
+    const viewportGap = window.innerHeight - Math.min(
+      visualHeight || Infinity, telegramHeight || Infinity, window.innerHeight,
+    );
+    const activeElement = document.activeElement;
+    const isEditable = activeElement instanceof HTMLElement
+      && activeElement.matches(
+        "input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox]):not([type=radio]), textarea, select",
+      )
+      && !activeElement.disabled
+      && !activeElement.readOnly;
+    const keyboardOpen = isEditable && viewportGap > 120;
+    document.documentElement.classList.toggle("keyboard-open", keyboardOpen);
+    if (height > 0) {
+      document.documentElement.style.setProperty(
+        "--app-viewport-height",
+        `${Math.round(height)}px`,
+      );
+    }
+  }
+
+  updateAppViewportHeight();
+  window.addEventListener("resize", updateAppViewportHeight);
+  window.addEventListener("orientationchange", updateAppViewportHeight);
+  document.addEventListener("focusin", updateAppViewportHeight);
+  document.addEventListener("focusout", () => {
+    window.requestAnimationFrame(updateAppViewportHeight);
+  });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", updateAppViewportHeight);
+    window.visualViewport.addEventListener("scroll", updateAppViewportHeight);
+  }
+
   if (tg) {
     tg.ready();
     tg.expand();
-    if (tg.setHeaderColor) tg.setHeaderColor("#11151b");
-    if (tg.setBackgroundColor) tg.setBackgroundColor("#11151b");
+    updateAppViewportHeight();
+    if (typeof tg.requestSafeArea === "function") tg.requestSafeArea();
+    if (typeof tg.requestContentSafeArea === "function") tg.requestContentSafeArea();
+    updateTelegramSafeAreaInsets();
+    if (tg.setHeaderColor) tg.setHeaderColor("#0e1013");
+    if (tg.setBackgroundColor) tg.setBackgroundColor("#0e1013");
     if (tg.onEvent) {
+      tg.onEvent("safeAreaChanged", updateTelegramSafeAreaInsets);
+      tg.onEvent("contentSafeAreaChanged", updateTelegramSafeAreaInsets);
       tg.onEvent("viewportChanged", () => {
+        updateAppViewportHeight();
+        updateTelegramSafeAreaInsets();
         fitCoefficientMapToViewportIfResized();
       });
     }
@@ -85,58 +147,131 @@
     window.setTimeout(() => toast.classList.remove("visible"), 3000);
   }
 
-  function showSubscriptionScreen(subscription = currentSubscription) {
-    const access = subscription || {};
-    const title = $("subscription-title");
-    const status = $("subscription-status");
+  const planDescriptions = {
+    free: "Профиль, дневник смен и базовая статистика",
+    premium: "Карта, прогнозы на 30/60 минут и наблюдения",
+    pro: "Всё из Premium, прогноз на 120 минут, аналитика и уведомления",
+    legacy: "Действующий тариф сохранён на прежних условиях",
+  };
+
+  function getAvailableSubscriptionPlans(access) {
+    const plans = (access.plans || []).filter((plan) =>
+      ["free", "premium", "pro"].includes(plan.id)
+    );
+    if (access.status === "paid" && access.plan_id === "legacy") {
+      plans.push({
+        id: "legacy",
+        name: "Pro — прежние условия",
+        price_rub: access.price_rub,
+        period_days: access.period_days || 30,
+      });
+    }
+    return plans;
+  }
+
+  function hasPlanFeature(feature) {
+    return Boolean(
+      currentSubscription
+      && Array.isArray(currentSubscription.features)
+      && currentSubscription.features.includes(feature)
+    );
+  }
+
+  function renderSubscriptionPlans(access) {
+    const container = $("subscription-plans");
+    container.replaceChildren();
+    const plans = getAvailableSubscriptionPlans(access);
+    if (!plans.length) return;
+    selectedPlanId = ["premium", "pro", "legacy"].includes(access.plan_id)
+      ? access.plan_id
+      : "premium";
+    plans.forEach((plan) => {
+      const card = document.createElement("article");
+      card.className = "subscription-plan";
+      card.dataset.planId = plan.id;
+      const heading = document.createElement("div");
+      heading.className = "subscription-plan-heading";
+      const name = document.createElement("strong");
+      name.textContent = plan.name;
+      const price = document.createElement("span");
+      price.textContent = plan.price_rub ? `${plan.price_rub} ₽ / 30 дней` : "0 ₽";
+      heading.append(name, price);
+      const description = document.createElement("p");
+      description.textContent = planDescriptions[plan.id];
+      const action = document.createElement("button");
+      action.className = "subscription-plan-action";
+      action.type = "button";
+      action.dataset.planId = plan.id;
+      action.disabled = plan.id === "free" || access.status === "paid";
+      action.textContent = plan.id === "free"
+        ? (access.plan_id === "free" ? "Текущий тариф" : "Free после периода")
+        : (plan.id === access.plan_id && access.status === "paid"
+          ? "Текущий тариф"
+          : access.status === "paid" ? "После окончания" : "Выбрать");
+      card.append(heading, description, action);
+      container.appendChild(card);
+      if (plan.id !== "free") {
+        action.addEventListener("click", () => {
+          selectedPlanId = plan.id;
+          $("subscription-consent").checked = false;
+          updateSubscriptionSelection(access);
+        });
+      }
+    });
+    updateSubscriptionSelection(access);
+  }
+
+  function updateSubscriptionSelection(access) {
+    const plans = getAvailableSubscriptionPlans(access);
+    const selected = plans.find((plan) => plan.id === selectedPlanId);
+    if (!selected || selected.price_rub <= 0) return;
+    document.querySelectorAll(".subscription-plan").forEach((card) => {
+      const isSelected = card.dataset.planId === selectedPlanId;
+      card.classList.toggle("selected", isSelected);
+      const action = card.querySelector(".subscription-plan-action");
+      action.setAttribute("aria-pressed", String(isSelected));
+      if (!action.disabled) action.textContent = isSelected ? "Выбран" : "Выбрать";
+    });
+    const price = selected.price_rub;
+    const period = selected.period_days || 30;
     const recurringAvailable = Boolean(access.auto_renew_available);
-    $("subscription-price-amount").textContent = `${access.price_rub || 500} ₽`;
+    $("subscription-price-amount").textContent = `${price} ₽`;
     $("subscription-period-label").textContent =
-      access.status === "paid" && !access.auto_renew
-        ? `${access.period_days || 30} дней после текущего периода`
-        : recurringAvailable
-          ? `за ${access.period_days || 30} дней · автопродление`
-          : `за ${access.period_days || 30} дней · продление вручную`;
+      access.status === "paid" && access.paid_until
+        ? `${period} дней после текущего периода`
+        : `${period} дней · ${recurringAvailable ? "автопродление" : "продление вручную"}`;
     $("subscription-price-note").textContent = recurringAvailable
-      ? "Первый платёж — 500 ₽. Способ оплаты сохраняется в ЮKassa для списания раз в 30 дней; автопродление можно отключить в профиле."
-      : "Оплата разовая — 500 ₽ за 30 дней. Автоматических списаний нет; новый период можно оплатить вручную.";
+      ? `Первый платёж — ${price} ₽. Автопродление списывает эту сумму раз в 30 дней; его можно отключить в профиле.`
+      : `Разовая оплата ${price} ₽ через защищённую страницу ЮKassa. Автоматических списаний нет.`;
     $("subscription-renewal-term").textContent = recurringAvailable
-      ? "Подписка стоит 500 ₽ за 30 дней. Подтверждая оплату, я соглашаюсь сохранить выбранный способ оплаты в ЮKassa и автоматически списывать 500 ₽ каждые 30 дней."
-      : "Подписка стоит 500 ₽ за 30 дней. Оплата разовая; новый период оформляется вручную.";
+      ? `${selected.name} стоит ${price} ₽ за 30 дней. Подтверждая оплату, я соглашаюсь сохранить способ оплаты и разрешить списания этой суммы раз в 30 дней.`
+      : `${selected.name} стоит ${price} ₽ за 30 дней. Оплата разовая; новый период оформляется вручную.`;
     $("subscription-cancel-term").hidden = !recurringAvailable;
     $("subscription-consent-detail").textContent = recurringAvailable
-      ? "согласен(на) на сохранение способа оплаты и автосписание 500 ₽ раз в 30 дней."
-      : "подтверждаю разовую оплату 500 ₽ за 30 дней.";
-    $("subscription-cancel-button").hidden =
-      !(recurringAvailable && access.status === "paid" && access.auto_renew);
-    $("subscribe-button").hidden =
-      access.status === "paid" && access.auto_renew;
+      ? `подтверждаю тариф ${selected.name} за ${price} ₽ и условия автопродления.`
+      : `подтверждаю разовую оплату тарифа ${selected.name} за ${price} ₽.`;
+    $("subscribe-button-label").textContent =
+      access.status === "paid" ? `Продлить ${selected.name}` : `Оформить ${selected.name}`;
+    $("subscribe-button").disabled =
+      !access || (access.status === "paid" && access.auto_renew)
+      || !$("subscription-consent").checked;
+    $("subscribe-button").hidden = access.status === "paid" && access.auto_renew;
     $("subscription-consent").closest(".subscription-consent").hidden =
       access.status === "paid" && access.auto_renew;
-    $("subscribe-button").disabled =
-      !access || !(access.status === "paid" && access.auto_renew)
-        ? !$("subscription-consent").checked
-        : true;
-    $("subscribe-button-label").textContent =
-      access.status === "trial" ? "Оплатить сейчас" : "Оплатить подписку";
-    if (access.status === "paid" && access.paid_until) {
-      title.textContent = "Подписка активна";
-      status.textContent = access.auto_renew
-        ? `Доступ до ${new Date(access.paid_until * 1000).toLocaleDateString("ru-RU")}. Следующее списание — 500 ₽ за 30 дней.`
-        : `Доступ до ${new Date(access.paid_until * 1000).toLocaleDateString("ru-RU")}. ${recurringAvailable ? "Автопродление отключено" : "Автоматических списаний нет"}; если оплатить сейчас, новый период начнётся после этой даты.`;
-    } else if (access.status === "trial" && access.trial_expires_at) {
-      title.textContent = "Оплатить подписку сейчас";
-      status.textContent = `Пробный период бесплатный до ${new Date(access.trial_expires_at * 1000).toLocaleDateString("ru-RU")}. При оплате сейчас 30-дневная подписка начнётся сразу.`;
-    } else if (access.trial_expires_at) {
-      title.textContent = "Пробный период закончился";
-      status.textContent = `Бесплатный период завершился ${new Date(access.trial_expires_at * 1000).toLocaleDateString("ru-RU")}. Оформи подписку, чтобы продолжить.`;
-    } else {
-      title.textContent = "Подписка MOVENTA";
-      status.textContent = "После 7 дней бесплатно оформи подписку, чтобы пользоваться MOVENTA.";
-    }
-    $("subscribe-button-label").textContent =
-      access.status === "trial" ? "Оплатить сейчас" : "Оплатить подписку";
-    $("subscription-screen").hidden = false;
+    $("subscription-cancel-button").hidden =
+      !(recurringAvailable && access.status === "paid" && access.auto_renew);
+  }
+
+  function showSubscriptionScreen(subscription = currentSubscription) {
+    const access = subscription || {};
+    $("subscription-title").textContent =
+      access.status === "paid" ? "Тариф активен" : "Выбери тариф MOVENTA";
+    $("subscription-status").textContent =
+      access.status === "paid" && access.paid_until
+        ? `${access.plan_name} активен до ${new Date(access.paid_until * 1000).toLocaleDateString("ru-RU")}.`
+        : "На Free доступны профиль, дневник смен и базовая статистика.";
+    renderSubscriptionPlans(access);
+    openSubscriptionDialog();
   }
 
   function renderProfileSubscription(access) {
@@ -145,9 +280,10 @@
     const button = $("profile-subscription-button");
     const endDate = (timestamp) => new Date(timestamp * 1000).toLocaleDateString("ru-RU");
     button.hidden = !access;
+    $("profile-tier").textContent = access?.plan_name || "—";
     if (!access) {
       badge.textContent = "Недоступно";
-      info.textContent = "Заполни профиль, чтобы начать пробный период.";
+      info.textContent = "Выбери Free, Premium или Pro.";
       return;
     }
 
@@ -156,24 +292,19 @@
       badge.className = "subscription-badge";
       info.textContent = "У тебя постоянный доступ ко всем функциям MOVENTA.";
       button.hidden = true;
-    } else if (access.status === "trial") {
-      badge.textContent = "Пробный доступ";
-      badge.className = "subscription-badge trial";
-      info.textContent = `Бесплатно до ${endDate(access.trial_expires_at)}. Можно оплатить подписку сразу — 30-дневный период начнётся после оплаты.`;
-      $("profile-subscription-button-label").textContent = "Оплатить сейчас";
     } else if (access.status === "paid") {
-      badge.textContent = "Активна";
+      badge.textContent = access.plan_name || "Активна";
       badge.className = "subscription-badge";
       info.textContent = access.auto_renew
-        ? `Доступ до ${endDate(access.paid_until)}. Следующее списание — 500 ₽ за 30 дней. Автопродление можно отключить здесь.`
-        : `Доступ до ${endDate(access.paid_until)}. ${access.auto_renew_available ? "Автопродление отключено" : "Продление — вручную"}.`;
+        ? `Доступ до ${endDate(access.paid_until)}. Автопродление — ${access.price_rub} ₽ за 30 дней.`
+        : `Доступ до ${endDate(access.paid_until)}. Продление — вручную.`;
       $("profile-subscription-button-label").textContent =
-        access.auto_renew ? "Управлять подпиской" : "Продлить подписку";
+        access.auto_renew ? "Управлять тарифом" : "Сменить тариф";
     } else {
-      badge.textContent = "Не активна";
-      badge.className = "subscription-badge expired";
-      info.textContent = `Пробный период завершился ${endDate(access.trial_expires_at)}. Оформи подписку за ${access.price_rub || 500} ₽ на 30 дней.`;
-      $("profile-subscription-button-label").textContent = "Оформить подписку";
+      badge.textContent = "Free";
+      badge.className = "subscription-badge trial";
+      info.textContent = "Бесплатно: профиль, дневник смен и базовая статистика.";
+      $("profile-subscription-button-label").textContent = "Смотреть тарифы";
     }
   }
 
@@ -188,6 +319,25 @@
     }
   }
 
+  function subscriptionPaymentConflictMessage(responseText) {
+    const messages = {
+      "Your subscription is already active":
+        "По данным сервера, подписка уже активна. Обнови профиль и проверь срок действия тарифа.",
+      "Subscription is already active with auto-renewal":
+        "Автопродление уже включено. Управляй подпиской в профиле.",
+      "A pending payment already exists for another plan":
+        "Уже создан неоплаченный счёт на другой тариф. Заверши его или дождись истечения, затем повтори попытку.",
+      "A pending payment already exists with another promo code":
+        "Уже создан неоплаченный счёт с другим промокодом. Заверши его или дождись истечения, затем повтори попытку.",
+      "An active subscription can only be extended on its current plan":
+        "Активную подписку можно продлить только на текущем тарифе.",
+      "Платёж уже выполнен. Обнови профиль.":
+        "Платёж уже прошёл. Обнови профиль, чтобы проверить доступ.",
+    };
+    return messages[responseText.trim()]
+      || "Не удалось создать счёт из-за текущего состояния подписки. Обнови профиль и попробуй снова.";
+  }
+
   async function api(path, options = {}) {
     if (!hasTelegramAuth) {
       const error = new Error("Telegram authorization is required");
@@ -199,6 +349,9 @@
       headers: { ...headers, ...(options.headers || {}) },
     });
     if (!response.ok) {
+      const paymentConflict = response.status === 409
+        && path === "/api/subscription/payment";
+      const responseText = paymentConflict ? await response.text() : "";
       const error = new Error(
         response.status === 400
           ? "Проверь данные и обязательные поля."
@@ -212,8 +365,10 @@
             ? "Дождись окончания оплаченного периода, прежде чем удалять данные."
           : response.status === 409 && path === "/api/subscription/cancel-renewal"
             ? "Автопродление уже отключено."
+          : paymentConflict
+            ? subscriptionPaymentConflictMessage(responseText)
           : response.status === 409
-            ? "Подписка уже активна."
+            ? "Не удалось выполнить действие из-за текущего состояния аккаунта."
           : "Сервис временно недоступен. Попробуй ещё раз.",
       );
       error.status = response.status;
@@ -223,12 +378,129 @@
     return response;
   }
 
+  function detectCurrentDistrict() {
+    $("location-context").hidden = false;
+    const name = $("current-district-name");
+    const status = $("current-district-status");
+    if (!name || !status) return;
+
+    if (!window.isSecureContext) {
+      name.textContent = "Геолокация недоступна";
+      status.textContent = "Открой MOVENTA внутри Telegram по защищённой ссылке";
+      return;
+    }
+
+    name.textContent = "Определяем район…";
+    status.textContent = "Разреши доступ к геопозиции в Telegram";
+
+    const applyCoordinates = ({ latitude, longitude }) => {
+      const entries = Object.entries(districtCenters || {});
+      let nearest = null;
+      entries.forEach(([district, point]) => {
+        const lat = Number(point.lat);
+        const lon = Number(point.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        const distance = Math.hypot(
+          (lat - latitude) * 111,
+          (lon - longitude) * 67,
+        );
+        if (!nearest || distance < nearest.distance) {
+          nearest = { district, distance };
+        }
+      });
+
+      if (!nearest) {
+        name.textContent = "Район не найден";
+        status.textContent = "В карте MOVENTA пока нет подходящего района";
+        return;
+      }
+
+      if (nearest.distance > 45) {
+        name.textContent = "Ты за пределами карты Москвы";
+        status.textContent = "Можно выбрать рабочий район вручную.";
+        return;
+      }
+      name.textContent = nearest.district;
+      $("overview-district").textContent = `Москва · ${nearest.district}`;
+      status.textContent = "Определено по геопозиции · можно обновить";
+      $("district-groups").querySelectorAll(".district-row").forEach((card) => {
+        card.classList.toggle(
+          "current-location-district",
+          card.dataset.district === nearest.district,
+        );
+      });
+    };
+
+    const showLocationError = (error) => {
+      name.textContent = "Не удалось определить район";
+      if (error && error.code === 1) {
+        status.textContent = "Разреши геолокацию в настройках устройства или выбери район вручную";
+      } else if (error && error.code === 2) {
+        status.textContent = "Координаты недоступны. Проверь геолокацию или выбери район вручную";
+      } else {
+        status.textContent = "Определение заняло слишком долго. Нажми «Обновить»";
+      }
+    };
+
+    const useBrowserLocation = () => {
+      if (!navigator.geolocation) {
+        showLocationError({ code: 2 });
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        ({ coords }) => applyCoordinates({
+          latitude: Number(coords.latitude),
+          longitude: Number(coords.longitude),
+        }),
+        showLocationError,
+        { enableHighAccuracy: false, timeout: 12000, maximumAge: 300000 },
+      );
+    };
+
+    const locationManager = tg && tg.LocationManager;
+    if (
+      locationManager
+      && (!tg.isVersionAtLeast || tg.isVersionAtLeast("8.0"))
+      && typeof locationManager.init === "function"
+      && typeof locationManager.getLocation === "function"
+    ) {
+      let settled = false;
+      const timeout = window.setTimeout(() => {
+        settled = true;
+        useBrowserLocation();
+      }, 12000);
+      locationManager.init(() => {
+        if (settled) return;
+        locationManager.getLocation((location) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timeout);
+          if (
+            location
+            && Number.isFinite(Number(location.latitude))
+            && Number.isFinite(Number(location.longitude))
+          ) {
+            applyCoordinates({
+              latitude: Number(location.latitude),
+              longitude: Number(location.longitude),
+            });
+          } else {
+            useBrowserLocation();
+          }
+        });
+      });
+    } else {
+      useBrowserLocation();
+    }
+  }
+
   async function loadMapResources() {
+    if (!hasPlanFeature("map")) return;
     try {
       const [centersResponse, boundariesResponse, mapConfigResponse] = await Promise.all([
         fetch("/static/district-centers.json"),
         fetch("/static/district-boundaries.json"),
-        fetch("/api/map-config"),
+        api("/api/map-config"),
       ]);
       if (!centersResponse.ok || !boundariesResponse.ok || !mapConfigResponse.ok) {
         throw new Error("Не удалось загрузить настройки карты.");
@@ -244,6 +516,7 @@
       renderCoefficientMap(districtGroups);
       if (currentForecast) renderAfterDeliveryRecommendation(currentForecast);
     } catch (error) {
+      if (error.status === 401 || error.status === 402) throw error;
       showMapError(
         "Не удалось загрузить данные карты. Проверь интернет и попробуй снова.",
         () => loadMapResources().catch(showError),
@@ -253,6 +526,7 @@
   }
 
   async function refreshMarketStats() {
+    if (!hasPlanFeature("map")) return;
     const query = new URLSearchParams({ work_type: workType });
     const response = await api(`/api/districts?${query}`, { cache: "no-store" });
     const data = await response.json();
@@ -260,6 +534,10 @@
   }
 
   async function loadDriverReports() {
+    if (!hasPlanFeature("observations")) {
+      renderDriverReports([]);
+      return;
+    }
     const query = new URLSearchParams({ work_type: workType });
     const response = await api(`/api/reports?${query}`, { cache: "no-store" });
     const data = await response.json();
@@ -267,6 +545,12 @@
   }
 
   async function loadCityWeather() {
+    if (!hasPlanFeature("weather")) {
+      const badge = $("city-weather");
+      badge.textContent = "Погода · Premium";
+      badge.classList.add("unavailable");
+      return;
+    }
     const data = await (await api("/api/weather", { cache: "no-store" })).json();
     // Если прогноз уже показал погоду из Open-Meteo, не перетираем её
     if (forecastWeatherApplied) return;
@@ -277,15 +561,28 @@
     badge.classList.toggle("unavailable", !data.ok);
   }
 
+  async function loadAdminUsers(userId = "") {
+    const suffix = userId
+      ? `?user_id=${encodeURIComponent(userId)}`
+      : "";
+    const response = await fetch(`/api/admin/users${suffix}`, { headers });
+    if (!response.ok) {
+      throw new Error("Не удалось загрузить список пользователей.");
+    }
+    return (await response.json()).users || [];
+  }
+
   async function loadAdminPanel() {
     if (!hasTelegramAuth) return;
     const response = await fetch("/api/admin/summary", { headers });
     if (response.status === 401 || response.status === 403) {
       $("admin-panel").hidden = true;
+      updateProfilePrivileges();
       return;
     }
     if (!response.ok) throw new Error("Не удалось загрузить панель администратора.");
     const summary = await response.json();
+    const users = await loadAdminUsers();
     const reportsResponse = await fetch("/api/admin/reports", { headers });
     if (!reportsResponse.ok) {
       throw new Error("Не удалось загрузить сообщения для модерации.");
@@ -318,6 +615,7 @@
       partnerRegister,
       gamification,
       news,
+      users,
     );
   }
 
@@ -872,6 +1170,67 @@
     });
   }
 
+  function renderAdminUsers(users) {
+    const container = $("admin-users-list");
+    container.replaceChildren();
+    if (!users.length) {
+      const empty = document.createElement("p");
+      empty.className = "admin-config-note";
+      empty.textContent = "Пользователи не найдены.";
+      container.appendChild(empty);
+      return;
+    }
+    const planNames = {
+      free: "Free",
+      premium: "Premium",
+      pro: "Pro",
+      legacy: "Legacy",
+    };
+    users.forEach((user) => {
+      const row = document.createElement("div");
+      row.className = "admin-report";
+      const heading = document.createElement("strong");
+      heading.textContent = `Telegram ID ${user.user_id}${
+        user.is_admin ? " · администратор" : ""
+      }`;
+      const status = document.createElement("p");
+      const directions = user.directions.length
+        ? user.directions.map((type) => type === "taxi" ? "Такси" : "Доставка").join(", ")
+        : "Направление не выбрано";
+      status.textContent = [
+        user.is_active ? "Активен" : "Отключён",
+        directions,
+        planNames[user.plan_id] || "Неизвестный тариф",
+      ].join(" · ");
+      const dates = document.createElement("p");
+      dates.textContent = `Регистрация: ${user.joined_at || "—"} · Последняя активность: ${user.last_seen_at || "—"}`;
+      row.append(heading, status, dates);
+      if (!user.is_admin) {
+        const actionForm = document.createElement("form");
+        actionForm.className = "admin-user-action";
+        actionForm.dataset.adminUserStatus = "true";
+        actionForm.dataset.userId = String(user.user_id);
+        actionForm.dataset.isActive = String(!user.is_active);
+        const reasonLabel = document.createElement("label");
+        reasonLabel.textContent = "Причина";
+        const reason = document.createElement("input");
+        reason.name = "reason";
+        reason.maxLength = 500;
+        reason.required = true;
+        reasonLabel.appendChild(reason);
+        const action = document.createElement("button");
+        action.className = "text-button";
+        action.type = "submit";
+        action.textContent = user.is_active
+          ? "Ограничить доступ"
+          : "Возобновить доступ";
+        actionForm.append(reasonLabel, action);
+        row.appendChild(actionForm);
+      }
+      container.appendChild(row);
+    });
+  }
+
   function renderAdminPanel(
     summary,
     reports,
@@ -879,6 +1238,7 @@
     partnerRegister,
     gamification,
     news,
+    users,
   ) {
     const formatRetention = (metric) => (
       metric && metric.rate_percent !== null && metric.rate_percent !== undefined
@@ -909,8 +1269,26 @@
       card.append(title, amount);
       metricsContainer.appendChild(card);
     });
+    const sources = $("admin-data-sources");
+    sources.replaceChildren();
+    (summary.data_sources || []).forEach((source) => {
+      const card = document.createElement("div");
+      card.className = "admin-source-card";
+      const heading = document.createElement("div");
+      heading.className = "admin-source-heading";
+      const title = document.createElement("strong");
+      title.textContent = source.name;
+      const status = document.createElement("span");
+      status.textContent = source.status;
+      const details = document.createElement("p");
+      details.textContent = source.details;
+      heading.append(title, status);
+      card.append(heading, details);
+      sources.appendChild(card);
+    });
     renderPartnerManagement(partnerOverview);
     renderAdminNews(news);
+    renderAdminUsers(users);
 
     const quality = $("admin-forecast-quality");
     quality.replaceChildren();
@@ -956,10 +1334,21 @@
         const row = document.createElement("div");
         row.className = "admin-quality-row";
         const title = document.createElement("span");
-        title.textContent = `${metricLabels[metric] || label} · тренд за ${trend.window_days || 30} дней`;
+        const windowDays = trend.window_days || 30;
+        title.textContent = `${metricLabels[metric] || label} · тренд за ${windowDays} дней`;
         const result = document.createElement("strong");
-        const recent = item.recent_mean_absolute_error;
-        const previous = item.previous_mean_absolute_error;
+        if (!item || typeof item !== "object") {
+          result.textContent = `нет проверенных прогнозов за ${2 * windowDays} дней`;
+          row.append(title, result);
+          quality.appendChild(row);
+          return;
+        }
+        const recent = typeof item.recent_mean_absolute_error === "number"
+          ? item.recent_mean_absolute_error
+          : null;
+        const previous = typeof item.previous_mean_absolute_error === "number"
+          ? item.previous_mean_absolute_error
+          : null;
         if (recent !== null && previous !== null) {
           const change = item.change_percent;
           const changeLabel = change === null
@@ -977,6 +1366,7 @@
             ? `нет проверенных прогнозов за последние ${trend.window_days || 30} дней; в предыдущем периоде: ${item.previous_evaluated}`
             : `нет проверенных прогнозов за ${2 * (trend.window_days || 30)} дней`;
         }
+
         row.append(title, result);
         quality.appendChild(row);
       });
@@ -1198,20 +1588,96 @@
     renderPartnerRegister(partnerRegister);
     renderAdminGamification(gamification);
     $("admin-panel").hidden = false;
+    updateProfilePrivileges();
   }
 
-  function setView(view) {
+  const shell = document.querySelector(".app-shell");
+  const mainViews = new Set(["overview", "districts", "diary", "profile"]);
+  const protectedViews = { partner: "partner-profile-card", admin: "admin-panel" };
+  const pageHistory = ["overview"];
+  const dirtyForms = new Set();
+  let subscriptionTrigger = null;
+
+  function confirmLeave() {
+    const current = $(`view-${shell.dataset.activeView}`);
+    const changed = [...dirtyForms].filter((form) =>
+      current.contains(form) || [...form.elements].some((field) => current.contains(field)),
+    );
+    if (!changed.length) return true;
+    if (!window.confirm("Выйти со страницы? Несохранённые изменения могут быть потеряны.")) {
+      return false;
+    }
+    changed.forEach((form) => dirtyForms.delete(form));
+    return true;
+  }
+
+  function updateBackButton() {
+    const canGoBack = !mainViews.has(shell.dataset.activeView) || !$("subscription-screen").hidden;
+    $("page-back").hidden = mainViews.has(shell.dataset.activeView);
+    if (canGoBack) tg?.BackButton?.show();
+    else tg?.BackButton?.hide();
+  }
+
+  function openSubscriptionDialog() {
+    const screen = $("subscription-screen");
+    if (screen.hidden) subscriptionTrigger = document.activeElement;
+    screen.hidden = false;
+    shell.inert = true;
+    $("subscription-close").focus();
+    updateBackButton();
+  }
+
+  function closeSubscriptionDialog() {
+    $("subscription-screen").hidden = true;
+    shell.inert = false;
+    subscriptionTrigger?.focus();
+    subscriptionTrigger = null;
+    updateBackButton();
+  }
+
+  function updateProfilePrivileges() {
+    for (const [view, id] of Object.entries(protectedViews)) {
+      document.querySelector(`#profile-privileged [data-open-view="${view}"]`).hidden = $(id).hidden;
+    }
+    $("profile-privileged").hidden = Object.values(protectedViews).every((id) => $(id).hidden);
+  }
+
+  function renderFinanceTab() {
+    document.querySelectorAll("[data-finance-tab]").forEach((button) => {
+      const active = button.dataset.financeTab === financeTab;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+    document.querySelectorAll("[data-finance-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.financePanel !== financeTab;
+    });
+  }
+
+  function renderView(view) {
+    const page = $(`view-${view}`);
+    shell.dataset.activeView = view;
+    shell.classList.toggle("subnav", !mainViews.has(view));
     document.querySelectorAll(".view").forEach((section) => {
-      section.classList.toggle("active", section.id === `view-${view}`);
+      section.classList.toggle("active", section === page);
     });
+    $("header-brand").hidden = view !== "overview";
+    $("page-title").textContent = page.dataset.title;
+    $("page-title").hidden = view === "overview";
+    $("role-control").hidden = !mainViews.has(view);
+    $("role-options").hidden = true;
+    $("role-control").setAttribute("aria-expanded", "false");
     document.querySelectorAll(".nav-button").forEach((button) => {
-      button.classList.toggle("active", button.dataset.view === view);
+      const active = button.dataset.view === page.dataset.owner;
+      button.classList.toggle("active", active);
+      if (active) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
     });
-    if (tg) {
-      const swipeMethod = view === "districts"
-        ? tg.disableVerticalSwipes
-        : tg.enableVerticalSwipes;
-      if (typeof swipeMethod === "function") swipeMethod.call(tg);
+    updateBackButton();
+    const swipeMethod = view === "districts" ? tg?.disableVerticalSwipes : tg?.enableVerticalSwipes;
+    if (typeof swipeMethod === "function") swipeMethod.call(tg);
+    if (view === "overview" || view === "diary") {
+      const mount = view === "overview" ? "overview-shift-mount" : "finance-shift-mount";
+      $(mount).append($("active-shift-card"));
     }
     if (view === "districts") {
       window.requestAnimationFrame(() => {
@@ -1222,14 +1688,91 @@
         Promise.all([refreshMarketStats(), loadDriverReports()]).catch(showError);
       }
     }
-    if (view === "diary" && hasTelegramAuth) {
-      Promise.all([loadDiaryGoals(), loadActiveShift()]).catch(showError);
+    if (view === "orderlist" || view === "diary") {
+      const owner = view === "orderlist" ? $("orderlist-mount") : $("finance-orders");
+      owner.append($("orders-card"));
+      if (view === "orderlist" || financeTab === "orders") loadScreenshotOrders();
     }
-    if (view === "news") {
-      loadNews().catch(showError);
-    }
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (view === "news") loadNews().catch(showError);
+    if (view === "goals") loadDiaryGoals().catch(showError);
+    window.scrollTo({ top: 0, behavior: "instant" });
+    if (view !== "overview") $("page-title").focus({ preventScroll: true });
   }
+
+  function setView(view) {
+    if (!$(`view-${view}`) || view === shell.dataset.activeView) return;
+    if (protectedViews[view] && $(protectedViews[view]).hidden) return;
+    if (view === "districts" && !hasPlanFeature("map")) {
+      if (!hasTelegramAuth) {
+        showError({ status: 401 });
+        return;
+      }
+      showSubscriptionScreen(currentSubscription);
+      return;
+    }
+    if (!confirmLeave()) return;
+    pageHistory.push(view);
+    window.history.pushState({ moventaView: view, depth: pageHistory.length }, "");
+    renderView(view);
+  }
+
+  function goBack() {
+    if ($("district-sheet").open) return $("district-sheet").close();
+    if (!$("subscription-screen").hidden) return closeSubscriptionDialog();
+    if (pageHistory.length > 1) window.history.back();
+  }
+
+  window.history.replaceState({ moventaView: "overview", depth: 1 }, "");
+  window.addEventListener("popstate", (event) => {
+    const depth = event.state?.depth;
+    const view = event.state?.moventaView;
+    if (!depth || !$(`view-${view}`)) return;
+    if (!$("subscription-screen").hidden) closeSubscriptionDialog();
+    if (!confirmLeave()) {
+      window.history.go(pageHistory.length - depth);
+      return;
+    }
+    const allowed = !(protectedViews[view] && $(protectedViews[view]).hidden)
+      && (view !== "districts" || hasPlanFeature("map"));
+    pageHistory.length = depth;
+    pageHistory[depth - 1] = allowed ? view : "overview";
+    renderView(pageHistory[depth - 1]);
+  });
+  document.addEventListener("input", (event) => {
+    const form = event.target.form;
+    if (form?.closest(".view")) dirtyForms.add(form);
+  });
+  $("page-back").addEventListener("click", goBack);
+  tg?.BackButton?.onClick(goBack);
+  $("subscription-close").addEventListener("click", closeSubscriptionDialog);
+  $("subscription-screen").addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeSubscriptionDialog();
+    if (event.key !== "Tab") return;
+    const controls = [...event.currentTarget.querySelectorAll("button, input, a, summary")]
+      .filter((element) => !element.disabled && element.getClientRects().length);
+    const first = controls[0];
+    const last = controls.at(-1);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  });
+  $("role-control").addEventListener("click", () => {
+    if (availableWorkTypes.length < 2) {
+      setView("transport");
+      return;
+    }
+    const options = $("role-options");
+    options.hidden = !options.hidden;
+    $("role-control").setAttribute("aria-expanded", String(!options.hidden));
+  });
+  $("order-open-chat").addEventListener("click", () => {
+    if (hasTelegramAuth) tg.close();
+    else showToast("Открой чат с ботом MOVENTA в Telegram и отправь скриншот.");
+  });
 
   function fitCoefficientMapToViewport() {
     if (
@@ -1270,10 +1813,29 @@
 
   function updateWorkTypeButtons() {
     $("shift-start-field").hidden = workType !== "courier";
+    const coefficientInput = $("coefficient");
+    const courierCoefficient = workType === "courier";
+    $("coefficient-label").textContent = courierCoefficient
+      ? "Повышение коэффициента"
+      : "Коэффициент";
+    $("coefficient-unit").textContent = courierCoefficient ? "%" : "x";
+    $("coefficient-hint").textContent = courierCoefficient
+      ? "Укажи процент повышения: 80% означает +80% к базовой ставке."
+      : "Например, 1.8x";
+    coefficientInput.min = courierCoefficient ? "0" : "0.5";
+    coefficientInput.max = courierCoefficient ? "400" : "5";
+    coefficientInput.step = courierCoefficient ? "1" : "0.1";
+    coefficientInput.inputMode = courierCoefficient ? "numeric" : "decimal";
+    coefficientInput.placeholder = courierCoefficient ? "80" : "1.8";
     document.querySelectorAll("[data-work-type]").forEach((button) => {
       button.hidden = !availableWorkTypes.includes(button.dataset.workType);
       button.classList.toggle("active", button.dataset.workType === workType);
     });
+    const roleLabel = workType === "courier" ? "Курьер" : "Таксист";
+    $("role-label").textContent = roleLabel;
+    $("profile-role-copy").textContent = `${roleLabel} · Telegram`;
+    const roleIcon = document.querySelector(`[data-work-type="${workType}"] .icon`);
+    $("role-control").querySelector(".icon").replaceWith(roleIcon.cloneNode(true));
     const typeSelect = $("profile-work-type");
     const labels = { taxi: "Такси", courier: "Курьерская доставка" };
     typeSelect.replaceChildren(
@@ -1294,35 +1856,79 @@
     addDirectionButton.textContent = `Добавить ${labels[missingType].toLocaleLowerCase("ru")}`;
   }
 
-  function setWorkType(value) {
-    if (!availableWorkTypes.includes(value)) {
-      showToast("Добавь это направление в профиле, чтобы начать.");
+  let switchingWorkType = false;
+  async function setWorkType(value) {
+    $("role-options").hidden = true;
+    $("role-control").setAttribute("aria-expanded", "false");
+    if (switchingWorkType || value === workType || !availableWorkTypes.includes(value)) return;
+    if (!confirmLeave()) {
+      $("profile-work-type").value = workType;
       return;
     }
-    workType = value;
-    updateWorkTypeButtons();
-    if (hasTelegramAuth) {
-      api("/api/profile/active", {
+    switchingWorkType = true;
+    $("role-control").disabled = true;
+    $("profile-work-type").disabled = true;
+    try {
+      await api("/api/profile/active", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ work_type: value }),
-      }).catch(showError);
-      Promise.all([
+      });
+      workType = value;
+      updateWorkTypeButtons();
+      await Promise.all([
         loadDashboard(),
+        ...(financeTab === "orders" || shell.dataset.activeView === "orderlist"
+          ? [loadScreenshotOrders()] : []),
         loadProfile(value),
         loadDiaryGoals(),
         loadActiveShift(),
-      ]).catch(showError);
+      ]);
+    } catch (error) {
+      $("profile-work-type").value = workType;
+      showError(error);
+    } finally {
+      switchingWorkType = false;
+      $("role-control").disabled = false;
+      $("profile-work-type").disabled = false;
     }
   }
 
   function setPeriod(value) {
     period = value;
     document.querySelectorAll(".period-button").forEach((button) => {
-      button.classList.toggle("active", button.dataset.period === value);
+      const active = button.dataset.period === value;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
     });
     if (hasTelegramAuth) loadDashboard().catch(showError);
+    if (financeTab === "orders" || shell.dataset.activeView === "orderlist") loadScreenshotOrders();
   }
+
+  let sheetDistrict = "";
+  function openDistrictSheet(district, details) {
+    sheetDistrict = district;
+    $("district-sheet-title").textContent = district;
+    $("district-sheet-details").textContent = details;
+    if (!$("district-sheet").open) $("district-sheet").showModal();
+  }
+
+  $("district-sheet-report").addEventListener("click", () => {
+    $("district-sheet").close();
+    $("report-district").value = sheetDistrict;
+    $("coefficient-district").value = sheetDistrict;
+    setView("report");
+  });
+  $("map-manual-district").addEventListener("change", (event) => {
+    const district = event.currentTarget.value;
+    if (!district) return;
+    $("overview-district").textContent = `Москва · ${district}`;
+    const card = [...$("district-groups").querySelectorAll(".district-row")]
+      .find((item) => item.dataset.district === district);
+    const description = card?.querySelector(".district-stat").textContent
+      || "Данные о районе пока не загружены.";
+    openDistrictSheet(district, description);
+  });
 
   function fillDistrictSelect(select, placeholder, selectedValue = "") {
     select.replaceChildren(new Option(placeholder, ""));
@@ -1430,8 +2036,11 @@
       group.districts.forEach((district) => {
         const row = document.createElement("div");
         row.className = "district-row";
-        const name = document.createElement("span");
+        row.dataset.district = district.name;
+        const name = document.createElement("button");
+        name.type = "button";
         name.className = "district-name";
+        name.addEventListener("click", () => openDistrictSheet(district.name, statistic.textContent));
         name.textContent = district.name;
         const statistic = document.createElement("span");
         statistic.className = "district-stat";
@@ -1468,6 +2077,8 @@
       "Не указывать",
       selectedShiftDistrict,
     );
+    const manualDistrict = $("map-manual-district");
+    fillDistrictSelect(manualDistrict, "Выбрать вручную", manualDistrict.value);
     updateReportForm();
     applyDistrictSearch();
     renderCoefficientMap(districtGroups);
@@ -1692,28 +2303,22 @@
           : coefficientColor(district.avg_coefficient, hasData);
         const sampleCount = Number(district.records) || 0;
         const reportedAt = formatCoefficientTime(district.last_update);
-        const forecastDescription = forecastItem
-          ? `Сигнал: <strong>${forecastScore}/100</strong><br>Уверенность: ${forecastItem.confidence}% · наблюдений: ${forecastItem.sample_count}<br>Оценка на ${selectedHorizon} минут`
-          : "Для этого района пока недостаточно данных прогноза";
-        const coefficientDescription = mapLayer === "forecast"
-          ? forecastDescription
+        const description = mapLayer === "forecast"
+          ? forecastItem
+            ? `Сигнал: ${forecastScore}/100 · уверенность: ${forecastItem.confidence}% · наблюдений: ${forecastItem.sample_count} · горизонт: ${selectedHorizon} мин`
+            : "Для этого района пока недостаточно данных прогноза."
           : hasData
-          ? `Средний коэффициент: <strong>${Number(district.avg_coefficient).toFixed(1)}x</strong><br>${sampleCount} ${plural(sampleCount, "замер", "замера", "замеров")}<br>Последний замер: ${reportedAt}`
-          : "Пока нет замеров коэффициента от водителей";
-        const communityDescription = reportCount
-          ? `Сообщения сообщества: <strong>${reportCount}</strong> · ${reporterCount} ${plural(reporterCount, "водитель", "водителя", "водителей")}`
-          : "";
-        const balloonBody = communityDescription
-          ? `${coefficientDescription}<br><br>${communityDescription}`
-          : coefficientDescription;
-        coefficientAreas.add(new ymaps.GeoObject({
+            ? `Средний коэффициент: ${Number(district.avg_coefficient).toFixed(1)}x · замеров: ${sampleCount} · последний: ${reportedAt}`
+            : "Пока нет замеров коэффициента.";
+        const details = reportCount
+          ? `${description} Сообщений сообщества: ${reportCount}, авторов: ${reporterCount}.`
+          : description;
+        const area = new ymaps.GeoObject({
           geometry: {
             type: boundary.type,
             coordinates: toYandexCoordinates(boundary),
           },
           properties: {
-            balloonContentHeader: district.name,
-            balloonContentBody: balloonBody,
             hintContent: mapLayer === "forecast" && forecastItem
               ? `${district.name} · сигнал ${forecastScore}/100 · уверенность ${forecastItem.confidence}%`
               : hasData
@@ -1726,7 +2331,10 @@
           strokeColor: "#52616d",
           strokeOpacity: 0.9,
           strokeWidth: 1,
-        }));
+          openBalloonOnClick: false,
+        });
+        area.events.add("click", () => openDistrictSheet(district.name, details));
+        coefficientAreas.add(area);
       });
 
       if (bounds[0].length && !coefficientMapHasInitialBounds) {
@@ -1807,9 +2415,41 @@
 
   function renderRecommendations(forecast) {
     const container = $("recommendations");
+    if (!forecast) {
+      currentForecast = null;
+      renderNowDecision(null);
+      $("horizon-switch").hidden = true;
+      $("forecast-chip").hidden = true;
+      $("forecast-eyebrow").textContent = "РАСШИРЕННЫЙ ПРОГНОЗ";
+      $("forecast-title").textContent = "Спрос по районам";
+      $("forecast-note").textContent =
+        "Базовая статистика доступна бесплатно. Прогноз, карта и наблюдения входят в Premium и Pro.";
+      $("open-all-districts").hidden = true;
+      $("after-delivery").hidden = true;
+      $("pickup-delay-panel").hidden = true;
+      container.replaceChildren();
+      const card = document.createElement("article");
+      card.className = "forecast-upgrade-card";
+      const title = document.createElement("strong");
+      title.textContent = "Узнавай, где выше спрос";
+      const description = document.createElement("p");
+      description.textContent =
+        "Открой тариф Premium или Pro, чтобы смотреть прогноз и коэффициенты по районам.";
+      const action = document.createElement("button");
+      action.className = "primary-button";
+      action.type = "button";
+      action.textContent = "Смотреть тарифы";
+      action.addEventListener("click", () => showSubscriptionScreen(currentSubscription));
+      card.append(title, description, action);
+      container.appendChild(card);
+      return;
+    }
+
     const items = forecast.items || [];
     currentForecast = forecast;
+    $("open-all-districts").hidden = false;
     updateWeatherBadge(forecast.weather);
+    renderNowDecision(forecast);
     const hasHorizons = items.some((item) => item.horizons);
     $("horizon-switch").hidden = !hasHorizons;
     $("forecast-chip").hidden = forecast.method !== "poi_baseline";
@@ -1819,7 +2459,7 @@
       : "ЛИЧНАЯ АНАЛИТИКА";
     $("forecast-note").textContent = forecast.note || "";
     $("courier-shift-insights").hidden = workType !== "courier";
-    $("after-delivery").hidden = workType !== "courier";
+    $("after-delivery").hidden = false;
     $("pickup-delay-panel").hidden = workType !== "courier";
     $("delivered-district-label").textContent = workType === "taxi"
       ? "После высадки пассажира в районе"
@@ -1944,6 +2584,48 @@
     container.appendChild(renderMethod(forecast));
   }
 
+  function renderNowDecision(forecast) {
+    const title = $("now-decision-title");
+    const copy = $("now-decision-copy");
+    const income = $("now-decision-income");
+    const confidence = $("now-decision-confidence");
+    const badge = $("now-decision-badge");
+    if (!title || !copy || !income || !confidence) return;
+    if (!forecast || !(forecast.items || []).length) {
+      title.textContent = "Пока недостаточно данных";
+      copy.textContent = "Добавь результаты смен — MOVENTA начнёт сравнивать районы по твоей реальной выгоде.";
+      income.textContent = "Нужны смены";
+      confidence.textContent = "Персональный прогноз ещё не готов";
+      if (badge) badge.textContent = "MOVENTA";
+      return;
+    }
+    const items = [...forecast.items].sort(
+      (a, b) => scoreFor(b, selectedHorizon) - scoreFor(a, selectedHorizon)
+    );
+    const best = items[0];
+    const net = Number(best.net_income_per_hour);
+    const hasNet = Number.isFinite(net) && net > 0;
+    const confidenceValue = Number(best.confidence) || 0;
+    const isReliable = confidenceValue >= 45;
+    if (!isReliable) {
+      title.textContent = "Предварительный ориентир: " + best.district;
+      copy.textContent = "Район лидирует, но данных пока мало. Используй это как подсказку, а не как точный прогноз.";
+      income.textContent = "Нужно больше данных";
+      confidence.textContent = "Низкая уверенность · " + confidenceValue + "%";
+      if (badge) badge.textContent = "ПРЕДВАРИТЕЛЬНО";
+      return;
+    }
+    title.textContent = "Сейчас выгоднее: " + best.district;
+    copy.textContent = hasNet
+      ? "Оценка учитывает твою историю смен, расходы и доступные сигналы."
+      : "Район лидирует по прогнозу. Добавь расходы и результаты смен для расчёта чистого дохода.";
+    income.textContent = hasNet
+      ? currency.format(Math.round(net)) + "/ч чистыми"
+      : "Высокий потенциал";
+    confidence.textContent = "Уверенность · " + confidenceValue + "%";
+    if (badge) badge.textContent = "MOVENTA";
+  }
+
   function renderPickupDelaySignals(forecast) {
     const panel = $("pickup-delay-panel");
     const list = $("pickup-delay-list");
@@ -1975,11 +2657,11 @@
 
   function renderAfterDeliveryRecommendation(forecast) {
     const result = $("after-delivery-result");
-    if (forecast.work_type !== "courier") return;
+    if (!forecast) return;
     const originName = $("delivered-district").value;
     const origin = districtCenters[originName];
     if (!origin) {
-      result.textContent = "Выбери район высадки пассажира, чтобы посмотреть ближайшие выгодные районы.";
+      result.textContent = "Выбери район высадки или доставки, чтобы посмотреть ближайшие выгодные районы.";
       return;
     }
     if (forecast.status !== "available") {
@@ -2052,9 +2734,15 @@
     if (currentForecast) renderAfterDeliveryRecommendation(currentForecast);
   });
 
-  function renderChart(chart) {
-    const container = $("week-chart");
+  function renderChart(chart, container = $("week-chart")) {
     container.replaceChildren();
+    if (!chart.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-note";
+      empty.textContent = "Динамика доступна с расширенной аналитикой.";
+      container.appendChild(empty);
+      return;
+    }
     const max = Math.max(1, ...chart.map((day) => Math.abs(day.net_income)));
     chart.forEach((day) => {
       const column = document.createElement("div");
@@ -2066,7 +2754,7 @@
       track.className = "chart-track";
       const bar = document.createElement("div");
       bar.className = `chart-bar${day.net_income < 0 ? " negative" : ""}`;
-      bar.style.height = `${Math.max(4, Math.abs(day.net_income) / max * 48)}px`;
+      bar.style.height = `${Math.abs(day.net_income) / max * 92}px`;
       bar.title = currency.format(day.net_income);
       track.appendChild(bar);
       const label = document.createElement("span");
@@ -2172,12 +2860,19 @@
       info.className = "shift-info";
       const title = document.createElement("p");
       title.className = "shift-title";
-      title.textContent = shift.district || "Смена без района";
+      const screenshotOrders = shift.source === "screenshot_orders";
+      title.textContent = screenshotOrders
+        ? "Заказы по скриншотам"
+        : shift.district || "Смена без района";
       const subtitle = document.createElement("span");
       subtitle.className = "shift-subtitle";
       const shiftDate = shift.work_date || shift.started_at || shift.timestamp;
-      const details = [`${formatDate(shiftDate)} · ${shift.hours_worked || 0} ч`];
-      if (workType === "courier") {
+      const details = [
+        `${formatDate(shiftDate)} · ${shift.hours_worked || 0} ч${
+          screenshotOrders ? " по заказам" : ""
+        }`,
+      ];
+      if (screenshotOrders || workType === "courier") {
         details.push(shift.orders_count_known
           ? `${shift.orders_count || 0} заказов`
           : "число заказов не записано");
@@ -2198,7 +2893,7 @@
       gross.textContent = `доходы ${currency.format(Number(shift.gross_income) + Number(shift.tips))}`;
       money.append(netValue, gross);
       row.append(info, money);
-      if (editable) {
+      if (editable && !screenshotOrders) {
         const edit = document.createElement("button");
         edit.className = "text-button shift-edit-button";
         edit.type = "button";
@@ -2367,35 +3062,109 @@
     if (!hasTelegramAuth) return;
     const response = await api("/api/gamification");
     const data = await response.json();
-    $("gamification-level").textContent = data.level_title;
-    $("gamification-xp").textContent = `${data.xp} XP`;
-    $("gamification-progress").style.width = `${data.progress_to_next}%`;
-    $("gamification-streak").textContent =
-      `Серия активности: ${data.current_streak} дн. · рекорд ${data.longest_streak}`;
-    const achievements = $("gamification-achievements");
-    achievements.replaceChildren();
-    data.achievements
-      .filter((item) => item.unlocked || !item.hidden)
-      .forEach((item) => {
-        const row = document.createElement("p");
-        row.className = "small-label";
-        row.textContent = item.unlocked
-          ? `✓ ${item.title} · +${item.xp_reward} XP`
-          : `${item.title} · прогресс ${item.progress}/${item.target_count}`;
-        achievements.appendChild(row);
+
+    const level = $("gamification-level");
+    const xp = $("gamification-xp");
+    const progress = $("gamification-progress");
+    const progressLabel = $("gamification-progress-label");
+    const streak = $("gamification-streak");
+    const nextLabel = $("gamification-next-label");
+    const levelNumber = $("gamification-level-number");
+    const progressValue = Math.max(0, Math.min(100, Number(data.progress_to_next) || 0));
+
+    if (level) level.textContent = data.level_title || "Новичок";
+    if (xp) xp.textContent = Number(data.xp || 0).toLocaleString("ru-RU");
+    if (progress) progress.style.width = progressValue + "%";
+    if (progressLabel) progressLabel.textContent = progressValue + "%";
+    if (levelNumber) levelNumber.textContent = String(data.level || 1).padStart(2, "0");
+    if (nextLabel) {
+      nextLabel.textContent = data.next_level_xp
+        ? "До следующего уровня — " + data.next_level_xp + " XP"
+        : "Максимальный уровень";
+    }
+    if (streak) {
+      streak.innerHTML = "Серия " + (data.current_streak || 0) + " дн.<span> · рекорд " + (data.longest_streak || 0) + " дн.</span>";
+    }
+
+    const overviewLevel = $("overview-gamification-level");
+    const overviewXp = $("overview-gamification-xp");
+    const overviewProgress = $("overview-gamification-progress");
+    const overviewStreak = $("overview-gamification-streak");
+    const overviewNext = $("overview-gamification-next");
+    if (overviewLevel) overviewLevel.textContent = data.level_title || "Новичок";
+    if (overviewXp) overviewXp.textContent = (data.xp || 0) + " XP";
+    if (overviewProgress) overviewProgress.style.width = progressValue + "%";
+    if (overviewStreak) overviewStreak.textContent = "Серия " + (data.current_streak || 0) + " дн.";
+    if (overviewNext) overviewNext.textContent = data.next_level_xp ? "До уровня " + data.next_level_xp + " XP" : "Максимальный уровень";
+
+    const tasks = (data.tasks || []).filter((item) =>
+      item.work_type === "all" || item.work_type === workType
+    );
+    const taskContainer = $("gamification-tasks");
+    if (taskContainer) {
+      taskContainer.replaceChildren();
+      const completedTasks = tasks.filter((item) => item.completed).length;
+      const focus = $("gamification-focus");
+      if (focus) focus.textContent = completedTasks + " / " + tasks.length;
+      const taskCount = $("gamification-tasks-count");
+      if (taskCount) taskCount.textContent = completedTasks + " / " + tasks.length;
+      tasks.forEach((item) => {
+        const card = document.createElement("article");
+        card.className = "game-task-card" + (item.completed ? " is-complete" : "");
+        const icon = document.createElement("span");
+        icon.className = "game-task-card-icon";
+        icon.textContent = item.completed ? "✓" : "✦";
+        const body = document.createElement("div");
+        body.className = "game-task-card-body";
+        const title = document.createElement("strong");
+        title.textContent = item.title;
+        const meta = document.createElement("span");
+        meta.textContent = item.completed
+          ? "Выполнено"
+          : (item.progress || 0) + " из " + item.target_count;
+        const track = document.createElement("div");
+        track.className = "game-mini-track";
+        const fill = document.createElement("span");
+        fill.style.width = Math.min(100, ((Number(item.progress) || 0) / Math.max(1, Number(item.target_count) || 1)) * 100) + "%";
+        track.appendChild(fill);
+        body.append(title, meta, track);
+        const reward = document.createElement("b");
+        reward.className = "game-reward";
+        reward.textContent = "+" + (item.xp_reward || 0) + " XP";
+        card.append(icon, body, reward);
+        taskContainer.appendChild(card);
       });
-    const tasks = $("gamification-tasks");
-    tasks.replaceChildren();
-    data.tasks
-      .filter((item) => item.work_type === "all" || item.work_type === workType)
-      .forEach((item) => {
-        const row = document.createElement("p");
-        row.className = "small-label";
-        row.textContent = item.completed
-          ? `✓ ${item.title}`
-          : `${item.title} · ${item.progress}/${item.target_count} · +${item.xp_reward} XP`;
-        tasks.appendChild(row);
+      if (!tasks.length) {
+        taskContainer.innerHTML = '<p class="game-empty">Задания появятся после первой смены.</p>';
+      }
+    }
+
+    const achievements = data.achievements || [];
+    const achievementContainer = $("gamification-achievements");
+    if (achievementContainer) {
+      achievementContainer.replaceChildren();
+      const unlocked = achievements.filter((item) => item.unlocked).length;
+      const achievementCount = $("gamification-achievements-count");
+      if (achievementCount) achievementCount.textContent = unlocked + " / " + achievements.length;
+      achievements.filter((item) => item.unlocked || !item.hidden).forEach((item) => {
+        const card = document.createElement("article");
+        card.className = "game-achievement-card" + (item.unlocked ? " is-unlocked" : "");
+        const icon = document.createElement("span");
+        icon.className = "game-achievement-icon";
+        icon.textContent = item.unlocked ? "★" : "◇";
+        const title = document.createElement("strong");
+        title.textContent = item.title;
+        const status = document.createElement("span");
+        status.textContent = item.unlocked
+          ? "+" + (item.xp_reward || 0) + " XP"
+          : (item.progress || 0) + " / " + item.target_count;
+        card.append(icon, title, status);
+        achievementContainer.appendChild(card);
       });
+      if (!achievementContainer.children.length) {
+        achievementContainer.innerHTML = '<p class="game-empty">Первое достижение появится после первой активности.</p>';
+      }
+    }
   }
 
   async function loadPartnerProfile() {
@@ -2404,6 +3173,7 @@
       const response = await api("/api/partner/dashboard");
       const dashboard = await response.json();
       $("partner-profile-card").hidden = false;
+      updateProfilePrivileges();
       $("partner-profile-info").textContent =
         `Доступно: ${currency.format(dashboard.available_balance_kopeks / 100)} · На проверке: ${currency.format(dashboard.pending_balance_kopeks / 100)} · Запрошено: ${currency.format(dashboard.processing_balance_kopeks / 100)}`;
       const activePayout = dashboard.payout_requests.find(
@@ -2432,6 +3202,7 @@
     } catch (error) {
       if (error.status !== 403) showError(error);
       $("partner-profile-card").hidden = true;
+      updateProfilePrivileges();
     }
   }
 
@@ -2445,7 +3216,7 @@
     const form = $("profile-form");
     const profileFields = [
       "work_type", "vehicle_type", "vehicle_make", "vehicle_model", "city", "vehicle_year",
-      "fuel_type", "weekly_income_goal", "medical_book_expiry", "license_expiry",
+      "fuel_type", "base_bonus_level", "weekly_income_goal", "medical_book_expiry", "license_expiry",
       "osago_expiry", "inspection_expiry", "taxi_permit_expiry",
     ];
     profileFields.forEach((field) => {
@@ -2471,8 +3242,7 @@
     workType = profile.work_type;
     availableWorkTypes = profile.directions || [];
     updateWorkTypeButtons();
-    preferredName = profile.preferred_name || "";
-    const fullName = preferredName
+    const fullName = profile.preferred_name
       || [profile.first_name, profile.last_name].filter(Boolean).join(" ")
       || "Водитель";
     $("profile-name").textContent = fullName;
@@ -2481,6 +3251,86 @@
     loadPartnerProfile().catch(showError);
     loadGamification().catch(showError);
     return profile;
+  }
+
+  async function loadScreenshotOrders() {
+    const request = ++ordersRequest;
+    const container = $("screenshot-orders-list");
+    if (!container) return;
+    if (!hasTelegramAuth) {
+      container.innerHTML = '<p class="empty-note">Заказы появятся после открытия через Telegram.</p>';
+      return;
+    }
+    const selectedPeriod = period;
+    const today = getMoscowDateValue();
+    const start = new Date(`${today}T12:00:00Z`);
+    if (selectedPeriod === "week") start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+    if (selectedPeriod === "month") start.setUTCDate(1);
+    const from = start.toISOString().slice(0, 10);
+    container.innerHTML = '<p class="loading">Загружаем подтверждённые заказы…</p>';
+    try {
+      const response = await api(
+        `/api/orders?${new URLSearchParams({ work_type: workType, limit: "500" })}`,
+      );
+      const data = await response.json();
+      if (request !== ordersRequest) return;
+      const orders = data.orders.filter(({ work_date }) => work_date >= from && work_date <= today);
+      container.replaceChildren();
+      if (!orders.length) {
+        const empty = document.createElement("p");
+        empty.className = "empty-note";
+        empty.textContent = "Отправь скриншот выполненного заказа в чат — он появится здесь.";
+        container.appendChild(empty);
+        return;
+      }
+      orders.forEach((order) => {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "shift-row order-row";
+        const info = document.createElement("div");
+        info.className = "shift-info";
+        const title = document.createElement("p");
+        title.className = "shift-title";
+        title.textContent = order.external_order_number
+          ? `Заказ ${order.external_order_number}`
+          : "Заказ из скриншота";
+        const subtitle = document.createElement("p");
+        subtitle.className = "shift-subtitle";
+        const parts = [];
+        const orderDateTime = order.completed_at || order.started_at || order.work_date;
+        if (orderDateTime) parts.push(orderDateTime.slice(0, 16).replace(" ", " · "));
+        if (order.duration_minutes != null) {
+          parts.push(`${order.duration_minutes} мин на заказ`);
+        }
+        if (order.distance_km != null) parts.push(`${order.distance_km} км`);
+        if (order.weight_kg != null) parts.push(`${order.weight_kg} кг`);
+        subtitle.textContent = parts.join(" · ") || "Данные сохранены";
+        info.append(title, subtitle);
+        const money = document.createElement("div");
+        money.className = "shift-money";
+        const net = document.createElement("strong");
+        net.className = "shift-net positive";
+        net.textContent = currency.format(order.gross_payment_amount_kopeks / 100);
+        money.append(net);
+        row.append(info, money);
+        row.addEventListener("click", () => {
+          $("order-detail-title").textContent = title.textContent;
+          $("order-detail-gross").textContent = net.textContent;
+          $("order-detail-meta").textContent = subtitle.textContent;
+          $("order-detail-route").textContent = [order.origin_address, order.destination_address]
+            .filter(Boolean).join(" → ");
+          setView("orderresult");
+        });
+        container.appendChild(row);
+      });
+    } catch (error) {
+      if (request !== ordersRequest) return;
+      container.replaceChildren();
+      const empty = document.createElement("p");
+      empty.className = "empty-note";
+      empty.textContent = "Не удалось загрузить заказы.";
+      container.appendChild(empty);
+    }
   }
 
   async function loadDiaryGoals() {
@@ -2543,8 +3393,36 @@
     const params = new URLSearchParams({ kind: newsKind });
     if (workType) params.set("work_type", workType);
     if (newsCategory) params.set("category", newsCategory);
-    const response = await api(`/api/news?${params}`);
-    const data = await response.json();
+    const list = $("news-list");
+    list.setAttribute("aria-busy", "true");
+    list.replaceChildren();
+    const loading = document.createElement("p");
+    loading.className = "loading";
+    loading.textContent = "Загружаем новости…";
+    list.appendChild(loading);
+
+    let data;
+    try {
+      const response = await api(`/api/news?${params}`);
+      data = await response.json();
+    } catch (error) {
+      list.replaceChildren();
+      list.setAttribute("aria-busy", "false");
+      const state = document.createElement("div");
+      state.className = "news-load-error";
+      const message = document.createElement("p");
+      message.className = "empty-note";
+      message.textContent = "Не удалось загрузить публикации.";
+      const retry = document.createElement("button");
+      retry.className = "text-button";
+      retry.type = "button";
+      retry.textContent = "Повторить";
+      retry.addEventListener("click", () => loadNews().catch(showError));
+      state.append(message, retry);
+      list.appendChild(state);
+      throw error;
+    }
+
     const filter = $("news-category-filter");
     filter.replaceChildren();
     $("news-submit-category").replaceChildren();
@@ -2571,8 +3449,8 @@
       const option = new Option(category.title, category.slug);
       $("news-submit-category").append(option);
     });
-    const list = $("news-list");
     list.replaceChildren();
+    list.setAttribute("aria-busy", "false");
     if (!data.posts.length) {
       list.innerHTML = '<p class="empty-note">По этому фильтру публикаций пока нет.</p>';
       return;
@@ -2679,11 +3557,15 @@
   function updateActiveShiftTimer() {
     if (!activeShift) return;
     const durations = getActiveShiftDurations(activeShift);
-    $("active-shift-elapsed").textContent =
-      formatElapsedTime(durations.activeSeconds);
-    $("active-shift-paused-duration").textContent =
-      formatElapsedTime(durations.pausedSeconds);
+    const activeTime = formatElapsedTime(durations.activeSeconds);
+    const pausedTime = formatElapsedTime(durations.pausedSeconds);
+    $("active-shift-elapsed").textContent = activeTime;
+    $("active-shift-paused-duration").textContent = pausedTime;
     $("active-shift-timer").classList.toggle(
+      "is-paused",
+      activeShift.status === "paused",
+    );
+    $("active-shift-card").classList.toggle(
       "is-paused",
       activeShift.status === "paused",
     );
@@ -2748,8 +3630,9 @@
       $("active-shift-title").textContent = "Смена не начата";
       $("active-shift-status").textContent = "Ожидание";
       $("active-shift-status").classList.remove("is-active", "is-paused");
-      $("active-shift-caption").textContent =
-        "Начало фиксируется сервером по московскому времени.";
+      $("active-shift-card").classList.remove("is-paused");
+      $("active-shift-timer").classList.remove("is-paused");
+      $("active-shift-caption").textContent = "";
       syncActiveShiftTimer();
       $("active-shift-elapsed").textContent = "00:00:00";
       $("active-shift-paused-duration").textContent = "00:00:00";
@@ -2793,7 +3676,8 @@
 
   $("pause-shift").addEventListener("click", () => changeActiveShift("pause"));
   $("resume-shift").addEventListener("click", () => changeActiveShift("resume"));
-  $("complete-shift").addEventListener("click", () => {
+  function openActiveShiftForCompletion() {
+    if (!activeShift) return;
     if (activeShift && activeShift.district) {
       $("shift-district").value = activeShift.district;
     }
@@ -2802,7 +3686,9 @@
       syncShiftHoursInput();
     }
     setView("shifts");
-  });
+  }
+  $("complete-shift").addEventListener("click", openActiveShiftForCompletion);
+
 
   document.querySelectorAll("[data-news-kind]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -2857,6 +3743,7 @@
         }),
       });
       form.reset();
+      dirtyForms.delete(form);
       $("goal-message").textContent = "Цель сохранена.";
       await loadDiaryGoals();
     } catch (error) {
@@ -2868,14 +3755,20 @@
     for (let attempt = 0; attempt < 15; attempt += 1) {
       await new Promise((resolve) => window.setTimeout(resolve, 1000));
       const profile = await loadProfile(workType);
-      if (profile.subscription && profile.subscription.status === "paid") {
+      if (
+        profile.subscription
+        && profile.subscription.status === "paid"
+        && Number(profile.subscription.paid_until) > paymentBaselinePaidUntil
+      ) {
         paymentInProgress = false;
-        $("subscription-screen").hidden = true;
+        paymentBaselinePaidUntil = 0;
+        closeSubscriptionDialog();
         await loadDashboard();
         return;
       }
     }
     paymentInProgress = false;
+    paymentBaselinePaidUntil = 0;
     $("subscription-message").textContent =
       "Если платёж прошёл, дождись подтверждения ЮKassa и обнови профиль.";
   }
@@ -2901,13 +3794,15 @@
   });
 
   $("subscription-consent").addEventListener("change", (event) => {
-    $("subscribe-button").disabled = !event.currentTarget.checked;
+    updateSubscriptionSelection(currentSubscription || {});
   });
   document.querySelector(".subscription-consent a").addEventListener("click", () => {
     $("subscription-terms").open = true;
   });
   async function startSubscriptionPayment(button) {
     button.disabled = true;
+    paymentBaselinePaidUntil =
+      Number(currentSubscription && currentSubscription.paid_until) || 0;
     $("subscription-message").textContent = "Переходим к защищённой оплате ЮKassa…";
     try {
       const result = await (await api("/api/subscription/payment", {
@@ -2915,6 +3810,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           accept_terms: $("subscription-consent").checked,
+          plan_id: selectedPlanId,
           promo_code: $("subscription-promo-code").value.trim(),
         }),
       })).json();
@@ -2927,9 +3823,10 @@
         window.location.assign(result.confirmation_url);
       }
     } catch (error) {
-      showError(error);
+      paymentBaselinePaidUntil = 0;
+      if (error.status !== 409) showError(error);
       $("subscription-message").textContent = error.message || "Не удалось создать счёт.";
-      button.disabled = !$("subscription-consent").checked;
+      updateSubscriptionSelection(currentSubscription || {});
     }
   }
 
@@ -2983,20 +3880,47 @@
     }
   });
 
-  async function loadDashboard() {
-    const query = new URLSearchParams({ work_type: workType, period });
-    const data = await (await api(`/api/dashboard?${query}`)).json();
-    const name = preferredName || data.user.first_name || "водитель";
-    $("driver-name").textContent = name;
-    $("avatar").textContent = Array.from(name.trim())[0] || "В";
+  function renderFinancialSummary(prefix, { summary, period: selectedPeriod }) {
+    const gross = summary.gross_income + summary.tips;
+    const hasRecords = summary.shifts > 0;
+    const hasRecordedShift = summary.recent_shifts.some(({ source }) => source !== "screenshot_orders");
+    const knowsCosts = hasRecords && (hasRecordedShift || summary.total_expenses > 0);
+    const knowsHours = hasRecordedShift && summary.hours_worked > 0;
+    $(`${prefix}-net`).textContent = knowsCosts ? currency.format(summary.net_income) : "—";
+    $(`${prefix}-gross`).textContent = hasRecords || gross > 0 ? currency.format(gross) : "—";
+    $(`${prefix}-expenses`).textContent = knowsCosts ? currency.format(summary.total_expenses) : "—";
+    $(`${prefix}-hourly`).textContent = knowsCosts && knowsHours
+      ? currency.format(summary.average_per_hour) : "—";
+    if (prefix === "finance") {
+      const captions = { day: "сегодня", week: "неделя", month: "месяц" };
+      $("finance-period-label").textContent = `Чистыми · ${captions[selectedPeriod]}`;
+    }
+  }
 
-    const periodLabels = { day: "ИТОГ ЗА ДЕНЬ", week: "ИТОГ ЗА НЕДЕЛЮ", month: "ИТОГ ЗА МЕСЯЦ" };
-    $("profit-period-label").textContent = periodLabels[period];
-    $("net-income").textContent = currency.format(data.summary.net_income);
-    $("net-income").classList.toggle("negative", data.summary.net_income < 0);
-    $("shift-count").textContent = `${data.summary.shifts} ${plural(data.summary.shifts, "смена", "смены", "смен")}`;
-    $("hourly-income").textContent = `${currency.format(data.summary.average_per_hour)}/ч`;
+  async function loadDashboard() {
+    const request = ++dashboardRequest;
+    const requestedRole = workType;
+    const query = new URLSearchParams({ work_type: requestedRole, period });
+    const data = await (await api(`/api/dashboard?${query}`)).json();
+    if (request !== dashboardRequest) return;
+    renderFinancialSummary("finance", data);
+    if (period === "day") {
+      renderFinancialSummary("today", data);
+    } else {
+      query.set("period", "day");
+      (async () => {
+        const daily = await (await api(`/api/dashboard?${query}`)).json();
+        if (request === dashboardRequest) renderFinancialSummary("today", daily);
+      })().catch(showError);
+    }
+
     $("gross-income").textContent = currency.format(data.summary.gross_income + data.summary.tips);
+    $("screenshot-order-income").textContent = currency.format(
+      data.summary.screenshot_order_income || 0,
+    );
+    $("screenshot-order-income").title = `${
+      data.summary.screenshot_order_count || 0
+    } заказов учтено по дате отправки скриншотов`;
     $("total-expenses").textContent = currency.format(data.summary.total_expenses);
     $("hours-worked").textContent = `${data.summary.hours_worked} ч`;
     $("economic-profit").textContent = currency.format(data.summary.economic_profit);
@@ -3059,6 +3983,7 @@
         : `До цели осталось ${currency.format(weeklyTarget - weeklyNet)}.`
       : "Укажи цель в профиле — приложение покажет прогресс.";
     renderChart(data.summary.chart);
+    renderChart(data.summary.chart, $("finance-chart"));
     renderWeekdayEfficiency(data.summary.weekday_efficiency || []);
     renderExpenseBreakdown(data.summary.expenses, data.summary.economic_expenses);
     renderRecommendations(data.forecast);
@@ -3126,10 +4051,17 @@
   });
   $("district-search").addEventListener("input", applyDistrictSearch);
   $("shift-form").addEventListener("input", updateShiftPreview);
+  $("finance-add-expense").addEventListener("click", () => {
+    if (shell.dataset.activeView !== "shifts") return;
+    const expenses = document.querySelector(".expense-details");
+    expenses.open = true;
+    $("fuel-cost-input").scrollIntoView({ block: "center" });
+  });
   $("cancel-shift-edit").addEventListener("click", () => {
     const form = $("shift-form");
     const selectedDistrict = $("shift-district").value;
     form.reset();
+    dirtyForms.delete(form);
     syncShiftHoursInput();
     setWorkDate();
     resetShiftEditMode();
@@ -3144,6 +4076,66 @@
     loadAdminPanel().catch((error) => {
       $("admin-message").textContent = error.message || "Не удалось обновить данные.";
     });
+  });
+  $("admin-users-search").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      const users = await loadAdminUsers(form.elements.user_id.value.trim());
+      renderAdminUsers(users);
+      $("admin-message").textContent = users.length
+        ? `Найдено пользователей: ${users.length}.`
+        : "Пользователь не найден.";
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось найти пользователя.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("admin-users-reset").addEventListener("click", async () => {
+    const form = $("admin-users-search");
+    form.elements.user_id.value = "";
+    $("admin-message").textContent = "";
+    try {
+      const users = await loadAdminUsers();
+      renderAdminUsers(users);
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось загрузить пользователей.";
+    }
+  });
+  $("admin-users-list").addEventListener("submit", async (event) => {
+    const form = event.target.closest("form[data-admin-user-status]");
+    if (!form) return;
+    event.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    $("admin-message").textContent = "";
+    try {
+      const response = await fetch(
+        `/api/admin/users/${encodeURIComponent(form.dataset.userId)}`,
+        {
+          method: "PATCH",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            is_active: form.dataset.isActive === "true",
+            reason: form.elements.reason.value.trim(),
+          }),
+        },
+      );
+      if (!response.ok) {
+        throw new Error((await response.text()) || "Не удалось изменить доступ.");
+      }
+      const userId = $("admin-users-search").elements.user_id.value.trim();
+      renderAdminUsers(await loadAdminUsers(userId));
+      $("admin-message").textContent = "Доступ пользователя обновлён.";
+    } catch (error) {
+      $("admin-message").textContent = error.message || "Не удалось изменить доступ.";
+    } finally {
+      button.disabled = false;
+    }
   });
   $("admin-news-category-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -3672,6 +4664,7 @@
         }),
       });
       form.elements.details.value = "";
+      dirtyForms.delete(form);
       $("report-message").textContent = "Спасибо! Сообщение появится на карте.";
       if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
       await Promise.all([loadDriverReports(), refreshMarketStats()]);
@@ -3694,6 +4687,7 @@
     const payload = {
       work_type: value("work_type"),
       vehicle_type: value("vehicle_type"),
+      base_bonus_level: value("base_bonus_level"),
       vehicle_make: value("vehicle_make"),
       vehicle_model: value("vehicle_model"),
       city: value("city"),
@@ -3713,7 +4707,9 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      dirtyForms.delete(form);
       $("profile-message").textContent = "Профиль сохранён.";
+      $("document-message").textContent = "Документы сохранены.";
       if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
       await loadProfile(workType);
       await loadDashboard();
@@ -3750,6 +4746,7 @@
         body: JSON.stringify(payload),
       });
       watchedDistricts = payload.watched_districts;
+      dirtyForms.delete(form);
       $("notification-message").textContent = "Настройки сохранены.";
     } catch (error) {
       $("notification-message").textContent = error.message || "Не удалось сохранить настройки.";
@@ -3810,12 +4807,17 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           district: $("coefficient-district").value,
-          coefficient: Number($("coefficient").value),
+          work_type: workType,
+          ...(workType === "courier"
+            ? { increase_percent: Number($("coefficient").value) }
+            : { coefficient: Number($("coefficient").value) }),
           weather: $("weather").value,
         }),
       });
       $("coefficient").value = "";
-      $("coefficient-message").textContent = "Спасибо! Коэффициент добавлен.";
+      $("coefficient-message").textContent = workType === "courier"
+        ? "Спасибо! Повышение коэффициента добавлено."
+        : "Спасибо! Коэффициент добавлен.";
       if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
       await loadDashboard();
     } catch (error) {
@@ -3894,7 +4896,8 @@
         ? "Изменения смены сохранены."
         : "Смена сохранена. Хорошая работа!";
       if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
-      await loadDashboard();
+      dirtyForms.delete(form);
+      await Promise.all([loadDashboard(), loadActiveShift()]);
       if (!wasEditing) setView("overview");
     } catch (error) {
       showError(error);
@@ -3903,13 +4906,9 @@
     }
   });
 
-  const now = new Date();
   setWorkDate();
   const paymentReturn =
     new URLSearchParams(window.location.search).get("payment") === "return";
-  $("today-label").textContent = new Intl.DateTimeFormat("ru-RU", {
-    weekday: "long", day: "numeric", month: "long",
-  }).format(now).toLocaleUpperCase("ru");
   if (hasTelegramAuth) {
     const onboardingScreen = $("onboarding-screen");
     const onboardingForm = $("onboarding-form");
@@ -3966,10 +4965,15 @@
     $("expense-breakdown").innerHTML = notice;
     $("recent-shifts").innerHTML = notice;
     $("shift-history").innerHTML = notice;
+    $("finance-chart").innerHTML = notice;
+    loadScreenshotOrders();
   }
   const refreshVisibleMarketStats = () => {
     if (hasTelegramAuth && !document.hidden) {
-      Promise.all([refreshMarketStats(), loadDriverReports()]).catch(showError);
+      const refreshes = [];
+      if (hasPlanFeature("map")) refreshes.push(refreshMarketStats());
+      if (hasPlanFeature("observations")) refreshes.push(loadDriverReports());
+      if (refreshes.length) Promise.all(refreshes).catch(showError);
     }
   };
   window.setInterval(refreshVisibleMarketStats, 60_000);
@@ -3983,5 +4987,29 @@
         }, 250);
       }
     }
+  });
+  $("refresh-location")?.addEventListener("click", detectCurrentDistrict);
+  document.querySelectorAll("[data-finance-tab]").forEach((button) => {
+    button.addEventListener("click", () => {
+      financeTab = button.dataset.financeTab;
+      renderFinanceTab();
+      if (financeTab === "orders") loadScreenshotOrders();
+    });
+  });
+  document.querySelectorAll("[data-map-layer]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll("[data-map-layer]").forEach((item) => item.classList.remove("active"));
+      button.classList.add("active");
+      const layer = button.dataset.mapLayer;
+      const select = $("map-layer");
+      if (select) {
+        select.value = layer;
+        select.dispatchEvent(new Event("change"));
+      }
+    });
+  });
+  $("reference-location-button")?.addEventListener("click", () => {
+    detectCurrentDistrict();
+
   });
 })();
