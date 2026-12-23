@@ -412,6 +412,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 database.confirm_work_order_candidate,
                 candidate["candidate_id"],
                 123456,
+                confirmed_completed=True,
             )
             self.assertTrue(saved["saved"])
             self.assertEqual(saved["order"]["registered_at"], upload_text)
@@ -439,6 +440,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             database.confirm_work_order_candidate,
             other_day_candidate["candidate_id"],
             123456,
+                confirmed_completed=True,
         )
         self.assertTrue(other_day_saved["saved"])
         self.assertEqual(
@@ -462,6 +464,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             database.confirm_work_order_candidate,
             fallback_candidate["candidate_id"],
             123456,
+                confirmed_completed=True,
         )
         self.assertTrue(fallback_saved["saved"])
         self.assertEqual(
@@ -481,10 +484,10 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["screenshot_order_income"], 211)
         self.assertEqual(summary["screenshot_order_count"], 2)
         self.assertEqual(summary["orders_count"], 2)
-        self.assertEqual(summary["hours_worked"], 0.83)
+        self.assertEqual(summary["hours_worked"], 0)
         self.assertEqual(summary["distance_km"], 3)
         self.assertEqual(summary["average_order_duration_minutes"], 25)
-        self.assertEqual(summary["net_income"], 211)
+        self.assertIsNone(summary["net_income"])
         self.assertEqual(len(summary["recent_shifts"]), 1)
         self.assertEqual(
             summary["recent_shifts"][0]["source"],
@@ -562,6 +565,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             database.confirm_work_order_candidate,
             candidate["candidate_id"],
             123456,
+                confirmed_completed=True,
         )
         self.assertTrue(saved["saved"])
 
@@ -592,9 +596,145 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             datetime.combine(completed_day, datetime.min.time()),
         )
         self.assertEqual(summary["gross_income"], 250)
-        self.assertEqual(summary["hours_worked"], 0.67)
+        self.assertEqual(summary["hours_worked"], 0)
+        self.assertEqual(summary["average_order_duration_minutes"], 40)
         self.assertEqual(summary["orders_count"], 1)
         self.assertEqual(len(summary["recent_shifts"]), 1)
+
+    async def test_launch_ocr_reconciliation_and_retries(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(work_type="courier")
+        now = database.get_moscow_time()
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        shift_id = database.add_work_shift(
+            123456, "courier", None, 1000, 0, 200, 0, 0, 0, 2,
+            distance_km=10, orders_count=1, orders_count_known=True,
+            work_date=now.date().isoformat(),
+        )
+        parsed = screenshot_orders.parse_order_text(
+            "Статус: Завершён\nОплата за заказ: 1000 ₽\nРасстояние: 10 км"
+        )
+        parsed.update(origin_address="TEST-HOUSE", ocr_text="TEST-PHONE", external_order_number="TEST-ORDER")
+        candidate = database.create_work_order_candidate(123456, "courier", "1"*64, parsed, 800)
+        results = await asyncio.gather(*(
+            asyncio.to_thread(database.confirm_work_order_candidate, candidate["candidate_id"], 123456)
+            for _ in range(5)
+        ))
+        self.assertTrue(all(item["saved"] for item in results))
+        self.assertEqual(len({item["order_id"] for item in results}), 1)
+        order_id = results[0]["order_id"]
+        with sqlite3.connect(config.DB_PATH) as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM xp_events WHERE event_key = ?",
+                             (f"work_order:{order_id}",)).fetchone()[0], 1
+            )
+            self.assertEqual(
+                conn.execute("SELECT external_order_number, origin_address, ocr_text FROM work_orders WHERE id=?",
+                             (order_id,)).fetchone(), (None, None, "")
+            )
+        before = database.get_work_summary(123456, "courier", start)
+        self.assertEqual(before["gross_income"], 1000)
+        self.assertIsNone(before["net_income"])
+        self.assertEqual(before["orders_needing_reconciliation"], 1)
+        response = await self.client.post(
+            f"/api/orders/{order_id}/reconcile", headers=headers,
+            json={"mode": "included", "shift_id": shift_id},
+        )
+        self.assertEqual(response.status, 200)
+        after = database.get_work_summary(123456, "courier", start)
+        self.assertEqual(
+            tuple(after[key] for key in ("gross_income", "net_income", "hours_worked", "distance_km", "orders_count")),
+            (1000, 800, 2, 10, 1),
+        )
+
+    async def test_launch_ocr_weak_matches_and_unknown_values(self):
+        import database
+
+        await self.complete_onboarding(work_type="taxi")
+        today = database.get_moscow_time().replace(hour=0, minute=0, second=0, microsecond=0)
+        parsed = screenshot_orders.parse_order_text("Оплата за заказ: 111 ₽\nРасстояние: 1 км")
+        for n in range(2):
+            candidate = database.create_work_order_candidate(
+                123456, "taxi", str(n + 2)*64, parsed, 900+n,
+                (today - timedelta(days=n)).strftime("%Y-%m-%d %H:%M:%S"),
+            )
+            denied = database.confirm_work_order_candidate(candidate["candidate_id"], 123456)
+            self.assertEqual(denied["reason"], "completion_required")
+            accepted = database.confirm_work_order_candidate(
+                candidate["candidate_id"], 123456, confirmed_completed=True
+            )
+            self.assertTrue(accepted["saved"])
+            self.assertEqual(accepted["order"]["work_date_source"], "upload")
+        summary = database.get_work_summary(123456, "taxi", today - timedelta(days=1))
+        self.assertEqual(summary["gross_income"], 222)
+        self.assertEqual(summary["orders_count"], 2)
+        self.assertIsNone(summary["net_income"])
+        self.assertIsNone(summary["average_per_hour"])
+
+        order = database.get_work_orders(123456, "taxi", 1)[0]
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        response = await self.client.post(
+            f"/api/orders/{order['id']}/reconcile", json={"cash_cost_kopeks": 0}, headers=headers
+        )
+        self.assertEqual(response.status, 200)
+        day_summary = database.get_work_summary(123456, "taxi", today)
+        self.assertEqual(day_summary["net_income"], 111)
+        self.assertIsNone(day_summary["average_per_hour"])
+
+    async def test_launch_public_documents_and_consent_versions(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        await self.complete_onboarding(work_type="taxi")
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        with TemporaryDirectory() as directory, patch.object(config, "LEGAL_DOCUMENTS_DIR", directory):
+            file = Path(directory) / "geolocation.json"
+            doc = {"approved": True, "title": "Synthetic", "effective_date": "2020-01-01",
+                   "version": "1", "text": "<PRIVATE synthetic test>"}
+            file.write_text(json.dumps(doc), encoding="utf-8")
+            public = await self.client.get("/legal/geolocation")
+            self.assertEqual(public.status, 200)
+            self.assertIn("&lt;PRIVATE synthetic test&gt;", await public.text())
+            self.assertEqual((await self.client.get("/legal/terms")).status, 503)
+            endpoint = "/api/privacy/consents"
+            payload = {"document": "geolocation", "version": "1", "action": "accepted"}
+            response = await self.client.post(endpoint, headers=headers, json=payload)
+            self.assertEqual(response.status, 200)
+            state = await (await self.client.get(endpoint, headers=headers)).json()
+            self.assertTrue(state["geolocation"]["accepted"])
+            doc["version"] = "2"
+            file.write_text(json.dumps(doc), encoding="utf-8")
+            state = await (await self.client.get(endpoint, headers=headers)).json()
+            self.assertFalse(state["geolocation"]["accepted"])
+            self.assertEqual((await self.client.post(endpoint, headers=headers, json=payload)).status, 409)
+            self.assertEqual((await self.client.get("/api/dashboard?work_type=taxi", headers=headers)).status, 200)
+
+    async def test_launch_activity_windows_and_exclusions(self):
+        import database
+
+        now = database.get_moscow_time().date()
+        users = [123456, 222222, 333333, 444444, config.ADMIN_IDS[0]]
+        for user_id in users:
+            database.add_user(user_id, "", "", "")
+        with sqlite3.connect(config.DB_PATH) as conn:
+            conn.execute("DELETE FROM user_activity_days")
+            for user_id, offsets in zip(users, ([0, 1, 2], [5], [15], [31], [0])):
+                for offset in offsets:
+                    day = (now - timedelta(days=offset)).isoformat()
+                    conn.execute("INSERT INTO user_activity_days VALUES (?, ?)", (user_id, day))
+                    conn.execute(
+                        "INSERT INTO product_events VALUES (?, 'shift_saved', ?, ?, ?)",
+                        (user_id, day, day + " 12:00:00", day),
+                    )
+        metrics = database.get_activity_metrics(now)
+        self.assertEqual(
+            tuple(metrics[key] for key in ("dau", "wau", "mau", "active_3_days_7d")),
+            (1, 2, 3, 1),
+        )
 
     async def test_screenshot_order_requires_confirmed_payment(self):
         import database
@@ -3472,6 +3612,8 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(profile["base_bonus_level"], "")
         self.assertTrue(profile["reminders_enabled"])
         self.assertFalse(profile["onboarding_complete"])
+        with sqlite3.connect(self.db_path) as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM users WHERE user_id = 123456").fetchone())
         await self.complete_onboarding(headers, name="Анна", work_type="courier")
 
         import database

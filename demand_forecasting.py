@@ -2,6 +2,8 @@
 
 from collections import defaultdict
 from datetime import datetime, timedelta
+import math
+from statistics import median
 
 import config
 from external_factors import poi_scores
@@ -13,6 +15,10 @@ COURIER_ORDER_MIN_SAMPLES = 3
 COURIER_ORDER_MIN_DAYS = 2
 TAXI_CURRENT_WINDOW = timedelta(hours=2)
 TAXI_MIN_HISTORY_SAMPLES = 3
+TAXI_RECENT_HALF_LIFE_MINUTES = 30
+TAXI_HISTORY_HALF_LIFE_DAYS = 14
+HORIZON_RATIO_MIN = 0.75
+HORIZON_RATIO_MAX = 1.25
 
 # Если личной истории мало, список дополняется стартовой оценкой по заведениям:
 # одна-две смены не должны скрывать остальные районы.
@@ -44,16 +50,24 @@ COURIER_HOUR_PROFILE = (
 
 def _hour_factor(moment: datetime, work_type: str) -> float:
     profile = TAXI_HOUR_PROFILE if work_type == "taxi" else COURIER_HOUR_PROFILE
-    return profile[moment.hour % 24]
+    hour = moment.hour % 24
+    fraction = (moment.minute * 60 + moment.second) / 3600
+    return profile[hour] * (1 - fraction) + profile[(hour + 1) % 24] * fraction
 
 
-def _horizon_scores(score: int, now: datetime, work_type: str) -> dict[str, int]:
+def _horizon_scores(
+    score: int, now: datetime, work_type: str, factors: dict | None = None
+) -> dict[str, int]:
     """Балл на 30/60/120 минут вперёд.
 
     Балл `score` — это сигнал на ближайший час, поэтому горизонт 60 совпадает
     с ним, а 30 и 120 показывают ожидаемый сдвиг по типичному профилю суток.
     """
-    base = _hour_factor(now, work_type)
+    # The published score is the 60-minute anchor, not a current-hour value.
+    # A bounded smooth seasonal adjustment avoids fictitious overnight spikes.
+    anchor = now + timedelta(minutes=60)
+    base = _hour_factor(anchor, work_type)
+    weather_base, _ = _weather_multiplier(factors or {}, work_type, at=anchor, reference=now)
     result: dict[str, int] = {}
     for minutes in HORIZONS:
         if minutes == 60:
@@ -61,25 +75,76 @@ def _horizon_scores(score: int, now: datetime, work_type: str) -> dict[str, int]
             continue
         moment = now + timedelta(minutes=minutes)
         ratio = _hour_factor(moment, work_type) / base if base else 1.0
-        result[str(minutes)] = max(0, min(100, round(score * ratio)))
+        ratio = _clamp(ratio, HORIZON_RATIO_MIN, HORIZON_RATIO_MAX)
+        horizon_weather, _ = _weather_multiplier(factors or {}, work_type, at=moment, reference=now)
+        # Weather is separately bounded by the published impact model.
+        result[str(minutes)] = _adjusted_score(score, ratio * horizon_weather / weather_base)
     return result
 
 
 
-def _weather_multiplier(factors: dict, work_type: str) -> tuple[float, str | None]:
-    """Множитель к баллу от погоды и подпись для заметки.
+def _finite_float(value, default=0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
 
-    Без данных о погоде возвращает 1.0 и None, поэтому оценка не меняется.
+
+def _weather_multiplier(
+    factors: dict, work_type: str, *, at: datetime | None = None,
+    reference: datetime | None = None,
+) -> tuple[float, str | None]:
+    """Bounded weather context; use dated hourly forecast at each horizon.
+
+    Legacy weather objects without a timestamp remain compatible. Dated stale
+    observations must not be interpreted as present weather or as a future forecast.
     """
     weather = factors.get("weather") or {}
-    try:
-        impact = float(weather.get("impact") or 0)
-    except (TypeError, ValueError):
-        return 1.0, None
+    selected = weather
+    impact = _clamp(_finite_float(weather.get("impact")), 0, 1)
+    if at is not None:
+        reference = reference or at
+        observed = _parse_timestamp(weather.get("observed_at"))
+        # Forecast points are only trusted by their full date/time, not HH:MM
+        # (which would match yesterday's conditions after midnight).
+        points = []
+        if observed is not None and abs((reference - observed).total_seconds()) <= 90 * 60:
+            points.append((observed, impact, weather))
+        elif observed is None and not weather.get("observed_at"):
+            points.append((reference, impact, weather))
+        for candidate in weather.get("forecast") or []:
+            if not isinstance(candidate, dict):
+                continue
+            valid_at = _parse_timestamp(candidate.get("valid_at"))
+            value = _finite_float(candidate.get("impact"), -1)
+            if valid_at is not None and value >= 0 and valid_at >= reference - timedelta(minutes=90):
+                points.append((valid_at, _clamp(value, 0, 1), candidate))
+        if points:
+            points.sort(key=lambda point: point[0])
+            before = [point for point in points if point[0] <= at]
+            after = [point for point in points if point[0] >= at]
+            nearest = min(points, key=lambda point: abs((point[0] - at).total_seconds()))
+            if abs((nearest[0] - at).total_seconds()) <= 90 * 60:
+                selected = nearest[2]
+                impact = nearest[1]
+                if before and after and after[0][0] > before[-1][0]:
+                    left, right = before[-1], after[0]
+                    span = (right[0] - left[0]).total_seconds()
+                    if span <= 3 * 3600:
+                        portion = (at - left[0]).total_seconds() / span
+                        impact = left[1] * (1 - portion) + right[1] * portion
+            else:
+                # Preserve previous behaviour for undated legacy current-only
+                # inputs but do not extrapolate a dated stale observation.
+                if observed is not None or weather.get("observed_at"):
+                    return 1.0, None
+        elif weather.get("observed_at"):
+            return 1.0, None
     if impact <= 0:
         return 1.0, None
     share = WEATHER_IMPACT_TAXI if work_type == "taxi" else WEATHER_IMPACT_COURIER
-    label = f"{weather.get('emoji', '')} {weather.get('text', '')}".strip()
+    label = f"{selected.get('emoji', '')} {selected.get('text', '')}".strip()
     return 1.0 + share * impact, label or None
 
 
@@ -138,9 +203,9 @@ def _pickup_delay_signals(factors: dict, now: datetime) -> list[dict]:
             reporters = 0
             confirmed_reporters = 0
         updated = _parse_timestamp(report.get("last_report_update"))
-        if not report.get("report_count", reporters) or updated is None:
+        if not report.get("report_count", reporters) or updated is None or updated > now:
             continue
-        age_minutes = max(0, round((now - updated).total_seconds() / 60))
+        age_minutes = round((now - updated).total_seconds() / 60)
         if age_minutes > 45:
             continue
         result.append({
@@ -162,10 +227,10 @@ def _location_multiplier(factors: dict, district: str) -> float:
     """Добавка к баллу района от аэропортов и мероприятий (ТЗ, п. 7.3 и 13)."""
     airports_map = factors.get("airports") or {}
     events_map = factors.get("events") or {}
-    try:
-        bonus = float(airports_map.get(district, 0)) + float(events_map.get(district, 0))
-    except (TypeError, ValueError):
-        return 1.0
+    bonus = (
+        _clamp(_finite_float(airports_map.get(district)), 0, 0.15)
+        + _clamp(_finite_float(events_map.get(district)), 0, 0.20)
+    )
     if bonus <= 0:
         return 1.0
     return 1.0 + min(0.25, bonus)
@@ -174,30 +239,21 @@ def _location_multiplier(factors: dict, district: str) -> float:
 def _reports_multiplier(factors: dict, district: str) -> float:
     """Множитель по сообщениям водителей и курьеров (ТЗ, п. 9.2, 10, 14)."""
     reports = factors.get("reports") or {}
-    try:
-        value = float(reports.get(district, 1.0))
-    except (TypeError, ValueError):
-        return 1.0
-    return value if value > 0 else 1.0
+    value = _finite_float(reports.get(district), 1.0)
+    return _clamp(value, 0.85, 1.15) if value > 0 else 1.0
 
 
 def _traffic_multiplier(factors: dict, district: str) -> float:
     """Apply a small road-access penalty, not a direct demand measurement."""
     traffic = factors.get("traffic") or {}
-    try:
-        impact = float(traffic.get(district, 0))
-    except (TypeError, ValueError):
-        return 1.0
+    impact = _finite_float(traffic.get(district))
     return 1.0 - min(0.12, max(0.0, impact))
 
 
 def _community_multiplier(factors: dict, district: str) -> float:
     """Cautious multiplier from anonymised historical Telegram signals."""
     community = factors.get("community") or {}
-    try:
-        impact = float(community.get(district, 0))
-    except (TypeError, ValueError):
-        return 1.0
+    impact = _finite_float(community.get(district))
     return 1.0 + max(-0.03, min(0.03, impact))
 
 
@@ -211,7 +267,7 @@ def _traffic_suffix(factors: dict) -> str:
 
 
 def _courier_item_signals(
-    factors: dict, district: str, metric_type: str
+    factors: dict, district: str, metric_type: str, now: datetime | None = None
 ) -> list[str]:
     if metric_type == "poi_baseline":
         signals = ["Плотность кафе и магазинов"]
@@ -220,7 +276,10 @@ def _courier_item_signals(
     else:
         signals = ["Личный доход/ч"]
 
-    _, weather_label = _weather_multiplier(factors, "courier")
+    _, weather_label = _weather_multiplier(
+        factors, "courier", at=now + timedelta(minutes=60) if now is not None else None,
+        reference=now,
+    )
     if weather_label:
         signals.append("Погодный спрос")
 
@@ -240,10 +299,7 @@ def _courier_item_signals(
     except (TypeError, ValueError):
         pass
 
-    try:
-        reports = float((factors.get("reports") or {}).get(district, 1))
-    except (TypeError, ValueError):
-        reports = 1
+    reports = _reports_multiplier(factors, district)
     categories = set(
         ((factors.get("report_details") or {}).get(district) or {}).get(
             "report_categories"
@@ -295,59 +351,80 @@ def _taxi_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
     current_since = now - TAXI_CURRENT_WINDOW
     history_since = now - timedelta(days=TAXI_HISTORY_DAYS)
     valid_districts = set(config.MOSCOW_DISTRICTS)
-    multiplier, weather_label = _weather_multiplier(factors, "taxi")
-    recent_by_district = defaultdict(list)
-    history_by_district = defaultdict(list)
-
+    multiplier, weather_label = _weather_multiplier(
+        factors, "taxi", at=now + timedelta(minutes=60), reference=now
+    )
+    # A single account can contribute only its latest current observation in
+    # each district, and only one observation per historical calendar day.
+    # This limits repeated submissions without treating them as independent votes.
+    recent_by_district = defaultdict(dict)
+    history_by_district = defaultdict(dict)
     for report in inputs.get("reports", []):
         district = report.get("district")
         timestamp = _parse_timestamp(report.get("timestamp"))
-        try:
-            coefficient = float(report.get("coefficient"))
-        except (TypeError, ValueError):
-            continue
+        coefficient = _finite_float(report.get("coefficient"), -1.0)
         if (
-            district not in valid_districts
-            or timestamp is None
-            or timestamp > now
-            or timestamp < history_since
+            district not in valid_districts or timestamp is None
+            or timestamp > now or timestamp < history_since
             or not 0.5 <= coefficient <= 5
         ):
             continue
+        account = str(report.get("user_id") or "unknown")
         if timestamp >= current_since:
-            recent_by_district[district].append(report)
-        elif (
-            timestamp.weekday() == now.weekday()
-            and abs(timestamp.hour - now.hour) <= 1
-        ):
-            history_by_district[district].append(report)
+            target, key = recent_by_district[district], account
+        else:
+            # Compare the actual wall-clock window on the same weekday.
+            if timestamp.weekday() != now.weekday() or abs(timestamp.hour - now.hour) > 1:
+                continue
+            target, key = history_by_district[district], (account, timestamp.date())
+        previous = target.get(key)
+        if previous is None or timestamp > previous[0]:
+            target[key] = (timestamp, coefficient)
+
+    def weighted_average(rows, half_life_minutes):
+        weights = [
+            2 ** (-max(0, (now - timestamp).total_seconds() / 60) / half_life_minutes)
+            for timestamp, _ in rows
+        ]
+        return (
+            sum(weight * row[1] for weight, row in zip(weights, rows)) / sum(weights)
+            if weights else None
+        )
 
     items = []
     for district in set(recent_by_district) | set(history_by_district):
-        recent = recent_by_district[district]
-        history = history_by_district[district]
-        current_average = (
-            sum(float(row["coefficient"]) for row in recent) / len(recent)
-            if recent else None
-        )
+        recent = list(recent_by_district[district].values())
+        history = list(history_by_district[district].values())
+        history_days = defaultdict(list)
+        for timestamp, value in history:
+            history_days[timestamp.date()].append((timestamp, value))
+        # Weight each day once, so repeated reports on a single date are not
+        # mistaken for a stable pattern. More recent weeks receive more weight.
+        daily_history = [
+            (max(row[0] for row in rows), sum(row[1] for row in rows) / len(rows))
+            for rows in history_days.values()
+        ]
+        current_average = weighted_average(recent, TAXI_RECENT_HALF_LIFE_MINUTES)
         history_average = (
-            sum(float(row["coefficient"]) for row in history) / len(history)
-            if history else None
+            weighted_average(daily_history, TAXI_HISTORY_HALF_LIFE_DAYS * 1440)
+            if len(daily_history) >= TAXI_MIN_HISTORY_SAMPLES else None
         )
-        if current_average is None and len(history) < TAXI_MIN_HISTORY_SAMPLES:
+        if current_average is None and history_average is None:
             continue
 
-        current_score = (
-            _coefficient_score(current_average) if current_average is not None else None
+        latest_age = (
+            (now - max(timestamp for timestamp, _ in recent)).total_seconds() / 60
+            if recent else None
         )
-        history_score = (
-            _coefficient_score(history_average) if history_average is not None else None
-        )
-        if current_score is not None and history_score is not None:
-            score = round(current_score * 0.65 + history_score * 0.35)
+        freshness = 2 ** (-latest_age / 60) if latest_age is not None else 0.0
+        # Blend measured coefficient values first. External contextual factors
+        # influence the relative score but not a supposed observed coefficient.
+        if current_average is not None and history_average is not None:
+            current_weight = _clamp(0.25 + 0.18 * min(len(recent), 3) * freshness, 0.25, 0.79)
+            predicted = current_average * current_weight + history_average * (1 - current_weight)
         else:
-            score = current_score if current_score is not None else history_score
-        base_score = score
+            predicted = current_average if current_average is not None else history_average
+        base_score = _coefficient_score(predicted)
         score = _adjusted_score(
             base_score,
             multiplier
@@ -356,17 +433,13 @@ def _taxi_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             * _community_multiplier(factors, district)
             * _reports_multiplier(factors, district),
         )
-
-        unique_reporters = len({row.get("user_id") for row in recent if row.get("user_id")})
         if recent:
-            confidence = min(
-                75,
-                25 + min(unique_reporters, 3) * 12 + min(len(recent), 6) * 3,
-            )
-            if history:
-                confidence = round(confidence * 0.75 + min(len(history), 10) * 1.25)
+            support = min(75, 25 + min(len(recent), 4) * 10 + min(len(history_days), 4) * 3)
+            spread = max(row[1] for row in recent) - min(row[1] for row in recent)
+            agreement = 1 - min(0.28, spread / 4.5 * 0.28)
+            confidence = round(max(10, support * (0.50 + 0.50 * freshness) * agreement))
         else:
-            confidence = min(45, 10 + len(history) * 3)
+            confidence = min(45, 10 + len(history_days) * 5)
 
         difference = (
             current_average - history_average
@@ -385,23 +458,58 @@ def _taxi_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             "score_base": base_score,
             "confidence": confidence,
             "trend": trend,
-            "sample_count": len(recent) + len(history),
+            "sample_count": len(recent) + (len(history_days) if history_average is not None else 0),
             "recent_samples": len(recent),
-            "historical_samples": len(history),
+            "historical_samples": len(history_days) if history_average is not None else 0,
             "current_coefficient": round(current_average, 2) if current_average is not None else None,
             "historical_coefficient": round(history_average, 2) if history_average is not None else None,
+            "predicted_coefficient": round(predicted, 2),
+            "recent_reporters": len(recent),
+            "historical_days": len(history_days),
+            "latest_report_minutes_ago": round(latest_age) if latest_age is not None else None,
             "metric_label": "коэффициент",
-            "horizons": _horizon_scores(score, now, "taxi"),
+            "horizons": _horizon_scores(score, now, "taxi", factors),
         })
 
-    items.sort(key=lambda item: (item["score"], item["confidence"]), reverse=True)
+    items.sort(key=lambda item: (-item["score"], -item["confidence"], item["district"]))
+    # Cold start: show a clearly labelled spatial context only when we have
+    # a positive independent event/arrival signal. Never manufacture a taxi
+    # coefficient or imply actual orders from event schedules.
+    if not items:
+        context = []
+        for district in valid_districts:
+            event_bonus = _clamp(_finite_float((factors.get("events") or {}).get(district)), 0, 0.20)
+            airport_bonus = _clamp(_finite_float((factors.get("airports") or {}).get(district)), 0, 0.15)
+            signal = min(0.25, event_bonus + airport_bonus)
+            if signal < 0.005:
+                continue
+            context.append({
+                "district": district, "score": round(signal / 0.25 * 100),
+                "confidence": 20, "sample_count": 0, "trend": "unknown",
+                "method": "taxi_context_baseline", "metric_label": "городской контекст",
+                "signals": (["Мероприятие рядом"] if event_bonus else [])
+                    + (["Прилёты рядом"] if airport_bonus else []),
+            })
+        if context:
+            context.sort(key=lambda item: (-item["score"], item["district"]))
+            return {
+                "work_type": "taxi", "title": "Городские сигналы без замеров такси",
+                "status": "baseline", "method": "taxi_context_baseline",
+                "horizon_minutes": None, "horizon_supported": False,
+                "note": "Замеров такси нет. Показаны только подтверждённые расписания "
+                        "мероприятий или прилётов и относительная сила их косвенного влияния. "
+                        "Это не коэффициенты, не спрос на заказы и не гарантия заработка.",
+                "empty_message": "Нет подтверждённых городских сигналов.",
+                "items": context[:7], "after_delivery_candidates": [],
+            }
     status = (
         "insufficient_data" if not items
         else "available" if sum(item["sample_count"] for item in items) >= 5
+        and max(item["confidence"] for item in items) >= 45
         else "limited"
     )
     weather_suffix = (
-        f" Погода учтена: {weather_label}."
+        f" Погода на горизонте часа: {weather_label}."
         if weather_label
         else " Погода сейчас недоступна, оценка без неё."
     )
@@ -413,7 +521,10 @@ def _taxi_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
         "note": (
             "Оценка учитывает свежие коэффициенты (за 2 часа), похожий день и "
             "час за последние 30 дней, погоду и сообщения водителей о пробках и "
-            "спросе. Балл 0–100 — сравнительный ориентир, а не число заказов. "
+            "спросе. Один водитель — один свежий замер по району; свежесть "
+            "и независимость наблюдений влияют на вес и уверенность. "
+            "Балл 0–100 — сравнительный ориентир, не число заказов; уверенность "
+            "отражает качество наблюдений, не доказанную вероятность. "
             "Пока не учитываются реальное число машин на линии и расстояние от "
             "вашей точки." + weather_suffix + _traffic_suffix(factors)
         ),
@@ -469,7 +580,9 @@ def _baseline_items(
     if not scores:
         return []
     excluded = skip or set()
-    multiplier, _ = _weather_multiplier(factors, "courier")
+    multiplier, _ = _weather_multiplier(
+        factors, "courier", at=now + timedelta(minutes=60), reference=now
+    )
     items = []
     for district, index in scores.items():
         if district in excluded:
@@ -495,10 +608,10 @@ def _baseline_items(
             "poi_index": index,
             "metric_label": "плотность заведений",
             "signals": _courier_item_signals(
-                factors, district, "poi_baseline"
+                factors, district, "poi_baseline", now
             ),
             "method": "poi_baseline",
-            "horizons": _horizon_scores(score, now, "courier"),
+            "horizons": _horizon_scores(score, now, "courier", factors),
         })
     items.sort(key=lambda item: (item["score"], item["confidence"]), reverse=True)
     return items
@@ -517,9 +630,11 @@ def _courier_poi_baseline(
     items = _baseline_items(factors, now)
     if not items:
         return None
-    _, weather_label = _weather_multiplier(factors, "courier")
+    _, weather_label = _weather_multiplier(
+        factors, "courier", at=now + timedelta(minutes=60), reference=now
+    )
     weather_suffix = (
-        f" Погода учтена: {weather_label}."
+        f" Погода на горизонте часа: {weather_label}."
         if weather_label
         else " Погода сейчас недоступна."
     )
@@ -543,7 +658,9 @@ def _courier_poi_baseline(
 
 
 def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
-    multiplier, weather_label = _weather_multiplier(factors, "courier")
+    multiplier, weather_label = _weather_multiplier(
+        factors, "courier", at=now + timedelta(minutes=60), reference=now
+    )
     valid_districts = set(config.MOSCOW_DISTRICTS)
     recent_since = now - timedelta(days=COURIER_RECENT_DAYS)
     history_since = now - timedelta(days=COURIER_HISTORY_DAYS)
@@ -576,6 +693,7 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
     def period_totals():
         return {
             "income": 0.0,
+            "depreciation": 0.0,
             "hours": 0.0,
             "shifts": 0,
             "days": set(),
@@ -588,6 +706,7 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
     def district_totals():
         return {
             "income": 0.0,
+            "depreciation": 0.0,
             "hours": 0.0,
             "shifts": 0,
             "days": set(),
@@ -619,7 +738,10 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
                 - float(shift.get("charging_cost") or 0)
                 - float(shift.get("connectivity_cost") or 0)
             )
-        except (TypeError, ValueError):
+            depreciation = float(shift.get("depreciation_cost") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not all(math.isfinite(value) for value in (hours, income, depreciation)):
             continue
         start_time = _parse_timestamp(shift.get("started_at"))
         work_date = _parse_timestamp(shift.get("work_date"))
@@ -644,11 +766,13 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             continue
         total = totals_by_district[district]
         total["income"] += income
+        total["depreciation"] += depreciation
         total["hours"] += hours
         total["shifts"] += 1
         total["days"].add(timestamp.date())
         period = total["recent"] if timestamp >= recent_since else total["historical"]
         period["income"] += income
+        period["depreciation"] += depreciation
         period["hours"] += hours
         period["shifts"] += 1
         period["days"].add(timestamp.date())
@@ -661,7 +785,7 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             orders_count_known = has_orders_field
         try:
             orders_count = int(shift.get("orders_count") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             orders_count = -1
         if orders_count_known and orders_count >= 0:
             for aggregate in (total, period):
@@ -679,6 +803,7 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             ):
                 timed = timed_totals_by_district[district]
                 timed["income"] += income
+                timed["depreciation"] += depreciation
                 timed["hours"] += hours
                 timed["shifts"] += 1
                 timed["days"].add(start_time.date())
@@ -799,8 +924,61 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
         for district in ranking_totals
         if district in rates
     }
-    minimum_rate = min(comparison_rates.values())
-    maximum_rate = max(comparison_rates.values())
+    def metric_evidence(total):
+        if use_order_rate:
+            hours = total["order_hours"]
+            count = total["order_shifts"]
+            days = total["order_days"]
+            value = total["orders"] / hours if hours > 0 else None
+        else:
+            hours = total["hours"]
+            count = total["shifts"]
+            days = total["days"]
+            value = total["income"] / hours if hours > 0 else None
+        return value, hours, count, len(days)
+
+    def reliable(total):
+        value, hours, count, days = metric_evidence(total)
+        return value is not None and hours >= 3 and count >= 3 and days >= 2
+
+    comparison_totals = {}
+    for district in comparison_rates:
+        recent = totals_by_district[district]["recent"]
+        comparison_totals[district] = (
+            recent if not time_match_supported and metric_evidence(recent)[0] is not None
+            else ranking_totals[district]
+        )
+
+    stable_rates = {
+        district: metric_evidence(total)[0]
+        for district, total in comparison_totals.items() if reliable(total)
+    }
+    ranking_rates = {}
+    ranking_basis = {}
+    for district, raw_rate in comparison_rates.items():
+        selected = comparison_totals[district]
+        _, hours, count, days = metric_evidence(selected)
+        prior = None
+        basis = "observed"
+        if not reliable(selected):
+            older = totals_by_district[district]["historical"]
+            if reliable(older):
+                prior = metric_evidence(older)[0]
+                basis = "district_history"
+            elif stable_rates:
+                prior = median(stable_rates.values())
+                basis = "personal_history"
+        if prior is not None:
+            # Prior weight is stated and fixed for cold-start stabilization;
+            # it can later be calibrated with chronological holdout data.
+            weight = (hours / (hours + 12.0)) * min(1.0, days / 2)
+            ranking_rates[district] = prior + (raw_rate - prior) * weight
+        else:
+            ranking_rates[district] = raw_rate
+        ranking_basis[district] = basis
+
+    minimum_rate = min(ranking_rates.values())
+    maximum_rate = max(ranking_rates.values())
     items = []
     for district, rate in comparison_rates.items():
         total = ranking_totals[district]
@@ -859,10 +1037,11 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             else "steady" if change is not None
             else "unknown"
         )
-        base_score = (
-            50 if maximum_rate == minimum_rate
-            else round((rate - minimum_rate) / (maximum_rate - minimum_rate) * 100)
-        )
+        # Small differences are not evidence of an extreme 0 vs 100 gap.
+        midpoint = (minimum_rate + maximum_rate) / 2
+        min_span = max(0.5 if use_order_rate else 25.0, abs(midpoint) * 0.15)
+        span = max(maximum_rate - minimum_rate, min_span)
+        base_score = round(_clamp(50 + (ranking_rates[district] - midpoint) / span * 100, 0, 100))
         score = _adjusted_score(
             base_score,
             multiplier
@@ -871,24 +1050,30 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             * _community_multiplier(factors, district)
             * _reports_multiplier(factors, district),
         )
+        comparison_total = (
+            recent_total if rate_period == "recent_45" else total
+        )
         net_income_per_hour = (
-            rate
-            if not use_order_rate
-            else total["income"] / total["hours"]
-            if total["hours"] > 0
-            else None
+            comparison_total["income"] / comparison_total["hours"]
+            if comparison_total["hours"] > 0 else None
+        )
+        economic_profit_per_hour = (
+            (comparison_total["income"] - comparison_total["depreciation"])
+            / comparison_total["hours"] if comparison_total["hours"] > 0 else None
         )
         orders_per_hour = (
-            rate
-            if use_order_rate
-            else total["orders"] / total["order_hours"]
-            if total["order_hours"] > 0
-            else None
+            comparison_total["orders"] / comparison_total["order_hours"]
+            if comparison_total["order_hours"] > 0 else None
         )
-        confidence = min(
-            95,
-            20 + min(sample_count, 4) * 15 + min(len(sample_days), 5) * 5,
-        )
+        # Confidence reflects the observations actually used by the selected
+        # period, not shifts discarded by the recent/similar-time filter.
+        selected_count = comparison_total["order_shifts"] if use_order_rate else comparison_total["shifts"]
+        selected_days = comparison_total["order_days"] if use_order_rate else comparison_total["days"]
+        selected_hours = comparison_total["order_hours"] if use_order_rate else comparison_total["hours"]
+        freshness_weight = 0.75 if rate_period == "history_90" else 1.0
+        transport_weight = 0.85 if transport_basis in {"unspecified", "all"} else 1.0
+        confidence = round(min(85, 15 + min(selected_count, 5) * 9 + min(len(selected_days), 5) * 4
+            + min(selected_hours, 20) / 20 * 5) * freshness_weight * transport_weight)
         items.append({
             "district": district,
             "score": score,
@@ -896,6 +1081,8 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             "confidence": confidence,
             "trend": trend,
             "sample_count": sample_count,
+            "effective_sample_count": selected_count,
+            "effective_sample_days": len(selected_days),
             "recent_samples": recent_samples,
             "historical_samples": historical_samples,
             "metric_type": (
@@ -904,9 +1091,11 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             "signals": _courier_item_signals(
                 factors,
                 district,
-                "orders_per_hour" if use_order_rate else "net_income_per_hour",
+                "orders_per_hour" if use_order_rate else "net_income_per_hour", now
             ),
             "rate_period": rate_period,
+            "ranking_rate": round(ranking_rates[district], 2),
+            "ranking_basis": ranking_basis[district],
             "metric_label": "заказов/ч" if use_order_rate else "чистый доход/ч",
             "orders_per_hour": (
                 round(orders_per_hour, 2) if orders_per_hour is not None else None
@@ -923,13 +1112,16 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
                 round(net_income_per_hour, 2)
                 if net_income_per_hour is not None else None
             ),
+            "economic_profit_per_hour": (
+                round(economic_profit_per_hour, 2) if economic_profit_per_hour is not None else None
+            ),
             "historical_net_income_per_hour": (
                 round(
                     historical_total["income"] / historical_total["hours"], 2
                 )
                 if historical_total["hours"] > 0 else None
             ),
-            "horizons": _horizon_scores(score, now, "courier"),
+            "horizons": _horizon_scores(score, now, "courier", factors),
         })
 
     # Одна-две смены не должны скрывать остальные районы: дополняем список
@@ -973,7 +1165,7 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
         "использована вся доступная история."
     )
     weather_suffix = (
-        f" Погода учтена: {weather_label}."
+        f" Погода на горизонте часа: {weather_label}."
         if weather_label
         else " Погода сейчас недоступна."
     )
@@ -999,8 +1191,12 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
         "status": "available" if total_shifts >= 3 else "limited",
         "note": (
             f"Балл сравнивает районы по данным смен за последние 90 дней. {metric_note} "
-            "Динамика сравнивает последние 45 дней с предыдущими 45. Учтены погода "
-            "и сообщения курьеров об обстановке."
+            "Динамика сравнивает последние 45 дней с предыдущими 45. "
+            "При редких сменах рейтинг сглаживается по доступной личной истории, "
+            "а фактический показатель остаётся отдельно. "
+            "Уверенность показывает достаточность данных, не вероятность. "
+            "Чистый доход показан отдельно от прибыли с учётом амортизации. "
+            "Учтены погода и сообщения курьеров об обстановке."
             + transport_suffix + time_suffix + weather_suffix + blend_suffix
             + _traffic_suffix(factors)
         ),
@@ -1016,7 +1212,7 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             }
             for item in items
             if item.get("method") != "poi_baseline"
-            and int(item.get("sample_count") or 0) >= 3
+            and int(item.get("effective_sample_count") or 0) >= 3
             and int(item.get("confidence") or 0) >= 50
         ],
         "items": items[:7],
@@ -1036,7 +1232,9 @@ def build_forecast(
     """
     if work_type not in {"taxi", "courier"}:
         raise ValueError("Unsupported work type")
-    generated_at = now or config.get_moscow_time()
+    generated_at = _parse_timestamp(now) if now is not None else config.get_moscow_time()
+    if generated_at is None:
+        raise ValueError("Invalid forecast timestamp")
     factors = factors or {}
     result = (
         _taxi_forecast(inputs, generated_at, factors)

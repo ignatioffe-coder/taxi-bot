@@ -1,6 +1,7 @@
 """Telegram Mini App HTTP endpoints and Telegram initData verification."""
 
 import asyncio
+import html
 import hashlib
 import hmac
 import json
@@ -18,6 +19,7 @@ from aiohttp import web
 import config
 import crowd_signals
 import database
+import legal_documents
 import demand_forecasting
 import external_factors
 import heatmap
@@ -113,13 +115,6 @@ async def _require_feature(user: dict, feature: str) -> dict:
 
 async def _onboarded_user(request: web.Request) -> dict:
     user = _authenticated_user(request)
-    await asyncio.to_thread(
-        database.add_user,
-        user["id"],
-        user.get("username", ""),
-        user.get("first_name", ""),
-        user.get("last_name", ""),
-    )
     if not await asyncio.to_thread(database.is_user_onboarded, user["id"]):
         raise web.HTTPForbidden(text="Complete your profile before using MOVENTA")
     access = await asyncio.to_thread(database.get_subscription_access, user["id"])
@@ -157,7 +152,7 @@ async def api_rate_limit_middleware(
             headers={"Retry-After": str(retry_after)},
         )
     response = await handler(request)
-    if response.status < 400:
+    if response.status < 400 and request.path != "/api/privacy/delete":
         await asyncio.to_thread(database.record_user_activity, user["id"])
     return response
 
@@ -226,6 +221,60 @@ def _recommendations() -> list[dict]:
                 "reliability": min(round(len(coefficients) * 10), 100),
             })
     return sorted(result, key=lambda item: item["avg_coefficient"], reverse=True)[:7]
+
+
+async def legal_document(request: web.Request) -> web.Response:
+    name = request.match_info["document"]
+    if name not in legal_documents.DOCUMENTS:
+        raise web.HTTPNotFound()
+    document = await asyncio.to_thread(legal_documents.load_document, name)
+    headers = {"Cache-Control": "no-store"}
+    if document is None:
+        return web.Response(status=503, text="Документ пока недоступен.", headers=headers)
+    title = html.escape(document["title"])
+    version = html.escape(document["version"])
+    effective_date = html.escape(document["effective_date"])
+    body = html.escape(document["text"])
+    return web.Response(
+        text=f'<!doctype html><html lang="ru"><meta charset="utf-8">'
+             f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+             f'<title>{title}</title><h1>{title}</h1><p>Версия {version} · {effective_date}</p>'
+             f'<div style="white-space: pre-wrap">{body}</div></html>',
+        content_type="text/html", headers=headers,
+    )
+
+
+async def privacy_consents(request: web.Request) -> web.Response:
+    user = _authenticated_user(request)
+    if request.method == "GET":
+        result = {}
+        for name in (*legal_documents.OPTIONAL_CONSENTS, "terms"):
+            document = await asyncio.to_thread(legal_documents.load_document, name)
+            version = document["version"] if document else None
+            result[name] = {
+                "version": version,
+                "accepted": bool(version and await asyncio.to_thread(
+                    database.get_consent, user["id"], name, version
+                )),
+            }
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest()
+    name, action = payload.get("document"), payload.get("action")
+    if name not in (*legal_documents.OPTIONAL_CONSENTS, "terms") or action not in ("accepted", "revoked"):
+        raise web.HTTPBadRequest()
+    document = await asyncio.to_thread(legal_documents.load_document, name)
+    if not document or document["version"] != payload.get("version"):
+        raise web.HTTPConflict(text="Document version has changed or is unavailable")
+    await asyncio.to_thread(database.save_consent, user["id"], name, document["version"], action)
+    return web.json_response({"ok": True})
+
+
+async def recommendation_open(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    await asyncio.to_thread(database.record_recommendation_open, user["id"])
+    return web.json_response({"ok": True})
 
 
 async def index(_request: web.Request) -> web.FileResponse:
@@ -905,6 +954,36 @@ async def get_work_orders(request: web.Request) -> web.Response:
     return web.json_response({"orders": orders, "summary": summary})
 
 
+async def reconcile_order(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    order_id = int(request.match_info["order_id"])
+    order = await asyncio.to_thread(database.get_work_order, user["id"], order_id)
+    if order is None:
+        raise web.HTTPNotFound()
+    if request.method == "GET":
+        shifts = await asyncio.to_thread(database.order_reconciliation_shifts, user["id"], order_id)
+        return web.json_response({"shifts": shifts})
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest()
+    if set(payload) == {"cash_cost_kopeks"}:
+        valid = await asyncio.to_thread(
+            database.set_work_order_cash_cost, user["id"], order_id, payload["cash_cost_kopeks"]
+        )
+        if not valid:
+            raise web.HTTPBadRequest(text="Enter costs as integer kopeks or null")
+        return web.json_response({"ok": True})
+    shift_id = payload.get("shift_id")
+    if shift_id is not None and type(shift_id) is not int:
+        raise web.HTTPBadRequest()
+    ok = await asyncio.to_thread(
+        database.reconcile_work_order, user["id"], order_id, payload.get("mode"), shift_id
+    )
+    if not ok:
+        raise web.HTTPBadRequest(text="Choose an owned shift or additional income")
+    return web.json_response({"ok": True})
+
+
 async def get_work_orders_summary(request: web.Request) -> web.Response:
     user = await _onboarded_user(request)
     work_type = request.query.get("work_type")
@@ -1030,13 +1109,6 @@ def _profile_response(
 
 async def get_profile(request: web.Request) -> web.Response:
     user = _authenticated_user(request)
-    await asyncio.to_thread(
-        database.add_user,
-        user["id"],
-        user.get("username", ""),
-        user.get("first_name", ""),
-        user.get("last_name", ""),
-    )
     requested_work_type = request.query.get("work_type")
     work_type = requested_work_type
     if work_type is None:
@@ -1054,6 +1126,8 @@ async def get_profile(request: web.Request) -> web.Response:
         user["id"],
         work_type,
     )
+    if not profile:
+        profile = {"work_type": "taxi", "reminders_enabled": True}
     subscription_access = None
     if profile.get("onboarding_complete") and profile.get("preferred_name"):
         subscription_access = await asyncio.to_thread(
@@ -2446,7 +2520,13 @@ def create_app() -> web.Application:
     app.router.add_post("/api/coefficients", submit_coefficient)
     app.router.add_post("/api/shifts", submit_shift)
     app.router.add_get("/api/orders", get_work_orders)
+    app.router.add_get("/legal/{document}", legal_document)
+    app.router.add_get("/api/privacy/consents", privacy_consents)
+    app.router.add_post("/api/privacy/consents", privacy_consents)
+    app.router.add_post("/api/activity/recommendation", recommendation_open)
     app.router.add_get("/api/orders/summary", get_work_orders_summary)
+    app.router.add_get(r"/api/orders/{order_id:\d+}/reconcile", reconcile_order)
+    app.router.add_post(r"/api/orders/{order_id:\d+}/reconcile", reconcile_order)
     app.router.add_get("/api/shifts/active", get_active_shift)
     app.router.add_post("/api/shifts/start", start_active_shift)
     app.router.add_post("/api/shifts/{shift_id}/active", update_active_shift)

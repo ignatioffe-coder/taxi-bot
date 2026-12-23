@@ -8,7 +8,7 @@ import notifications
 
 
 def forecast_with(items):
-    return {"items": items}
+    return {"status": "available", "items": [{"confidence": 65, **item} for item in items]}
 
 
 class QuietHoursTests(unittest.TestCase):

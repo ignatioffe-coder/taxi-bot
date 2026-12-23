@@ -1,5 +1,5 @@
 {
-  "comment": "Ручной снимок публичных карточек афиши, не автоматический сбор. attendance — модельная оценка, а не продажи билетов; диапазон, основание и уровень уверенности указаны отдельно. Время — московское; если end отсутствует, прогноз использует стандартную длительность 3 часа. Координаты взяты из OpenStreetMap (ODbL): Urban размещён по центру комплекса Дизайн-завода, VK Stadium — по точке площадки. Источники: https://www.openstreetmap.org/relation/3888544 и https://www.openstreetmap.org/node/4938488922. © OpenStreetMap contributors.",
+  "comment": "Ручной снимок публичных карточек афиши, не автоматический сбор. attendance — модельная оценка, а не продажи билетов; диапазон, основание и уровень уверенности указаны отдельно. Время — московское; если end отсутствует, прогноз использует стандартную длительность 3 часа. Координаты взяты из OpenStreetMap (ODbL): Urban размещён по центру комплекса Дизайн-завода, VK Stadium — по точке площадки. Источники: https://www.openstreetmap.org/relation/3888544 и https://www.openstreetmap.org/node/4938488922. © OpenStreetMap contributors. Добавлены расписания 24–25 декабря, проверенные 23.12.2026. Координаты новых площадок по источникам в каждой записи; оценки посещаемости не являются подтверждёнными продажами.",
   "events": [
     {
       "title": "Lascala",
@@ -221,6 +221,91 @@
       "venue_source_url": "https://afisha.yandex.ru/moscow/concert/places/vk-stadium",
       "location_source_url": "https://www.openstreetmap.org/node/4938488922",
       "source_checked_at": "2026-11-14"
+    },
+    {
+      "title": "Владимир Спиваков. Рождественский концерт",
+      "category": "concert",
+      "venue": "Московский международный Дом музыки, зал им. Светланова",
+      "lat": 55.733199,
+      "lon": 37.646435,
+      "start": "2026-12-24T19:00:00+03:00",
+      "attendance": 1400,
+      "attendance_min": 0,
+      "attendance_max": 1755,
+      "attendance_confidence": "low",
+      "attendance_basis": "Афиша отмечает, что билеты проданы; модельный сценарий 80% вместимости, фактическая посещаемость неизвестна. Верхняя граница — вместимость зала, не прогноз продаж. Длительность по стандартной модели 3 часа, если точное окончание не подтверждено.",
+      "source_url": "https://www.mmdm.ru/event/vladimir-spivakov-rozhdestvenskij-koncert?event_pk=7496",
+      "venue_source_url": "https://www.mmdm.ru/hall/532304",
+      "location_source_url": "https://archi.ru/projects/russia/5289/moskovskii-mezhdunarodnyi-dom-muzyki",
+      "source_checked_at": "2026-12-23"
+    },
+    {
+      "title": "Рождественская ночь. Вальсы и польки Штраусов",
+      "category": "concert",
+      "venue": "Московский международный Дом музыки, зал им. Светланова",
+      "lat": 55.733199,
+      "lon": 37.646435,
+      "start": "2026-12-24T22:30:00+03:00",
+      "attendance": 800,
+      "attendance_min": 0,
+      "attendance_max": 1755,
+      "attendance_confidence": "low",
+      "attendance_basis": "Модельный сценарий около 46% вместимости; продажи и фактическая посещаемость неизвестны. Верхняя граница — вместимость зала, не прогноз продаж. Длительность по стандартной модели 3 часа, если точное окончание не подтверждено.",
+      "source_url": "https://www.mmdm.ru/afisha/",
+      "venue_source_url": "https://www.mmdm.ru/hall/532304",
+      "location_source_url": "https://archi.ru/projects/russia/5289/moskovskii-mezhdunarodnyi-dom-muzyki",
+      "source_checked_at": "2026-12-23"
+    },
+    {
+      "title": "Christmas. Гранд Орган Гала",
+      "category": "concert",
+      "venue": "Московский международный Дом музыки, зал им. Светланова",
+      "lat": 55.733199,
+      "lon": 37.646435,
+      "start": "2026-12-25T19:00:00+03:00",
+      "attendance": 1400,
+      "attendance_min": 0,
+      "attendance_max": 1755,
+      "attendance_confidence": "low",
+      "attendance_basis": "Афиша отмечает, что билеты проданы; модельный сценарий 80% вместимости, фактическая посещаемость неизвестна. Верхняя граница — вместимость зала, не прогноз продаж. Длительность по стандартной модели 3 часа, если точное окончание не подтверждено.",
+      "source_url": "https://www.mmdm.ru/afisha/",
+      "venue_source_url": "https://www.mmdm.ru/hall/532304",
+      "location_source_url": "https://archi.ru/projects/russia/5289/moskovskii-mezhdunarodnyi-dom-muzyki",
+      "source_checked_at": "2026-12-23"
+    },
+    {
+      "title": "Ночное органное шоу Rock Night Mystery",
+      "category": "concert",
+      "venue": "Московский международный Дом музыки, зал им. Светланова",
+      "lat": 55.733199,
+      "lon": 37.646435,
+      "start": "2026-12-25T22:30:00+03:00",
+      "attendance": 800,
+      "attendance_min": 0,
+      "attendance_max": 1755,
+      "attendance_confidence": "low",
+      "attendance_basis": "Модельный сценарий около 46% вместимости; продажи и фактическая посещаемость неизвестны. Верхняя граница — вместимость зала, не прогноз продаж. Длительность по стандартной модели 3 часа, если точное окончание не подтверждено.",
+      "source_url": "https://www.mmdm.ru/afisha/",
+      "venue_source_url": "https://www.mmdm.ru/hall/532304",
+      "location_source_url": "https://archi.ru/projects/russia/5289/moskovskii-mezhdunarodnyi-dom-muzyki",
+      "source_checked_at": "2026-12-23"
+    },
+    {
+      "title": "Новогодние ёлочные представления",
+      "category": "family",
+      "venue": "Государственный Кремлёвский Дворец, Большой зал",
+      "lat": 55.7514,
+      "lon": 37.6157,
+      "start": "2026-12-25T14:00:00+03:00",
+      "attendance": 2500,
+      "attendance_min": 0,
+      "attendance_max": 6000,
+      "attendance_confidence": "low",
+      "attendance_basis": "Модельный сценарий около 42% вместимости Большого зала. Продажи, явка и доля посетителей на такси неизвестны. При отсутствии точного времени окончания применяется стандартная модель.",
+      "source_url": "https://www.kremlinpalace.org/events/novogodnie-elochnye-predstavleniya-242",
+      "venue_source_url": "https://www.kremlinpalace.org/capabilities",
+      "location_source_url": "https://mapcarta.com/26259090",
+      "source_checked_at": "2026-12-23"
     }
   ]
 }

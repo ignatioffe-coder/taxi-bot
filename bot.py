@@ -1,6 +1,7 @@
 """Telegram launcher for the MOVENTA Mini App."""
 
 import asyncio
+import json
 import logging
 import os
 from datetime import timezone
@@ -18,6 +19,7 @@ from aiogram.types import (
 
 import config
 import database
+import legal_documents
 import notifications
 import screenshot_orders
 import subscriptions
@@ -59,16 +61,17 @@ async def cmd_start(message: types.Message):
     if user:
         database.add_user(
             user.id,
-            user.username or "",
-            user.first_name or "",
-            user.last_name or "",
+            "",
+            "",
+            "",
         )
 
     await send_app_launcher(
         message,
         "🚕 MOVENTA — приложение для водителей такси и курьеров.\n\n"
         "Записывай смены, доходы и расходы, следи за прибылью "
-        "и находи спрос по районам Москвы.",
+        "и находи спрос по районам Москвы.\n\n"
+        f"Политика конфиденциальности: {config.WEBAPP_URL}/legal/privacy",
     )
 
 
@@ -95,7 +98,51 @@ async def cmd_help(message: types.Message):
 
 @dp.message(Command("terms"))
 async def cmd_terms(message: types.Message):
-    await message.answer(subscriptions.TERMS_TEXT_RU)
+    await message.answer(
+        f"Пользовательское соглашение: {config.WEBAPP_URL}/legal/terms\n\n"
+        + subscriptions.TERMS_TEXT_RU
+    )
+
+
+@dp.message(Command("privacy"))
+async def cmd_privacy(message: types.Message):
+    await send_app_launcher(
+        message, f"Политика конфиденциальности: {config.WEBAPP_URL}/legal/privacy\n"
+        "Документы, согласия и экспорт доступны в профиле."
+    )
+
+
+@dp.message(Command("support"))
+async def cmd_support(message: types.Message):
+    contact = config.GENERAL_SUPPORT_URL
+    await message.answer(
+        f"Общие вопросы, ошибки приложения и запросы по данным: {contact}"
+        if contact else "Контакт общей поддержки пока недоступен. Вопросы по оплате — /paysupport."
+    )
+
+
+@dp.message(Command("delete"))
+async def cmd_delete(message: types.Message):
+    await send_app_launcher(
+        message, "Открой «Профиль → Мои данные → Удалить данные». "
+        "Для отдельного запроса по данным используй /support."
+    )
+
+
+@dp.message(Command("ocr"))
+async def cmd_ocr(message: types.Message):
+    await send_app_launcher(
+        message,
+        "Перед отправкой скриншота закрой имена, телефоны, точные адреса и номер заказа. "
+        "Согласие на OCR можно дать в разделе «Профиль → Мои данные». "
+        "Для ручного ввода выручки используй отчёт смены."
+    )
+
+
+async def _has_ocr_consent(user_id: int) -> bool:
+    doc = await asyncio.to_thread(legal_documents.load_document, "ocr")
+    return bool(doc and await asyncio.to_thread(database.get_consent, user_id, "ocr", doc["version"]))
+
 
 
 @dp.message(Command("paysupport"))
@@ -155,12 +202,17 @@ def _order_confirmation_text(parsed: dict) -> str:
         lines.append(f"Расстояние: {parsed['distance_km']:g} км")
     if parsed.get("weight_kg") is not None:
         lines.append(f"Вес: {parsed['weight_kg']:g} кг")
+    field_confidence = parsed.get("field_confidence", {})
+    if isinstance(field_confidence, str):
+        field_confidence = json.loads(field_confidence)
+    estimated = field_confidence.get("base_level_bonus_amount_kopeks") == 0.5
     if parsed.get("base_level_bonus_amount_kopeks") is not None:
         base_text = _ruble_text(parsed["base_level_bonus_amount_kopeks"])
         percent = parsed.get("base_level_bonus_percent")
         level = parsed.get("user_level_at_order")
         lines.append(
             f"Базовая доплата"
+            + (" (оценка)" if estimated else "")
             + (f" · {level}" if level else "")
             + f": {base_text}"
             + (f" ({percent:g}%)" if percent is not None else "")
@@ -169,7 +221,7 @@ def _order_confirmation_text(parsed: dict) -> str:
         demand_text = _ruble_text(parsed["high_demand_bonus_amount_kopeks"])
         percent = parsed.get("high_demand_bonus_percent")
         lines.append(
-            f"Повышенный спрос: {demand_text}"
+            f"Повышенный спрос{' (оценка)' if estimated else ''}: {demand_text}"
             + (f" ({percent:g}%)" if percent is not None else "")
         )
     elif parsed.get("unidentified_bonus_amount_kopeks") is not None:
@@ -186,7 +238,7 @@ def _order_confirmation_text(parsed: dict) -> str:
         )
     distance = parsed.get("distance_km")
     gross_kopeks = parsed.get("gross_payment_amount_kopeks")
-    confidence = float(parsed.get("confidence") or 0)
+    confidence = float(parsed.get("confidence") or parsed.get("recognition_confidence") or 0)
     if distance and gross_kopeks:
         rubles_per_km = gross_kopeks / 100 / distance
         lines.append(f"Ориентир: {rubles_per_km:.0f} ₽/км до учёта расходов")
@@ -206,16 +258,23 @@ async def handle_work_order_confirmation(callback: types.CallbackQuery):
         return
     user_id = callback.from_user.id
     if callback.data.startswith("order_confirm:"):
+        if not await _has_ocr_consent(user_id):
+            await callback.answer("Проверь согласие на OCR в разделе «Мои данные»", show_alert=True)
+            return
         candidate_id = int(callback.data.split(":", 1)[1])
         result = await asyncio.to_thread(
             database.confirm_work_order_candidate,
             candidate_id,
             user_id,
+            confirmed_completed=True,
         )
         if result["saved"]:
             await callback.answer("Заказ подтверждён")
             await callback.message.edit_text(
-                _order_confirmation_text(result["order"]),
+                _order_confirmation_text(result["order"]) + (
+                    "\n\nСумма пока исключена из общей выручки. Открой «Заказы» и укажи, входит ли она в записанную смену."
+                    if result["order"]["accounting_status"] == "needs_reconciliation" else ""
+                ),
             )
         elif result["reason"] == "duplicate":
             await callback.answer("Заказ уже добавлен")
@@ -280,12 +339,9 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     user = message.from_user
     if user is None:
         return
-    database.add_user(
-        user.id,
-        user.username or "",
-        user.first_name or "",
-        user.last_name or "",
-    )
+    if not await _has_ocr_consent(user.id):
+        await cmd_ocr(message)
+        return
     if any(
         photo.file_size and photo.file_size > 20 * 1024 * 1024
         for item in messages
@@ -394,6 +450,8 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     if uploaded_at.tzinfo is None:
         uploaded_at = uploaded_at.replace(tzinfo=timezone.utc)
     uploaded_at = uploaded_at.astimezone(config.MOSCOW_TZ).replace(tzinfo=None)
+    if not await _has_ocr_consent(user.id):
+        return
     candidate = await asyncio.to_thread(
         database.create_work_order_candidate,
         user.id,
@@ -403,27 +461,10 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
         message.message_id,
         uploaded_at.strftime("%Y-%m-%d %H:%M:%S"),
     )
-    if parsed["confidence"] >= 0.85:
-        result = await asyncio.to_thread(
-            database.confirm_work_order_candidate,
-            candidate["candidate_id"],
-            user.id,
-        )
-        if result["saved"]:
-            await message.answer(_order_confirmation_text(result["order"]))
-        elif result["reason"] == "duplicate":
-            await message.answer("Похоже, этот заказ уже добавлен в MOVENTA.")
-        else:
-            await message.answer(
-                "Не удалось уверенно распознать информацию о заказе. "
-                "Попробуй отправить более чёткий скриншот."
-            )
-        return
-
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[[
             InlineKeyboardButton(
-                text="Подтвердить",
+                text="Подтвердить выполнение",
                 callback_data=f"order_confirm:{candidate['candidate_id']}",
             ),
             InlineKeyboardButton(
@@ -438,7 +479,7 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
         "Проверь распознанные данные:",
     ).replace(
         "\nЗаказ добавлен в твою статистику MOVENTA.",
-        "\nПосле подтверждения сумма попадёт в доход дня отправки.",
+        "\nЕсли даты на скриншоте нет, для группировки используется день загрузки. Проверь, входит ли заказ в выручку смены.",
     )
     await message.answer(
         preview + "\n\nПодтверди, если распознанные показатели верны.",
@@ -625,6 +666,7 @@ async def yookassa_renewal_loop():
 
 async def main():
     database.init_db()
+    await asyncio.to_thread(database.process_order_xp)
     logger.info("База данных инициализирована")
 
     from mini_app import create_app
@@ -640,6 +682,10 @@ async def main():
         BotCommand(command="app", description="Открыть Mini App"),
         BotCommand(command="help", description="Помощь"),
         BotCommand(command="terms", description="Условия подписки"),
+        BotCommand(command="privacy", description="Мои данные и согласия"),
+        BotCommand(command="support", description="Общая поддержка"),
+        BotCommand(command="delete", description="Запрос на удаление данных"),
+        BotCommand(command="ocr", description="Как подготовить скриншот заказа"),
         BotCommand(command="paysupport", description="Помощь с оплатой"),
     ])
     await bot.delete_webhook(drop_pending_updates=False)

@@ -8,7 +8,7 @@
 <title>MOVENTA</title>
 <link href="/static/styles.css?v=200" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=200"></script>
+<script defer="" src="/static/app.js?v=203"></script>
 </head>
 <body>
 <main class="app-shell" data-active-view="overview">
@@ -343,6 +343,7 @@
     <h2 id="order-detail-title"></h2>
     <p class="muted" id="order-detail-meta"></p>
     <p class="muted" id="order-detail-route"></p>
+    <div id="order-accounting"></div>
   </article>
 </section>
 <section class="view" data-owner="diary" data-title="Мои цели" id="view-goals">
@@ -400,7 +401,7 @@
 </section>
 <section class="section-block">
 <div class="section-heading"><div><p class="eyebrow">ЭФФЕКТИВНОСТЬ</p><h2>Доход/ч по дням недели</h2></div></div>
-<p class="forecast-note">Для заказов по скриншотам учитывается сумма времени заказов; ожидание между ними не включено.</p>
+<p class="forecast-note">Время выполнения заказов показано отдельно. Рабочие часы берутся из отчётов по сменам.</p>
 <div class="weekday-efficiency" id="weekday-efficiency"></div>
 </section>
 <p class="period-comparison" id="period-comparison"></p></section>
@@ -560,6 +561,10 @@
 <details class="privacy-card" open="">
 <summary class="profile-section-summary"><span><small class="eyebrow">КОНФИДЕНЦИАЛЬНОСТЬ</small><strong>Твои данные</strong></span></summary>
 <p>Можно скачать копию или удалить данные приложения. Перед удалением активной платной подписки сначала отключи автопродление и дождись окончания оплаченного периода.</p>
+<p><a href="/legal/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> ·
+<a href="/legal/privacy" target="_blank" rel="noopener">Политика конфиденциальности</a></p>
+<div id="privacy-consents"></div>
+<p>Перед отправкой скриншота скрой имена, телефоны, адреса и номер заказа. Инструкция в боте — <code>/ocr</code>.</p>
 <div class="privacy-actions">
 <button class="text-button" id="export-data" type="button">Скачать копию</button>
 <button class="text-button danger-button" id="delete-data" type="button">Удалить данные</button>
@@ -568,7 +573,7 @@
 </details>
 </section>
 <section class="view" data-owner="profile" data-title="Помощь" id="view-support">
-<div class="card"><h2>Поддержка MOVENTA</h2><p>Напиши боту MOVENTA. Для вопросов по оплате отправь <code>/paysupport</code>.</p></div>
+<div class="card"><h2>Поддержка MOVENTA</h2><p>В боте MOVENTA отправь <code>/support</code> для общих вопросов. Для вопросов по оплате отправь <code>/paysupport</code>.</p></div>
 </section>
 <section class="view" data-owner="profile" data-protected="" data-title="Кабинет партнёра" id="view-partner">
 <section aria-label="Кабинет партнёра" class="profile-subscription-card" hidden="" id="partner-profile-card">

@@ -12,6 +12,8 @@
 import json
 import os
 
+import config
+
 from external_factors import haversine_km
 
 # Координаты и коды аэропортов Московского авиаузла
@@ -70,6 +72,8 @@ def airport_pressure(arrivals: list[dict], now, hours: int = 1) -> dict[str, flo
     """Насколько прилёты в ближайший час выше фона: 0..1 по каждому аэропорту."""
     from datetime import datetime, timedelta
 
+    if now.tzinfo is not None:
+        now = now.astimezone(config.MOSCOW_TZ).replace(tzinfo=None)
     window_end = now + timedelta(hours=hours)
     counts: dict[str, int] = {code: 0 for code in AIRPORTS}
     for arrival in arrivals:
@@ -84,7 +88,7 @@ def airport_pressure(arrivals: list[dict], now, hours: int = 1) -> dict[str, flo
         except (TypeError, ValueError):
             continue
         if moment.tzinfo is not None:
-            moment = moment.astimezone(now.tzinfo).replace(tzinfo=None) if now.tzinfo else moment.replace(tzinfo=None)
+            moment = moment.astimezone(config.MOSCOW_TZ).replace(tzinfo=None)
         if now <= moment <= window_end:
             counts[code] += 1
 

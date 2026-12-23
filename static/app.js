@@ -312,7 +312,7 @@
     if (error.status === 402) return;
     if (error.status === 401) {
       showToast(hasTelegramAuth
-        ? "Не удалось подтвердить вход. Закрой приложение и открой его заново — если не поможет, напиши в поддержку через /paysupport."
+        ? "Не удалось подтвердить вход. Закрой приложение и открой его заново — если не поможет, напиши в поддержку через /support."
         : "Telegram не передал данные. Отправь боту /start и открой Mini App кнопкой под новым сообщением.");
     } else {
       showToast(error.message || "Не удалось выполнить запрос. Попробуй ещё раз.");
@@ -378,7 +378,7 @@
     return response;
   }
 
-  function detectCurrentDistrict() {
+  async function detectCurrentDistrict() {
     $("location-context").hidden = false;
     const name = $("current-district-name");
     const status = $("current-district-status");
@@ -390,6 +390,17 @@
       return;
     }
 
+    try {
+      const consents = await (await api("/api/privacy/consents")).json();
+      if (!consents.geolocation.accepted) {
+        name.textContent = "Геолокация отключена";
+        status.textContent = "Выбери район вручную или настрой согласие в разделе «Мои данные».";
+        return;
+      }
+    } catch (error) {
+      status.textContent = "Не удалось проверить согласие. Выбери район вручную.";
+      return;
+    }
     name.textContent = "Определяем район…";
     status.textContent = "Разреши доступ к геопозиции в Telegram";
 
@@ -1247,7 +1258,12 @@
     );
     const metrics = [
       ["Пользователи", summary.total_users],
-      ["Активны за 30 дней", summary.active_30d],
+      ["DAU", summary.dau],
+      ["WAU" + (summary.tracking_coverage?.wau_complete ? "" : " · неполный период"), summary.wau],
+      ["MAU" + (summary.tracking_coverage?.mau_complete ? "" : " · неполный период"), summary.mau],
+      ["Полезные действия в 3 дня за неделю" +
+        (summary.tracking_coverage?.useful_7d_complete ? "" : " · неполный период"), summary.active_3_days_7d],
+      ["Исключено тестовых и админских аккаунтов", summary.excluded_test_admin_count],
       ["Удержание D7", formatRetention(summary.retention && summary.retention.day_7)],
       ["Удержание D30", formatRetention(summary.retention && summary.retention.day_30)],
       ["Такси", summary.taxi_profiles],
@@ -2522,15 +2538,22 @@
       };
       if (item.method === "poi_baseline") {
         note.textContent = `стартовая оценка по заведениям · уверенность ${item.confidence}%`;
+      } else if (item.method === "taxi_context_baseline") {
+        note.textContent = "только косвенный городской сигнал · замеров такси нет";
       } else {
         note.textContent = `${item.sample_count} наблюдений · уверенность ${item.confidence}% · ${trendLabels[item.trend] || trendLabels.unknown}`;
       }
       const metric = document.createElement("span");
       metric.className = "forecast-metric";
       if (item.current_coefficient !== undefined) {
-        metric.textContent = item.current_coefficient === null
+        const measured = item.current_coefficient === null
           ? `История ${item.historical_coefficient}x`
-          : `Сейчас ${item.current_coefficient}x`;
+          : `Свежие замеры ${item.current_coefficient}x`
+            + (Number.isFinite(item.latest_report_minutes_ago) ? ` · ${item.latest_report_minutes_ago} мин назад` : "");
+        metric.textContent = item.predicted_coefficient !== undefined
+          ? `${measured} · оценка ${item.predicted_coefficient}x` : measured;
+      } else if (item.method === "taxi_context_baseline") {
+        metric.textContent = "события / прилёты, не коэффициент такси";
       } else if (item.metric_label === "плотность заведений") {
         metric.textContent = "плотность кафе и магазинов";
       } else {
@@ -2544,7 +2567,15 @@
           details.push(`${item.orders_per_hour} заказов/ч`);
         }
         if (item.net_income_per_hour !== null && item.net_income_per_hour !== undefined) {
-          details.push(`${currency.format(item.net_income_per_hour)}/ч`);
+          details.push(`${currency.format(item.net_income_per_hour)}/ч чистыми`);
+        }
+        if (Number.isFinite(item.economic_profit_per_hour) && item.economic_profit_per_hour !== item.net_income_per_hour) {
+          details.push(`${currency.format(item.economic_profit_per_hour)}/ч с амортизацией`);
+        }
+        if (item.ranking_basis && item.ranking_basis !== "observed" && Number.isFinite(item.ranking_rate)) {
+          const estimate = item.metric_type === "orders_per_hour"
+            ? `${item.ranking_rate} заказов/ч` : `${currency.format(item.ranking_rate)}/ч`;
+          details.push(`сглаженная оценка: ${estimate}`);
         }
         metric.textContent = `Рейтинг по ${item.metric_label || "истории смен"} · ${periodLabel}: ${details.join(" · ")}`;
       }
@@ -2603,10 +2634,20 @@
       (a, b) => scoreFor(b, selectedHorizon) - scoreFor(a, selectedHorizon)
     );
     const best = items[0];
-    const net = Number(best.net_income_per_hour);
+    const net = Number(best.metric_type === "net_income_per_hour"
+       && best.ranking_basis && best.ranking_basis !== "observed"
+       ? best.ranking_rate : best.net_income_per_hour);
     const hasNet = Number.isFinite(net) && net > 0;
     const confidenceValue = Number(best.confidence) || 0;
     const isReliable = confidenceValue >= 45;
+    if (best.method === "taxi_context_baseline") {
+      title.textContent = "Городской ориентир: " + best.district;
+      copy.textContent = "Есть косвенный сигнал от мероприятий или прилётов. Без замеров такси не знаем спрос и реальную выгоду.";
+      income.textContent = "Нет оценки дохода";
+      confidence.textContent = "Замеров такси пока нет";
+      if (badge) badge.textContent = "КОНТЕКСТ";
+      return;
+    }
     if (!isReliable) {
       title.textContent = "Предварительный ориентир: " + best.district;
       copy.textContent = "Район лидирует, но данных пока мало. Используй это как подсказку, а не как точный прогноз.";
@@ -2620,7 +2661,7 @@
       ? "Оценка учитывает твою историю смен, расходы и доступные сигналы."
       : "Район лидирует по прогнозу. Добавь расходы и результаты смен для расчёта чистого дохода.";
     income.textContent = hasNet
-      ? currency.format(Math.round(net)) + "/ч чистыми"
+      ? currency.format(Math.round(net)) + "/ч · ориентир по истории"
       : "Высокий потенциал";
     confidence.textContent = "Уверенность · " + confidenceValue + "%";
     if (badge) badge.textContent = "MOVENTA";
@@ -2669,7 +2710,9 @@
       return;
     }
     const nearby = (forecast.after_delivery_candidates || forecast.items || [])
-      .filter((item) => item.district !== originName && districtCenters[item.district])
+      .filter((item) => item.district !== originName && districtCenters[item.district]
+        && Number(item.confidence) >= 45 && item.method !== "poi_baseline"
+        && item.method !== "taxi_context_baseline")
       .map((item) => ({
         ...item,
         straightLineKm: straightLineKm(origin, districtCenters[item.district]),
@@ -2749,13 +2792,13 @@
       column.className = "chart-day";
       const value = document.createElement("span");
       value.className = "chart-value";
-      value.textContent = day.net_income ? compactMoney(day.net_income) : "—";
+      value.textContent = day.net_income == null ? "Уточнить" : (day.net_income ? compactMoney(day.net_income) : "—");
       const track = document.createElement("div");
       track.className = "chart-track";
       const bar = document.createElement("div");
       bar.className = `chart-bar${day.net_income < 0 ? " negative" : ""}`;
       bar.style.height = `${Math.abs(day.net_income) / max * 92}px`;
-      bar.title = currency.format(day.net_income);
+      bar.title = day.net_income == null ? "Расходы не подтверждены" : currency.format(day.net_income);
       track.appendChild(bar);
       const label = document.createElement("span");
       label.className = "chart-label";
@@ -2867,11 +2910,8 @@
       const subtitle = document.createElement("span");
       subtitle.className = "shift-subtitle";
       const shiftDate = shift.work_date || shift.started_at || shift.timestamp;
-      const details = [
-        `${formatDate(shiftDate)} · ${shift.hours_worked || 0} ч${
-          screenshotOrders ? " по заказам" : ""
-        }`,
-      ];
+      const details = [formatDate(shiftDate)];
+      if (!screenshotOrders) details.push(`${shift.hours_worked || 0} ч`);
       if (screenshotOrders || workType === "courier") {
         details.push(shift.orders_count_known
           ? `${shift.orders_count || 0} заказов`
@@ -2879,15 +2919,15 @@
         if (Number(shift.distance_km) > 0) {
           details.push(`${Number(shift.distance_km).toLocaleString("ru-RU")} км`);
         }
-        details.push("чистый доход по записи");
+        details.push(screenshotOrders ? "учтённые выплаты" : "чистый доход по записи");
       }
       subtitle.textContent = details.join(" · ");
       info.append(title, subtitle);
       const money = document.createElement("div");
       money.className = "shift-money";
       const netValue = document.createElement("strong");
-      netValue.className = `shift-net ${net >= 0 ? "positive" : "negative"}`;
-      netValue.textContent = currency.format(net);
+      netValue.className = screenshotOrders ? "shift-net" : `shift-net ${net >= 0 ? "positive" : "negative"}`;
+      netValue.textContent = screenshotOrders ? "—" : currency.format(net);
       const gross = document.createElement("span");
       gross.className = "shift-gross";
       gross.textContent = `доходы ${currency.format(Number(shift.gross_income) + Number(shift.tips))}`;
@@ -3299,6 +3339,9 @@
         const parts = [];
         const orderDateTime = order.completed_at || order.started_at || order.work_date;
         if (orderDateTime) parts.push(orderDateTime.slice(0, 16).replace(" ", " · "));
+        if (order.work_date_source === "upload") parts.push("дата загрузки");
+        if (order.accounting_status === "needs_reconciliation") parts.push("уточни учёт");
+        if (order.accounting_status === "included") parts.push("в выручке смены");
         if (order.duration_minutes != null) {
           parts.push(`${order.duration_minutes} мин на заказ`);
         }
@@ -3320,6 +3363,7 @@
           $("order-detail-route").textContent = [order.origin_address, order.destination_address]
             .filter(Boolean).join(" → ");
           setView("orderresult");
+          renderOrderAccounting(order).catch(showError);
         });
         container.appendChild(row);
       });
@@ -3361,7 +3405,8 @@
       const subtitle = document.createElement("span");
       subtitle.className = "shift-subtitle";
       const unit = ["net_profit", "gross_income"].includes(goal.metric_type) ? " ₽" : "";
-      subtitle.textContent = `${goal.current_value}${unit} из ${goal.target_value}${unit} · ${goal.progress_percent}%`;
+      subtitle.textContent = `${goal.current_value}${unit} из ${goal.target_value}${unit} · ${goal.progress_percent}%`
+        + (goal.progress_incomplete ? " · часть данных требует уточнения" : "");
       info.append(title, subtitle);
       const action = document.createElement("button");
       action.type = "button";
@@ -3880,12 +3925,127 @@
     }
   });
 
+  async function renderOrderAccounting(order) {
+    const container = $("order-accounting");
+    container.replaceChildren();
+    const status = document.createElement("p");
+    status.textContent = order.accounting_status === "needs_reconciliation"
+      ? "Сумма пока исключена из общей выручки. Укажи, входит ли выплата в смену."
+      : order.accounting_status === "included"
+        ? "Выплата входит в выручку выбранной смены."
+        : "Выплата учтена отдельно. Расходы по заказу неизвестны.";
+    container.append(status);
+    const path = `/api/orders/${order.id}/reconcile`;
+    const { shifts } = await (await api(path)).json();
+    if (!container.contains(status)) return;
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", "Смена, в которую входит выплата");
+    select.add(new Option("Выбрать смену", ""));
+    shifts.forEach((shift) => {
+      select.add(new Option(`${shift.work_date} · ${currency.format(shift.gross_income)} · №${shift.id}`,
+        String(shift.id)));
+    });
+    const addButton = (label, mode) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "text-button";
+      button.textContent = label;
+      button.addEventListener("click", async () => {
+        if (mode === "included" && !select.value) return;
+        button.disabled = true;
+        try {
+          await api(path, { method: "POST", body: JSON.stringify({
+            mode, shift_id: mode === "included" ? Number(select.value) : null,
+          }) });
+          await loadDashboard();
+          status.textContent = "Учёт обновлён.";
+        } catch (error) { showError(error); }
+        finally { button.disabled = false; }
+      });
+      container.append(button);
+    };
+    if (shifts.length) {
+      container.append(select);
+      addButton("Входит в выручку смены", "included");
+    }
+    addButton("Учитывать отдельно", "additional");
+    const cost = document.createElement("input");
+    cost.type = "number";
+    cost.inputMode = "decimal";
+    cost.min = "0";
+    cost.max = "1000000";
+    cost.step = "0.01";
+    cost.placeholder = "Расходы, ₽";
+    cost.setAttribute("aria-label", "Дополнительные денежные расходы по заказу, рубли");
+    if (order.cash_cost_kopeks != null) cost.value = String(order.cash_cost_kopeks / 100);
+    const saveCost = document.createElement("button");
+    saveCost.type = "button";
+    saveCost.className = "text-button";
+    saveCost.textContent = "Сохранить расходы";
+    saveCost.addEventListener("click", async () => {
+      if (!cost.checkValidity()) return;
+      saveCost.disabled = true;
+      try {
+        const kopeks = cost.value === "" ? null : Math.round(cost.valueAsNumber * 100);
+        await api(path, { method: "POST", body: JSON.stringify({ cash_cost_kopeks: kopeks }) });
+        await loadDashboard();
+        status.textContent = kopeks == null ? "Расходы не указаны." : "Расходы сохранены.";
+      } catch (error) { showError(error); }
+      finally { saveCost.disabled = false; }
+    });
+    container.append(cost, saveCost);
+
+  }
+
+  async function renderPrivacyConsents() {
+    const container = $("privacy-consents");
+    const consents = await (await api("/api/privacy/consents")).json();
+    container.replaceChildren();
+    const labels = { terms: "Пользовательское соглашение", geolocation: "Геолокация",
+      ocr: "Распознавание скриншотов", marketing: "Рекламные сообщения" };
+    Object.entries(labels).forEach(([name, label]) => {
+      const line = document.createElement("p");
+      const link = document.createElement("a");
+      link.href = `/legal/${name}`;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = label;
+      line.append(link, " ");
+      const consent = consents[name];
+      if (!consent.version) {
+        line.append("· документ пока недоступен");
+      } else {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "text-button";
+        button.textContent = consent.accepted ? "Отозвать" : "Принять";
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          try {
+            await api("/api/privacy/consents", { method: "POST", body: JSON.stringify({
+              document: name, version: consent.version,
+              action: consent.accepted ? "revoked" : "accepted",
+            }) });
+            await renderPrivacyConsents();
+          } catch (error) { showError(error); }
+          finally { button.disabled = false; }
+        });
+        line.append(button);
+      }
+      container.append(line);
+    });
+  }
+
+  function nullableMoney(value, suffix = "") {
+    return value == null ? "—" : currency.format(value) + suffix;
+  }
+
   function renderFinancialSummary(prefix, { summary, period: selectedPeriod }) {
     const gross = summary.gross_income + summary.tips;
     const hasRecords = summary.shifts > 0;
     const hasRecordedShift = summary.recent_shifts.some(({ source }) => source !== "screenshot_orders");
-    const knowsCosts = hasRecords && (hasRecordedShift || summary.total_expenses > 0);
-    const knowsHours = hasRecordedShift && summary.hours_worked > 0;
+    const knowsCosts = hasRecords && summary.net_income != null;
+    const knowsHours = hasRecordedShift && summary.average_per_hour != null;
     $(`${prefix}-net`).textContent = knowsCosts ? currency.format(summary.net_income) : "—";
     $(`${prefix}-gross`).textContent = hasRecords || gross > 0 ? currency.format(gross) : "—";
     $(`${prefix}-expenses`).textContent = knowsCosts ? currency.format(summary.total_expenses) : "—";
@@ -3893,7 +4053,9 @@
       ? currency.format(summary.average_per_hour) : "—";
     if (prefix === "finance") {
       const captions = { day: "сегодня", week: "неделя", month: "месяц" };
-      $("finance-period-label").textContent = `Чистыми · ${captions[selectedPeriod]}`;
+      $("finance-period-label").textContent = summary.orders_needing_reconciliation
+        ? "Уточни учёт в разделе «Заказы»"
+        : summary.finance_incomplete ? "Прибыль требует уточнения" : `Чистыми · ${captions[selectedPeriod]}`;
     }
   }
 
@@ -3920,11 +4082,11 @@
     );
     $("screenshot-order-income").title = `${
       data.summary.screenshot_order_count || 0
-    } заказов учтено по дате отправки скриншотов`;
-    $("total-expenses").textContent = currency.format(data.summary.total_expenses);
+    } заказов найдено в истории скриншотов`;
+    $("total-expenses").textContent = nullableMoney(data.summary.total_expenses);
     $("hours-worked").textContent = `${data.summary.hours_worked} ч`;
-    $("economic-profit").textContent = currency.format(data.summary.economic_profit);
-    $("expenses-per-km").textContent = `${currency.format(data.summary.expenses_per_km)}/км`;
+    $("economic-profit").textContent = nullableMoney(data.summary.economic_profit);
+    $("expenses-per-km").textContent = nullableMoney(data.summary.expenses_per_km, "/км");
     $("average-check").textContent = currency.format(data.summary.average_check);
     $("average-order-duration").textContent = data.summary.orders_count
       ? `${data.summary.average_order_duration_minutes} мин`
@@ -4009,6 +4171,12 @@
 
   document.querySelectorAll(".nav-button").forEach((button) => {
     button.addEventListener("click", () => setView(button.dataset.view));
+  });
+  document.querySelector('[data-open-view="forecast"]')?.addEventListener("click", () => {
+    if (hasTelegramAuth) api("/api/activity/recommendation", { method: "POST" }).catch(() => {});
+  });
+  document.querySelector('[data-open-view="privacy"]')?.addEventListener("click", () => {
+    renderPrivacyConsents().catch(showError);
   });
   document.querySelectorAll("[data-open-view]").forEach((button) => {
     button.addEventListener("click", () => setView(button.dataset.openView));

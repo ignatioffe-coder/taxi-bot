@@ -123,6 +123,7 @@ def get_weather(force: bool = False) -> dict | None:
             )
             forecast.append({
                 "time": forecast_time.split("T")[-1][:5],
+                "valid_at": forecast_time,
                 "temperature": _hourly_value(hourly, "temperature_2m", index),
                 "precipitation_probability": _hourly_value(
                     hourly, "precipitation_probability", index
@@ -140,6 +141,7 @@ def get_weather(force: bool = False) -> dict | None:
             if len(forecast) == 3:
                 break
         value = {
+            "observed_at": current_time,
             "temperature": current.get("temperature_2m"),
             "precipitation": current.get("precipitation"),
             "wind": current.get("wind_speed_10m"),
@@ -241,6 +243,12 @@ def community_demand_impacts(now=None) -> tuple[dict[str, float], dict[str, dict
     """
     snapshot = load_community_signals()
     moment = now or config.get_moscow_time()
+    age_days = _snapshot_age_days(snapshot.get("date_to"), moment)
+    if snapshot.get("date_to") and (age_days is None or age_days < 0 or age_days >= 60):
+        return {}, {}
+    # An archived community signal is not a live observation. Preserve the
+    # existing small bound and taper it after two weeks.
+    freshness = 1.0 if age_days is None or age_days <= 14 else (60 - age_days) / 46
     hour = str(moment.hour)
     impacts: dict[str, float] = {}
     details: dict[str, dict] = {}
@@ -251,13 +259,15 @@ def community_demand_impacts(now=None) -> tuple[dict[str, float], dict[str, dict
             messages = int(row.get("messages") or 0)
         except (TypeError, ValueError):
             continue
-        if messages < 3 or abs(score) < 0.25:
+        if messages < 3 or not math.isfinite(score) or abs(score) < 0.25:
             continue
-        impact = max(-0.03, min(0.03, score * 0.03))
+        impact = max(-0.03, min(0.03, score * 0.03)) * freshness
         impacts[district] = round(impact, 4)
         details[district] = {
             "messages": messages,
             "demand_score": round(score, 3),
+            "age_days": age_days,
+            "freshness_weight": round(freshness, 3),
             "categories": row.get("categories") or {},
         }
     return impacts, details
@@ -413,7 +423,9 @@ def get_data_source_status(now: datetime | None = None) -> list[dict]:
     sources.append({
         "name": "Сигналы сообщества",
         "status": (
-            "Готов" if community_status == "available"
+            "Исторические данные устарели" if community_status == "available" and community_age is not None and community_age >= 60
+            else "Исторические данные (пониженный вес)" if community_status == "available" and community_age is not None and community_age > 14
+            else "Готов" if community_status == "available"
             else "Нет снимка" if community_status == "missing"
             else "Ошибка снимка"
         ),

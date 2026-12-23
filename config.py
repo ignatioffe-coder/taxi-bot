@@ -1,6 +1,7 @@
 """Конфигурация бота"""
 
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -37,6 +38,15 @@ YOOKASSA_RECURRING_ENABLED = os.getenv(
 
 # ID администратора (твой или брата) — для отчётов и управления
 ADMIN_IDS = [7925732814, 6965289477]
+
+ANALYTICS_TEST_IDS = tuple(
+    int(value.strip()) for value in os.getenv("ANALYTICS_TEST_IDS", "").split(",")
+    if value.strip().isdecimal()
+)
+LEGAL_DOCUMENTS_DIR = os.getenv("LEGAL_DOCUMENTS_DIR", "").strip()
+OCR_ORDER_ID_KEY = os.getenv("OCR_ORDER_ID_KEY", "").strip()
+_support_url = os.getenv("GENERAL_SUPPORT_URL", "").strip()
+GENERAL_SUPPORT_URL = _support_url if re.fullmatch(r"https://t\.me/[A-Za-z0-9_]{5,32}", _support_url) else ""
 
 # Город
 CITY = "Москва"

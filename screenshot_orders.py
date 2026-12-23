@@ -454,6 +454,7 @@ def parse_order_text(text: str) -> dict[str, Any]:
 
     return {
         "external_order_number": order_number,
+        "aggregator": "yandex_pro" if re.search(r"\bяндекс\s*про\b", lowered) else None,
         "status": status,
         "origin_address": origin_address,
         "destination_address": destination_address,
@@ -527,10 +528,10 @@ def classify_bonus_for_profile(
     })
     confidences = dict(result.get("field_confidence", {}))
     confidences.update({
-        "base_level_bonus_percent": 0.9,
-        "base_level_bonus_amount_kopeks": 0.9 if base_amount is not None else 0.0,
-        "high_demand_bonus_percent": 0.9,
-        "high_demand_bonus_amount_kopeks": 0.9 if demand_amount is not None else 0.0,
+        "base_level_bonus_percent": 0.5,
+        "base_level_bonus_amount_kopeks": 0.5 if base_amount is not None else 0.0,
+        "high_demand_bonus_percent": 0.5,
+        "high_demand_bonus_amount_kopeks": 0.5 if demand_amount is not None else 0.0,
         "unidentified_bonus_percent": 0.0,
         "unidentified_bonus_amount_kopeks": 0.0,
     })
@@ -557,6 +558,7 @@ def merge_order_parses(parsed_orders: list[dict[str, Any]]) -> dict[str, Any]:
         "status",
         "origin_address",
         "destination_address",
+        "aggregator",
         "distance_km",
         "weight_kg",
         "started_at",

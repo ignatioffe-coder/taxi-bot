@@ -122,16 +122,21 @@ def build_demand_message(
     """Короткое сообщение о перспективных районах. None, если хвастаться нечем."""
     items = forecast.get("items") or []
     watched = set(watched_districts or [])
+    # Context and cold-start ranks are not evidence of a demand increase.
+    if forecast.get("status") in {"baseline", "insufficient_data", "limited"}:
+        return None
     leaders = [
         item for item in items
         if int(item.get("score") or 0) >= MIN_SCORE
+        and int(item.get("confidence") or 0) >= 45
+        and item.get("method") not in {"poi_baseline", "taxi_context_baseline"}
         and (not watched or item.get("district") in watched)
     ]
     if not leaders:
         return None
 
     subject = "такси" if work_type == "taxi" else "доставку"
-    lines = [f"📈 Растёт спрос на {subject}"]
+    lines = [f"📈 Относительная оценка спроса на {subject}"]
     for item in leaders[:3]:
         district = item.get("district") or "район"
         score = int(item.get("score") or 0)
