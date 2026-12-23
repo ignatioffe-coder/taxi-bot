@@ -367,7 +367,7 @@
           : response.status === 429 && path.startsWith("/api/reports")
             ? "Лимит сообщений на сегодня достигнут. Попробуй позже."
           : response.status === 409 && path === "/api/privacy/delete"
-            ? "Дождись окончания оплаченного периода, прежде чем удалять данные."
+            ? "Автоматическое удаление сейчас недоступно. Можно зарегистрировать запрос на удаление в разделе «Помощь»."
           : response.status === 409 && path === "/api/subscription/cancel-renewal"
             ? "Автопродление уже отключено."
           : paymentConflict
@@ -1722,6 +1722,7 @@
       if (view === "orderlist" || financeTab === "orders") loadScreenshotOrders();
     }
     if (view === "news") loadNews().catch(showError);
+    if (view === "support") renderSupportRequests().catch(showError);
     if (view === "goals") loadDiaryGoals().catch(showError);
     window.scrollTo({ top: 0, behavior: "instant" });
     if (view !== "overview") $("page-title").focus({ preventScroll: true });
@@ -2412,6 +2413,18 @@
     return Number(value === undefined || value === null ? item.score || 0 : value);
   }
 
+  function rankingScore(item, horizon) {
+    return item.ranking_horizons?.[String(horizon)] ?? scoreFor(item, horizon);
+  }
+
+  function compareForecastItems(a, b, horizon) {
+    return Number(a.method === "poi_baseline") - Number(b.method === "poi_baseline")
+      || rankingScore(b, horizon) - rankingScore(a, horizon)
+      || (Number(b.confidence) || 0) - (Number(a.confidence) || 0)
+      || (b.score_base ?? b.score ?? 0) - (a.score_base ?? a.score ?? 0)
+      || a.district.localeCompare(b.district, "ru");
+  }
+
   function updateWeatherBadge(weather) {
     if (!weather || typeof weather.temperature !== "number") return;
     const badge = $("city-weather");
@@ -2520,7 +2533,7 @@
     }
 
     const ranked = [...items].sort(
-      (a, b) => scoreFor(b, selectedHorizon) - scoreFor(a, selectedHorizon)
+      (a, b) => compareForecastItems(a, b, selectedHorizon)
     );
     ranked.forEach((item, index) => {
       const card = document.createElement("article");
@@ -2643,7 +2656,7 @@
       return;
     }
     const items = [...forecast.items].sort(
-      (a, b) => scoreFor(b, selectedHorizon) - scoreFor(a, selectedHorizon)
+      (a, b) => compareForecastItems(a, b, selectedHorizon)
     );
     const best = items[0];
     const net = Number(best.metric_type === "net_income_per_hour"
@@ -2652,20 +2665,36 @@
     const hasNet = Number.isFinite(net) && net > 0;
     const confidenceValue = Number(best.confidence) || 0;
     const isReliable = confidenceValue >= 45;
+    const peers = items.filter((item) =>
+      (item.method === "poi_baseline") === (best.method === "poi_baseline")
+      && Math.abs(rankingScore(best, selectedHorizon) - rankingScore(item, selectedHorizon)) <= 2
+      && (Number(item.confidence) >= 45) === isReliable);
+    const names = peers.slice(0, 3).map((item) => item.district).join(", ");
     if (best.method === "taxi_context_baseline") {
-      title.textContent = "Городской ориентир: " + best.district;
-      copy.textContent = "Есть косвенный сигнал от мероприятий или прилётов. Без замеров такси не знаем спрос и реальную выгоду.";
+      title.textContent = "Городские сигналы";
+      copy.textContent = `${names}. Мероприятия или прилёты дают косвенный контекст. Замеров такси пока нет.`;
       income.textContent = "Нет оценки дохода";
-      confidence.textContent = "Замеров такси пока нет";
+      confidence.textContent = "Косвенные данные";
       if (badge) badge.textContent = "КОНТЕКСТ";
       return;
     }
-    if (!isReliable) {
-      title.textContent = "Предварительный ориентир: " + best.district;
-      copy.textContent = "Район лидирует, но данных пока мало. Используй это как подсказку, а не как точный прогноз.";
-      income.textContent = "Нужно больше данных";
-      confidence.textContent = "Низкая уверенность · " + confidenceValue + "%";
-      if (badge) badge.textContent = "ПРЕДВАРИТЕЛЬНО";
+    if (best.method === "poi_baseline") {
+      title.textContent = "Районы с потенциалом";
+      const snapshot = best.poi_snapshot_date ? ` · снимок ${best.poi_snapshot_date}` : "";
+      copy.textContent = `${names}. OpenStreetMap${snapshot}. Ориентир по заведениям, без замеров заказов и дохода.`;
+      income.textContent = "Нет оценки дохода";
+      confidence.textContent = "Косвенные данные";
+      if (badge) badge.textContent = "ОРИЕНТИР";
+      return;
+    }
+    if (!isReliable || peers.length > 1) {
+      title.textContent = peers.length > 1 ? "Районы с близкими оценками" : "Районы с потенциалом";
+      copy.textContent = !isReliable && peers.length === 1
+        ? "Данных пока недостаточно, чтобы выделить один район."
+        : `${names}. Разница в оценках мала.`;
+      income.textContent = "Сравни районы";
+      confidence.textContent = isReliable ? "Близкие оценки" : "Мало данных";
+      if (badge) badge.textContent = "ОРИЕНТИР";
       return;
     }
     title.textContent = "Сейчас выгоднее: " + best.district;
@@ -4205,7 +4234,7 @@
     const container = $("privacy-consents");
     const consents = await (await api("/api/privacy/consents")).json();
     container.replaceChildren();
-    const labels = { terms: "Пользовательское соглашение", geolocation: "Геолокация",
+    const labels = { terms: "Пользовательское соглашение", privacy: "Политика обработки данных", geolocation: "Геолокация",
       ocr: "Распознавание скриншотов", marketing: "Рекламные сообщения" };
     Object.entries(labels).forEach(([name, label]) => {
       const line = document.createElement("p");
@@ -4216,29 +4245,89 @@
       link.textContent = label;
       line.append(link, " ");
       const consent = consents[name];
-      if (!consent.version) {
-        line.append("· документ пока недоступен");
-      } else {
+      if (!consent.version) line.append("· документ пока недоступен ");
+      else if (consent.accepted) line.append(name === "privacy" ? "· ознакомление зафиксировано " : "· принято ");
+      else if (consent.revoked) line.append("· отозвано ");
+      else line.append("· не принято в текущей редакции ");
+      const addAction = (label, version, action) => {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "text-button";
-        button.textContent = consent.accepted ? "Отозвать" : "Принять";
+        button.textContent = label;
         button.addEventListener("click", async () => {
           button.disabled = true;
           try {
             await api("/api/privacy/consents", { method: "POST", body: JSON.stringify({
-              document: name, version: consent.version,
-              action: consent.accepted ? "revoked" : "accepted",
+              document: name, version, action,
             }) });
             await renderPrivacyConsents();
           } catch (error) { showError(error); }
           finally { button.disabled = false; }
         });
         line.append(button);
+      };
+      if (consent.version && !consent.accepted) {
+        addAction(name === "privacy" ? "Ознакомился" : "Принять", consent.version,
+          name === "privacy" ? "acknowledged" : "accepted");
       }
+      if (consent.revocable_version) addAction("Отозвать", consent.revocable_version, "revoked");
       container.append(line);
     });
   }
+
+  async function renderSupportRequests() {
+    const path = "/api/support/requests";
+    const data = await (await api(path)).json();
+    const contact = $("general-support-contact");
+    contact.hidden = !data.contact;
+    if (data.contact) contact.href = data.contact;
+    const statuses = { received: "Получено", in_review: "На рассмотрении", closed: "Закрыто" };
+    const topics = { app: "Ошибка приложения", forecast: "Прогноз", data: "Мои данные",
+      deletion: "Запрос на удаление", other: "Другое" };
+    function render(container, cases, staff) {
+      container.replaceChildren();
+      for (const item of cases) {
+        const row = document.createElement("p");
+        row.textContent = `№${item.id} · ${topics[item.category]} · ${statuses[item.status]} `;
+        if (staff && item.status !== "closed") {
+          const button = document.createElement("button");
+          button.className = "text-button";
+          button.textContent = item.status === "received" ? "Взять в работу" : "Закрыть";
+          button.addEventListener("click", async () => {
+            button.disabled = true;
+            try {
+              await api(`/api/admin/support/requests/${item.id}`, {
+                method: "PATCH", body: JSON.stringify({ status: item.status === "received" ? "in_review" : "closed" }),
+              });
+              await renderSupportRequests();
+            } catch (error) { showError(error); }
+            finally { button.disabled = false; }
+          });
+          row.append(button);
+        }
+        container.append(row);
+      }
+    }
+    render($("my-support-requests"), data.requests, false);
+    const staff = $("staff-support-requests");
+    staff.hidden = !data.staff;
+    if (data.staff) {
+      render(staff, (await (await api("/api/admin/support/requests")).json()).requests, true);
+    }
+  }
+
+  $("support-request-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = event.currentTarget.querySelector("button");
+    button.disabled = true;
+    try {
+      const response = await api("/api/support/requests", { method: "POST",
+        body: JSON.stringify({ category: $("support-category").value }) });
+      $("support-request-message").textContent = `Обращение №${(await response.json()).id} зарегистрировано.`;
+      await renderSupportRequests();
+    } catch (error) { showError(error); }
+    finally { button.disabled = false; }
+  });
 
   function nullableMoney(value, suffix = "") {
     return value == null ? "—" : currency.format(value) + suffix;
@@ -5134,6 +5223,8 @@
     $("onboarding-documents").hidden = !documents;
     $("onboarding-acceptance").required = Boolean(documents);
     $("onboarding-acceptance").checked = false;
+    $("onboarding-policy").required = Boolean(documents);
+    $("onboarding-policy").checked = false;
   }
 
   $("onboarding-form").addEventListener("submit", async (event) => {
@@ -5146,6 +5237,7 @@
     try {
       const acceptance = onboardingDocumentVersions ? {
         ...onboardingDocumentVersions, accepted: $("onboarding-acceptance").checked,
+        policy_acknowledged: $("onboarding-policy").checked,
       } : null;
       const response = await api("/api/onboarding", {
         method: "POST",
@@ -5309,7 +5401,11 @@
       try {
         const profile = await loadProfile();
         if (!profile.onboarding_complete) {
-          const { documents } = await (await api("/api/onboarding/documents")).json();
+          const { documents, required } = await (await api("/api/onboarding/documents")).json();
+          if (required && !documents) {
+            $("onboarding-message").textContent = "Регистрация временно недоступна. Документы ещё не готовы.";
+            return;
+          }
           setOnboardingDocuments(documents);
           onboardingForm.hidden = false;
           $("onboarding-title").textContent = "Расскажи о себе";
@@ -5341,7 +5437,7 @@
         if (/^[1-9][0-9]{0,15}$/.test(candidateId || "")) {
           openOrderCandidate(candidateId).catch((error) => {
             $("order-editor-message").textContent = error.status === 403
-              ? "Проверь согласие на OCR в разделе «Мои данные»." : "Черновик заказа недоступен.";
+              ? "Проверь согласие на OCR в разделе «Правовая информация»." : "Черновик заказа недоступен.";
           });
         }
         loadAdminPanel().catch(showError);

@@ -245,31 +245,89 @@ async def legal_document(request: web.Request) -> web.Response:
     )
 
 
+async def legal_index(_request: web.Request) -> web.Response:
+    labels = {"terms": "Пользовательское соглашение", "privacy": "Политика обработки данных",
+              "geolocation": "Геолокация", "ocr": "Распознавание скриншотов", "marketing": "Реклама"}
+    links = "".join(f'<li><a href="/legal/{key}">{label}</a></li>' for key, label in labels.items())
+    return web.Response(
+        text='<!doctype html><html lang="ru"><meta charset="utf-8">'
+             '<meta name="viewport" content="width=device-width, initial-scale=1">'
+             f'<title>Правовая информация MOVENTA</title><h1>Правовая информация</h1><ul>{links}</ul></html>',
+        content_type="text/html", headers={"Cache-Control": "no-store"},
+    )
+
+
 async def privacy_consents(request: web.Request) -> web.Response:
-    user = _authenticated_user(request)
+    user_id = _authenticated_user(request)["id"]
+    documents = ("terms", "privacy", *legal_documents.OPTIONAL_CONSENTS)
+    headers = {"Cache-Control": "no-store"}
     if request.method == "GET":
         result = {}
-        for name in (*legal_documents.OPTIONAL_CONSENTS, "terms"):
+        for name in documents:
             document = await asyncio.to_thread(legal_documents.load_document, name)
             version = document["version"] if document else None
+            last = await asyncio.to_thread(database.last_consent, user_id, name)
+            accepted = bool(version and last == (version, "accepted"))
+            if name == "privacy":
+                accepted = bool(version and await asyncio.to_thread(database.policy_acknowledged, user_id, version))
             result[name] = {
-                "version": version,
-                "accepted": bool(version and await asyncio.to_thread(
-                    database.get_consent, user["id"], name, version
-                )),
+                "version": version, "accepted": accepted,
+                "revocable_version": last[0] if last and last[1] == "accepted"
+                    and name in legal_documents.OPTIONAL_CONSENTS else None,
+                "revoked": bool(last and last[1] == "revoked"),
             }
-        return web.json_response(result, headers={"Cache-Control": "no-store"})
-    payload = await request.json()
-    if not isinstance(payload, dict):
+        return web.json_response(result, headers=headers)
+    payload = await _order_json(request)
+    name, action, version = payload.get("document"), payload.get("action"), payload.get("version")
+    if name not in documents or not isinstance(version, str):
         raise web.HTTPBadRequest()
-    name, action = payload.get("document"), payload.get("action")
-    if name not in (*legal_documents.OPTIONAL_CONSENTS, "terms") or action not in ("accepted", "revoked"):
+    if action == "revoked" and name in legal_documents.OPTIONAL_CONSENTS:
+        ok = await asyncio.to_thread(database.save_consent, user_id, name, version, action)
+    elif (action == "acknowledged" and name == "privacy") or (action == "accepted" and name != "privacy"):
+        document = await asyncio.to_thread(legal_documents.load_document, name)
+        if not document or document["version"] != version:
+            raise web.HTTPConflict(text="Document version has changed or is unavailable")
+        if name == "privacy":
+            ok = await asyncio.to_thread(database.acknowledge_policy, user_id, version)
+        else:
+            ok = await asyncio.to_thread(database.save_consent, user_id, name, version, action)
+    else:
         raise web.HTTPBadRequest()
-    document = await asyncio.to_thread(legal_documents.load_document, name)
-    if not document or document["version"] != payload.get("version"):
-        raise web.HTTPConflict(text="Document version has changed or is unavailable")
-    await asyncio.to_thread(database.save_consent, user["id"], name, document["version"], action)
-    return web.json_response({"ok": True})
+    if not ok:
+        raise web.HTTPConflict(text="Consent state has changed or profile is unavailable")
+    return web.json_response({"ok": True}, headers=headers)
+
+
+async def support_request(request: web.Request) -> web.Response:
+    user_id = _authenticated_user(request)["id"]
+    headers = {"Cache-Control": "no-store"}
+    if request.method == "GET":
+        cases = await asyncio.to_thread(database.support_requests, user_id)
+        return web.json_response({"requests": cases, "contact": config.GENERAL_SUPPORT_URL,
+                                  "staff": user_id in config.LEGAL_SUPPORT_IDS}, headers=headers)
+    payload = await _order_json(request)
+    category = payload.get("category")
+    if set(payload) != {"category"} or category not in ("app", "forecast", "data", "deletion", "other"):
+        raise web.HTTPBadRequest(text="Choose a category and omit personal details")
+    case_id = await asyncio.to_thread(database.submit_support_request, user_id, category)
+    return web.json_response({"id": case_id}, status=201, headers=headers)
+
+
+async def admin_support_request(request: web.Request) -> web.Response:
+    staff_id = _authenticated_user(request)["id"]
+    if staff_id not in config.LEGAL_SUPPORT_IDS:
+        raise web.HTTPForbidden()
+    headers = {"Cache-Control": "no-store"}
+    if request.method == "GET":
+        cases = await asyncio.to_thread(database.support_requests, None)
+        return web.json_response({"requests": cases}, headers=headers)
+    payload = await _order_json(request)
+    status = payload.get("status")
+    if status not in ("in_review", "closed"):
+        raise web.HTTPBadRequest()
+    if not await asyncio.to_thread(database.set_support_status, staff_id, int(request.match_info["id"]), status):
+        raise web.HTTPConflict()
+    return web.json_response({"ok": True}, headers=headers)
 
 
 async def recommendation_open(request: web.Request) -> web.Response:
@@ -1113,6 +1171,7 @@ async def order_candidate(request: web.Request) -> web.Response:
     return _order_result(await asyncio.to_thread(
         database.confirm_work_order_candidate, candidate_id, user_id, confirmed_completed=True,
         expected_revision=revision, reviewed_matches=_reviewed_order_matches(payload),
+        consent_version=document["version"],
     ))
 
 
@@ -1436,7 +1495,8 @@ def _onboarding_document_versions() -> dict | None:
 async def onboarding_documents(request: web.Request) -> web.Response:
     _authenticated_user(request)
     documents = await asyncio.to_thread(_onboarding_document_versions)
-    return web.json_response({"documents": documents}, headers={"Cache-Control": "no-store"})
+    return web.json_response({"documents": documents, "required": config.LEGAL_REQUIRE_DOCUMENTS},
+                             headers={"Cache-Control": "no-store"})
 
 
 async def complete_onboarding(request: web.Request) -> web.Response:
@@ -1450,8 +1510,11 @@ async def complete_onboarding(request: web.Request) -> web.Response:
         return web.json_response({"completed": True})
     documents = await asyncio.to_thread(_onboarding_document_versions)
     acceptance = payload.get("acceptance")
+    if config.LEGAL_REQUIRE_DOCUMENTS and not documents:
+        raise web.HTTPServiceUnavailable(text="Approved registration documents are unavailable")
     if documents and (
         not isinstance(acceptance, dict) or acceptance.get("accepted") is not True
+        or acceptance.get("policy_acknowledged") is not True
         or any(acceptance.get(key) != version for key, version in documents.items())
     ):
         return web.json_response({"completed": False, "documents": documents}, status=409,
@@ -2706,6 +2769,11 @@ def create_app() -> web.Application:
     app.router.add_post("/api/coefficients", submit_coefficient)
     app.router.add_post("/api/shifts", submit_shift)
     app.router.add_get("/api/orders", get_work_orders)
+    app.router.add_get("/legal", legal_index)
+    app.router.add_get("/api/support/requests", support_request)
+    app.router.add_post("/api/support/requests", support_request)
+    app.router.add_get("/api/admin/support/requests", admin_support_request)
+    app.router.add_patch(r"/api/admin/support/requests/{id:[0-9]{1,18}}", admin_support_request)
     app.router.add_get("/legal/{document}", legal_document)
     app.router.add_get("/api/privacy/consents", privacy_consents)
     app.router.add_post("/api/privacy/consents", privacy_consents)

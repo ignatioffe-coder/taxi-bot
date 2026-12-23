@@ -44,6 +44,11 @@ ANALYTICS_TEST_IDS = tuple(
     if value.strip().isdecimal()
 )
 LEGAL_DOCUMENTS_DIR = os.getenv("LEGAL_DOCUMENTS_DIR", "").strip()
+LEGAL_REQUIRE_DOCUMENTS = os.getenv("LEGAL_REQUIRE_DOCUMENTS", "").strip() == "1"
+LEGAL_SUPPORT_IDS = tuple(
+    int(value.strip()) for value in os.getenv("LEGAL_SUPPORT_IDS", "").split(",")
+    if value.strip().isdecimal()
+)
 OCR_ORDER_ID_KEY = os.getenv("OCR_ORDER_ID_KEY", "").strip()
 _support_url = os.getenv("GENERAL_SUPPORT_URL", "").strip()
 GENERAL_SUPPORT_URL = _support_url if re.fullmatch(r"https://t\.me/[A-Za-z0-9_]{5,32}", _support_url) else ""

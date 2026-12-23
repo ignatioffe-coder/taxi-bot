@@ -1,6 +1,7 @@
 """Telegram launcher for the MOVENTA Mini App."""
 
 import asyncio
+import sqlite3
 import json
 import logging
 import os
@@ -115,16 +116,17 @@ async def cmd_privacy(message: types.Message):
 @dp.message(Command("support"))
 async def cmd_support(message: types.Message):
     contact = config.GENERAL_SUPPORT_URL
-    await message.answer(
-        f"Общие вопросы, ошибки приложения и запросы по данным: {contact}"
-        if contact else "Контакт общей поддержки пока недоступен. Вопросы по оплате — /paysupport."
+    await send_app_launcher(
+        message, "Открой «Профиль → Помощь», чтобы получить номер обращения и увидеть его статус. "
+        "Вопросы по оплате — /paysupport."
+        + (f"\nПрямой контакт общей поддержки: {contact}" if contact else ""),
     )
 
 
 @dp.message(Command("delete"))
 async def cmd_delete(message: types.Message):
     await send_app_launcher(
-        message, "Открой «Профиль → Мои данные → Удалить данные». "
+        message, "Открой «Профиль → Правовая информация → Удалить данные». "
         "Для отдельного запроса по данным используй /support."
     )
 
@@ -134,7 +136,7 @@ async def cmd_ocr(message: types.Message):
     await send_app_launcher(
         message,
         "Перед отправкой скриншота закрой имена, телефоны, точные адреса и номер заказа. "
-        "Согласие на OCR можно дать в разделе «Профиль → Мои данные». "
+        "Согласие на OCR можно дать в разделе «Профиль → Правовая информация». "
         "Для ручного ввода выручки используй отчёт смены."
     )
 
@@ -268,12 +270,16 @@ async def handle_work_order_confirmation(callback: types.CallbackQuery):
         if not await _has_ocr_consent(user_id):
             await callback.answer("Проверь согласие на OCR в разделе «Мои данные»", show_alert=True)
             return
+        document = await asyncio.to_thread(legal_documents.load_document, "ocr")
+        if document is None:
+            await callback.answer("Документ OCR недоступен", show_alert=True)
+            return
         candidate_id = int(callback.data.split(":", 1)[1])
         result = await asyncio.to_thread(
             database.confirm_work_order_candidate,
             candidate_id,
             user_id,
-            confirmed_completed=True,
+            confirmed_completed=True, consent_version=document["version"],
         )
         if result["saved"]:
             await callback.answer("Заказ подтверждён")
@@ -339,7 +345,7 @@ async def _process_order_album_after_pause(key: tuple[int, str]) -> None:
     except asyncio.CancelledError:
         return
     except Exception:
-        logger.exception("Could not process Telegram screenshot album")
+        logger.warning("Could not process Telegram screenshot album")
         _pending_order_album_tasks.pop(key, None)
         if messages:
             await messages[0].answer(
@@ -383,7 +389,7 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
                 else bytes(downloaded)
             )
     except Exception:
-        logger.exception("Could not download Telegram order screenshot")
+        logger.warning("Could not download Telegram order screenshot")
         await message.answer(
             "Не удалось обработать изображения. Попробуй отправить скриншоты "
             "ещё раз одним альбомом."
@@ -459,6 +465,9 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     uploaded_at = uploaded_at.astimezone(config.MOSCOW_TZ).replace(tzinfo=None)
     if not await _has_ocr_consent(user.id):
         return
+    document = await asyncio.to_thread(legal_documents.load_document, "ocr")
+    if document is None:
+        return
     candidate = await asyncio.to_thread(
         database.create_work_order_candidate,
         user.id,
@@ -466,8 +475,10 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
         image_hash,
         parsed,
         message.message_id,
-        uploaded_at.strftime("%Y-%m-%d %H:%M:%S"),
+        uploaded_at.strftime("%Y-%m-%d %H:%M:%S"), consent_version=document["version"],
     )
+    if candidate is None:
+        return
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[[_order_review_button(candidate["candidate_id"])], [
             InlineKeyboardButton(
@@ -671,6 +682,15 @@ async def yookassa_renewal_loop():
         await asyncio.sleep(60 * 15)
 
 
+async def ocr_draft_cleanup_loop():
+    while True:
+        try:
+            await asyncio.to_thread(database.purge_expired_ocr_drafts)
+        except sqlite3.Error:
+            logger.warning("OCR draft cleanup deferred")
+        await asyncio.sleep(15 * 60)
+
+
 async def main():
     database.init_db()
     await asyncio.to_thread(database.process_order_xp)
@@ -706,13 +726,15 @@ async def main():
     renewal_task = asyncio.create_task(
         yookassa_renewal_loop(), name="yookassa-renewals"
     )
+    cleanup_task = asyncio.create_task(ocr_draft_cleanup_loop(), name="ocr-draft-cleanup")
     try:
         await dp.start_polling(bot)
     finally:
         reminder_task.cancel()
         notification_task.cancel()
         renewal_task.cancel()
-        for task in (reminder_task, notification_task, renewal_task):
+        cleanup_task.cancel()
+        for task in (reminder_task, notification_task, renewal_task, cleanup_task):
             try:
                 await task
             except asyncio.CancelledError:

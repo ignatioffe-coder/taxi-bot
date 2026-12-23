@@ -175,13 +175,18 @@ def load_poi_density() -> dict:
         with _lock:
             _poi_cache["value"] = {}
         return {}
+    snapshot_date = None
     try:
         payload = json.loads(POI_PATH.read_text(encoding="utf-8"))
         districts = payload.get("districts") or {}
+        stamp = payload.get("generated_at")
+        if isinstance(stamp, str):
+            snapshot_date = datetime.fromisoformat(stamp).date().isoformat()
     except Exception:  # noqa: BLE001 - битый снимок не должен ломать прогноз
         districts = {}
     with _lock:
         _poi_cache["value"] = districts
+        _poi_cache["snapshot_date"] = snapshot_date
     return districts
 
 
@@ -207,7 +212,7 @@ def poi_scores(density: dict | None = None) -> dict[str, float]:
     import bisect
 
     return {
-        name: round(bisect.bisect_right(ordered, value) / len(ordered), 3)
+        name: bisect.bisect_right(ordered, value) / len(ordered)
         for name, value in raw.items()
         if value > 0
     }
@@ -482,9 +487,11 @@ def load_live_factors(now=None) -> dict:
     except Exception:  # noqa: BLE001 - локальный снимок не должен ронять прогноз
         LOGGER.exception("Не удалось загрузить Telegram-сигналами")
 
+    poi_density = load_poi_density()
     return {
         "weather": get_weather(),
-        "poi_density": load_poi_density(),
+        "poi_density": poi_density,
+        "poi_snapshot_date": _poi_cache.get("snapshot_date") if poi_density else None,
         "airports": airport_impacts,
         "events": event_impacts,
         "traffic": traffic_impacts,

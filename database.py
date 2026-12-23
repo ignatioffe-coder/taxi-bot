@@ -512,6 +512,29 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_consent_user_type ON consent_events(user_id, document_type, id)
     """)
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS policy_acknowledgements (
+            user_id INTEGER NOT NULL, version TEXT NOT NULL,
+            utc_timestamp TEXT NOT NULL, source TEXT NOT NULL,
+            PRIMARY KEY (user_id, version)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS support_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+            category TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'received',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        )
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_support_requests_owner ON support_requests(user_id, id)
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS support_request_events (
+            request_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            status TEXT NOT NULL, utc_timestamp TEXT NOT NULL, staff_id INTEGER NOT NULL
+        )
+    """)
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS product_events (
             user_id INTEGER NOT NULL, event_type TEXT NOT NULL, event_id TEXT NOT NULL,
             utc_timestamp TEXT NOT NULL, moscow_date TEXT NOT NULL,
@@ -3876,21 +3899,115 @@ def get_consent(user_id: int, document_type: str, version: str) -> bool:
     return row == (version, "accepted")
 
 
-def save_consent(user_id: int, document_type: str, version: str, action: str) -> None:
+def _ocr_consent_current(conn, user_id: int, version: str) -> bool:
+    row = conn.execute(
+        """SELECT version, action FROM consent_events WHERE user_id = ? AND document_type = 'ocr'
+           ORDER BY id DESC LIMIT 1""", (user_id,),
+    ).fetchone()
+    return row is not None and tuple(row) == (version, "accepted")
+
+
+def last_consent(user_id: int, document_type: str) -> tuple | None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        return conn.execute(
+            """SELECT version, action FROM consent_events
+               WHERE user_id = ? AND document_type = ? ORDER BY id DESC LIMIT 1""",
+            (user_id, document_type),
+        ).fetchone()
+
+
+def save_consent(user_id: int, document_type: str, version: str, action: str) -> bool:
     with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM users WHERE user_id = ? AND is_active = 1", (user_id,)).fetchone():
+            return False
         last = conn.execute(
             """SELECT version, action FROM consent_events
                WHERE user_id = ? AND document_type = ? ORDER BY id DESC LIMIT 1""",
             (user_id, document_type),
         ).fetchone()
+        if action == "revoked" and (last is None or last[0] != version):
+            return False
         if last != (version, action):
             conn.execute(
                 """INSERT INTO consent_events
                    (user_id, document_type, version, action, utc_timestamp, source)
-                   SELECT user_id, ?, ?, ?, ?, 'mini_app' FROM users WHERE user_id = ? AND is_active = 1""",
-                (document_type, version, action, datetime.now(timezone.utc).isoformat(), user_id),
+                   VALUES (?, ?, ?, ?, ?, 'mini_app')""",
+                (user_id, document_type, version, action, datetime.now(timezone.utc).isoformat()),
             )
+        if document_type == "ocr" and action == "revoked":
+            conn.execute(
+                "DELETE FROM work_order_candidates WHERE user_id = ? AND status = 'pending'", (user_id,)
+            )
+        return True
+
+
+def policy_acknowledged(user_id: int, version: str) -> bool:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        return conn.execute(
+            """SELECT 1 FROM policy_acknowledgements WHERE user_id = ? AND version = ?
+               UNION ALL SELECT 1 FROM consent_events WHERE user_id = ? AND privacy_version = ? LIMIT 1""",
+            (user_id, version, user_id, version),
+        ).fetchone() is not None
+
+
+def acknowledge_policy(user_id: int, version: str) -> bool:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM users WHERE user_id = ? AND is_active = 1", (user_id,)).fetchone():
+            return False
+        conn.execute(
+            "INSERT OR IGNORE INTO policy_acknowledgements VALUES (?, ?, ?, 'mini_app')",
+            (user_id, version, datetime.now(timezone.utc).isoformat()),
+        )
+        return True
+
+
+def support_requests(user_id: int | None) -> list[dict]:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """SELECT id, category, status, created_at, updated_at FROM support_requests
+               WHERE (? IS NULL OR user_id = ?) ORDER BY id DESC LIMIT 100""",
+            (user_id, user_id),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def submit_support_request(user_id: int, category: str) -> int:
+    now = datetime.now(timezone.utc).isoformat()
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            """SELECT id FROM support_requests WHERE user_id = ? AND category = ?
+               AND status <> 'closed' ORDER BY id DESC LIMIT 1""", (user_id, category),
+        ).fetchone()
+        if existing:
+            return existing[0]
+        return conn.execute(
+            "INSERT INTO support_requests (user_id, category, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (user_id, category, now, now),
+        ).lastrowid
+
+
+def set_support_status(staff_id: int, request_id: int, status: str) -> bool:
+    now = datetime.now(timezone.utc).isoformat()
+    transitions = {"received": ("in_review", "closed"), "in_review": ("closed",), "closed": ()}
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT user_id, status FROM support_requests WHERE id = ?", (request_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        if row[1] == status:
+            return True
+        if status not in transitions[row[1]]:
+            return False
+        conn.execute("UPDATE support_requests SET status = ?, updated_at = ? WHERE id = ?", (status, now, request_id))
+        conn.execute("INSERT INTO support_request_events VALUES (?, ?, ?, ?, ?)",
+                     (request_id, row[0], status, now, staff_id))
+        return True
 
 
 def record_user_activity(user_id: int) -> None:
@@ -3952,6 +4069,10 @@ def complete_onboarding(
                 (user_id, work_type, now),
             )
             if terms_version and privacy_version:
+                conn.execute(
+                    "INSERT OR IGNORE INTO policy_acknowledgements VALUES (?, ?, ?, 'onboarding')",
+                    (user_id, privacy_version, datetime.now(timezone.utc).isoformat()),
+                )
                 conn.execute(
                     """INSERT INTO consent_events
                        (user_id, document_type, version, action, utc_timestamp, source, privacy_version)
@@ -4279,8 +4400,8 @@ def create_work_order_candidate(
     image_sha256: str,
     parsed_data: Dict,
     telegram_message_id: int,
-    created_at: str | None = None,
-) -> Dict:
+    created_at: str | None = None, *, consent_version: str | None = None,
+) -> Dict | None:
     now = get_moscow_time()
     expires_at = (now + timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
     now_text = now.strftime("%Y-%m-%d %H:%M:%S")
@@ -4305,6 +4426,9 @@ def create_work_order_candidate(
     duplicate = find_work_order_duplicate(user_id, parsed_data, image_sha256)
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if consent_version is not None and not _ocr_consent_current(conn, user_id, consent_version):
+                return None
             conn.execute(
                 "DELETE FROM work_order_candidates WHERE user_id = ? AND status <> 'confirmed' AND expires_at < ?",
                 (user_id, now_text),
@@ -4356,6 +4480,14 @@ def find_work_order_duplicate(
     return None
 
 
+def purge_expired_ocr_drafts() -> None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.execute(
+            "DELETE FROM work_order_candidates WHERE status <> 'confirmed' AND expires_at < ?",
+            (config.moscow_time_str(),),
+        )
+
+
 def get_work_order_candidate(candidate_id: int, user_id: int) -> Dict | None:
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
@@ -4373,10 +4505,13 @@ def get_work_order_candidate(candidate_id: int, user_id: int) -> Dict | None:
 def confirm_work_order_candidate(
     candidate_id: int, user_id: int, *, confirmed_completed: bool = False,
     expected_revision: int | None = None, reviewed_matches: tuple = (),
+    consent_version: str | None = None,
 ) -> Dict:
     with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
+        if consent_version is not None and not _ocr_consent_current(conn, user_id, consent_version):
+            return {"saved": False, "reason": "consent_revoked"}
         candidate = conn.execute(
             "SELECT * FROM work_order_candidates WHERE id = ? AND user_id = ?",
             (candidate_id, user_id),
@@ -7338,6 +7473,9 @@ def export_user_data(user_id: int) -> Dict:
         "profiles": ("driver_profiles", "user_id"),
         "activity_days": ("user_activity_days", "user_id"),
         "consents": ("consent_events", "user_id"),
+        "policy_acknowledgements": ("policy_acknowledgements", "user_id"),
+        "support_requests": ("support_requests", "user_id"),
+        "support_status_history": ("support_request_events", "user_id"),
         "product_events": ("product_events", "user_id"),
         "notification_preferences": ("notification_preferences", "user_id"),
         "coefficients": ("coefficients", "user_id"),
@@ -7383,6 +7521,7 @@ def export_user_data(user_id: int) -> Dict:
                 ]
             else:
                 private_fields = {
+                    "support_status_history": {"staff_id"},
                     "subscriptions": {"yookassa_payment_method_id", "payment_method_id"},
                     "payments": {"invoice_payload", "telegram_payment_charge_id"},
                     "yookassa_payments": {"payment_method_id", "idempotence_key", "confirmation_url",
@@ -7422,7 +7561,8 @@ def delete_user_data(user_id: int) -> None:
     """Erase application records owned by one user in a single transaction."""
     user_tables = (
         "coefficients", "locations", "user_activity_days", "work_shifts",
-        "consent_events", "product_events",
+        "consent_events", "policy_acknowledgements", "support_request_events", "support_requests",
+        "product_events",
         "work_orders", "work_order_candidates", "work_order_history",
         "api_rate_limits", "driver_reports",
         "driver_profiles", "user_subscriptions", "payment_support_pending",

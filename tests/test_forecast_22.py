@@ -15,6 +15,37 @@ def shift(district,rate,hours,days):
             "timestamp":(NOW-timedelta(days=days)).isoformat(),"vehicle_type":"bicycle"}
 
 class Forecast22Tests(unittest.TestCase):
+    def test_poi_saturation_keeps_raw_order_and_equal_input_is_deterministic(self):
+        from external_factors import load_poi_density
+
+        real = load_poi_density()
+        for rows in (real, dict(reversed(list(real.items())))):
+            forecast = build_forecast("courier", {}, NOW, {
+                "poi_density": rows, "poi_snapshot_date": "2026-11-12", "weather": {"impact": 0.10},
+            })
+            first, second = forecast["items"][:2]
+            self.assertEqual((first["district"], second["district"]), ("Тверской", "Замоскворечье"))
+            self.assertEqual((first["score"], second["score"]), (100, 100))
+            self.assertEqual(first["poi_snapshot_date"], "2026-11-12")
+            self.assertEqual(first["sample_count"], 0)
+            for minutes in ("30", "60", "120"):
+                self.assertGreater(first["ranking_horizons"][minutes], second["ranking_horizons"][minutes])
+        equal = {B: {"food": 150}, A: {"food": 150}}
+        for rows in (equal, dict(reversed(list(equal.items())))):
+            forecast = build_forecast("courier", {}, NOW, {"poi_density": rows})
+            self.assertEqual([item["district"] for item in forecast["items"]], [A, B])
+            self.assertEqual(forecast["items"][0]["ranking_horizons"], forecast["items"][1]["ranking_horizons"])
+
+    def test_courier_history_remains_ahead_of_poi_and_taxi_keeps_horizons(self):
+        factors = {"poi_density": {B: {"food": 1000}}, "weather": {"impact": 0.10}}
+        courier = build_forecast("courier", {"shifts": [shift(A, 100, 4, 1)]}, NOW, factors)
+        self.assertEqual(courier["items"][0]["district"], A)
+        self.assertEqual(courier["items"][1]["method"], "poi_baseline")
+        taxi = build_forecast("taxi", {"reports": [report()]}, NOW, factors)
+        self.assertNotEqual(taxi["items"][0].get("method"), "poi_baseline")
+        self.assertEqual(set(taxi["items"][0]["horizons"]), {"30", "60", "120"})
+        self.assertEqual(taxi["items"][0]["horizons"]["60"], taxi["items"][0]["score"])
+
     def test_future_snow_applies_to_hour_not_just_current_conditions(self):
         dry={"weather":{"impact":0,"observed_at":NOW.isoformat(),"forecast":[
              {"valid_at":(NOW+timedelta(hours=i)).isoformat(),"impact":0} for i in (1,2)]}}

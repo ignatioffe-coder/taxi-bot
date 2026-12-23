@@ -886,12 +886,82 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             stale = await self.client.post(endpoint, headers=headers, json=payload)
             self.assertEqual(stale.status, 409)
             payload["acceptance"].update((await stale.json())["documents"])
+            self.assertEqual((await self.client.post(endpoint, headers=headers, json=payload)).status, 409)
+            payload["acceptance"]["policy_acknowledged"] = True
             for _ in range(2):
                 self.assertEqual((await self.client.post(endpoint, headers=headers, json=payload)).status, 200)
             with sqlite3.connect(config.DB_PATH) as conn:
                 self.assertEqual(conn.execute(
                     "SELECT document_type, version, action, source, privacy_version FROM consent_events"
                 ).fetchall(), [("terms", "terms-1", "accepted", "onboarding", "privacy-2")])
+
+    async def test_legal_drafts_fail_closed_and_revocation_survives_document_removal(self):
+        import database
+        from pathlib import Path
+
+        await self.complete_onboarding()
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        with tempfile.TemporaryDirectory() as directory, patch.object(config, "LEGAL_DOCUMENTS_DIR", directory):
+            path = Path(directory, "ocr.json")
+            document = {"approved": False, "title": "OCR", "version": "test1",
+                        "effective_date": "2020-01-01", "text": "SYNTHETIC PRIVATE DRAFT"}
+            path.write_text(json.dumps(document), encoding="utf-8")
+            self.assertEqual((await self.client.get("/legal")).status, 200)
+            public = await self.client.get("/legal/ocr")
+            self.assertEqual(public.status, 503)
+            self.assertNotIn("SYNTHETIC", await public.text())
+            payload = {"document": "ocr", "action": "accepted", "version": "test1"}
+            endpoint = "/api/privacy/consents"
+            self.assertEqual((await self.client.post(endpoint, headers=headers, json=payload)).status, 409)
+            document["approved"] = True
+            document["text"] = "Адрес оператора [адрес для обращений]"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            self.assertEqual((await self.client.get("/legal/ocr")).status, 503)
+            document["text"] = "Synthetic approved text"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            self.assertEqual((await self.client.post(endpoint, headers=headers, json=payload)).status, 200)
+            draft = database.create_work_order_candidate(123456, "taxi", "b"*64, {"status": "completed"}, 411)
+            path.unlink()
+            payload["action"] = "revoked"
+            self.assertEqual((await self.client.post(endpoint, headers=headers, json=payload)).status, 200)
+            self.assertIsNone(database.get_work_order_candidate(draft["candidate_id"], 123456))
+            status = await (await self.client.get(endpoint, headers=headers)).json()
+            self.assertTrue(status["ocr"]["revoked"])
+            self.assertFalse(status["ocr"]["accepted"])
+
+    async def test_support_request_status_is_private_and_available_with_active_subscription(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(plan_id="premium")
+        staff_id = 777700
+        staff = {"X-Telegram-Init-Data": signed_init_data({"id": staff_id}, config.BOT_TOKEN, int(time.time()))}
+        other = {"X-Telegram-Init-Data": signed_init_data({"id": 777701}, config.BOT_TOKEN, int(time.time()))}
+        endpoint = "/api/support/requests"
+        staff_endpoint = "/api/admin/support/requests"
+        with patch.object(config, "LEGAL_SUPPORT_IDS", (staff_id,)):
+            denied = await self.client.post("/api/privacy/delete", headers=headers, json={"confirm": True})
+            self.assertEqual(denied.status, 409)
+            created = await self.client.post(endpoint, headers=headers, json={"category": "deletion"})
+            case_id = (await created.json())["id"]
+            replay = await self.client.post(endpoint, headers=headers, json={"category": "deletion"})
+            self.assertEqual((await replay.json())["id"], case_id)
+            self.assertEqual((await (await self.client.get(endpoint, headers=other)).json())["requests"], [])
+            self.assertEqual((await self.client.get(staff_endpoint, headers=other)).status, 403)
+            changed = await self.client.patch(f"{staff_endpoint}/{case_id}", headers=staff,
+                                              json={"status": "in_review"})
+            self.assertEqual(changed.status, 200)
+            receipt = await (await self.client.get(endpoint, headers=headers)).json()
+            self.assertEqual(receipt["requests"][0]["status"], "in_review")
+            exported = await (await self.client.get("/api/privacy/export", headers=headers)).json()
+            self.assertNotIn("staff_id", exported["support_status_history"][0])
+
+    async def test_registration_can_require_approved_documents(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        with patch.object(config, "LEGAL_REQUIRE_DOCUMENTS", True), patch.object(config, "LEGAL_DOCUMENTS_DIR", ""):
+            response = await self.client.post("/api/onboarding", headers=headers,
+                                              json={"name": "Synthetic", "work_type": "taxi"})
+            self.assertEqual(response.status, 503)
+            with sqlite3.connect(config.DB_PATH) as conn:
+                self.assertIsNone(conn.execute("SELECT user_id FROM users WHERE user_id = 123456").fetchone())
 
     async def test_pilot_activity_activation_and_completed_week_goal(self):
         import database
@@ -941,7 +1011,10 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             from_user=SimpleNamespace(id=123456), data=f"order_confirm:{candidate_id}",
             answer=AsyncMock(), message=SimpleNamespace(edit_reply_markup=AsyncMock()),
         )
-        with patch.object(bot, "_has_ocr_consent", AsyncMock(return_value=True)):
+        database.save_consent(123456, "ocr", "test", "accepted")
+        with patch.object(bot, "_has_ocr_consent", AsyncMock(return_value=True)), patch.object(
+            bot.legal_documents, "load_document", return_value={"version": "test"}
+        ):
             await bot.handle_work_order_confirmation(callback)
         callback.answer.assert_awaited_once()
         markup = callback.message.edit_reply_markup.await_args.kwargs["reply_markup"]

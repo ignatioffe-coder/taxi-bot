@@ -56,8 +56,9 @@ def _hour_factor(moment: datetime, work_type: str) -> float:
 
 
 def _horizon_scores(
-    score: int, now: datetime, work_type: str, factors: dict | None = None
-) -> dict[str, int]:
+    score: float, now: datetime, work_type: str, factors: dict | None = None,
+    *, for_ranking: bool = False,
+) -> dict[str, float]:
     """Балл на 30/60/120 минут вперёд.
 
     Балл `score` — это сигнал на ближайший час, поэтому горизонт 60 совпадает
@@ -68,7 +69,7 @@ def _horizon_scores(
     anchor = now + timedelta(minutes=60)
     base = _hour_factor(anchor, work_type)
     weather_base, _ = _weather_multiplier(factors or {}, work_type, at=anchor, reference=now)
-    result: dict[str, int] = {}
+    result: dict[str, float] = {}
     for minutes in HORIZONS:
         if minutes == 60:
             result["60"] = score
@@ -78,7 +79,8 @@ def _horizon_scores(
         ratio = _clamp(ratio, HORIZON_RATIO_MIN, HORIZON_RATIO_MAX)
         horizon_weather, _ = _weather_multiplier(factors or {}, work_type, at=moment, reference=now)
         # Weather is separately bounded by the published impact model.
-        result[str(minutes)] = _adjusted_score(score, ratio * horizon_weather / weather_base)
+        multiplier = ratio * horizon_weather / weather_base
+        result[str(minutes)] = score * multiplier if for_ranking else _adjusted_score(score, multiplier)
     return result
 
 
@@ -587,18 +589,18 @@ def _baseline_items(
     for district, index in scores.items():
         if district in excluded:
             continue
-        base_score = round(index * 100)
-        score = _adjusted_score(
-            base_score,
+        base_score = index * 100
+        rank_score = base_score * (
             multiplier
             * _location_multiplier(factors, district)
             * _traffic_multiplier(factors, district)
             * _community_multiplier(factors, district)
-            * _reports_multiplier(factors, district),
+            * _reports_multiplier(factors, district)
         )
+        ranking = _horizon_scores(rank_score, now, "courier", factors, for_ranking=True)
         items.append({
             "district": district,
-            "score": score,
+            "score": _adjusted_score(rank_score, 1),
             "score_base": base_score,
             "confidence": 25,
             "trend": "unknown",
@@ -611,9 +613,13 @@ def _baseline_items(
                 factors, district, "poi_baseline", now
             ),
             "method": "poi_baseline",
-            "horizons": _horizon_scores(score, now, "courier", factors),
+            "horizons": {key: _adjusted_score(value, 1) for key, value in ranking.items()},
+            "ranking_horizons": ranking,
+            "poi_snapshot_date": factors.get("poi_snapshot_date"),
         })
-    items.sort(key=lambda item: (item["score"], item["confidence"]), reverse=True)
+    items.sort(key=lambda item: (
+        -item["ranking_horizons"]["60"], -item["confidence"], -item["score_base"], item["district"],
+    ))
     return items
 
 
@@ -646,10 +652,10 @@ def _courier_poi_baseline(
         "method": "poi_baseline",
         "note": (
             "Стартовая оценка по плотности кафе, магазинов и вузов "
-            "(OpenStreetMap): кафе и рестораны — основной источник заказов "
-            "доставки. Это ориентир без ваших смен; чем больше смен с районом "
-            "ты сохранишь, тем точнее станет персональная оценка. Учтены погода "
-            "и сообщения курьеров." + weather_suffix + _traffic_suffix(factors)
+            "(OpenStreetMap). Это снимок заведений и косвенные сигналы. "
+            "Нет замеров заказов и дохода по этим районам."
+            + (f" Дата снимка: {factors['poi_snapshot_date']}." if factors.get("poi_snapshot_date") else "")
+            + weather_suffix + _traffic_suffix(factors)
         ),
         "empty_message": "Нет данных о плотности заведений.",
         "hints": _courier_hints(inputs or {}),
@@ -1132,8 +1138,10 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
     items.sort(
         key=lambda item: (
             item.get("method") == "poi_baseline",
-            -item["score"],
+            -item.get("ranking_horizons", {}).get("60", item["score"]),
             -item["confidence"],
+            -item.get("score_base", item["score"]),
+            item["district"],
         )
     )
     total_shifts = sum(item["sample_count"] for item in items)
