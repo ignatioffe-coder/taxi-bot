@@ -1254,3 +1254,65 @@ body{background:#090b0e;font-size:14px}
 #view-districts>.page-intro{margin-bottom:4px}
 #view-districts>.map-card{margin-top:0}
 #view-districts>.map-card #coefficient-map{height:355px}
+
+
+/* Full reference replacement — final composition */
+body{background:#090b0e}
+.app-shell{position:relative;max-width:480px;min-height:100dvh;background:#0e1013}
+.topbar{position:relative;display:flex;justify-content:center;align-items:center;margin:0 -4px 18px;padding:4px 44px 0}
+.topbar .brand{display:grid;justify-items:center;gap:0;text-align:center}
+.topbar .brand-mark{display:none}
+.topbar .brand .eyebrow{margin:0;color:var(--text);font-size:21px;line-height:1.05;letter-spacing:-.7px;text-transform:none}
+.topbar .brand-city{display:block!important;margin:4px 0 0;color:var(--muted);font-size:13px;font-weight:600}
+.topbar .brand-weather,.topbar .brand-weather-outlook{display:none!important}
+.topbar .icon-button{position:absolute;right:0;top:0;width:40px;height:40px;background:var(--surface-raised);font-size:21px}
+.welcome,.mode-switch{display:none!important}
+#view-overview{padding-top:0}
+#view-overview>.profit-card{margin-top:0}
+#view-overview>.now-decision-card{margin-top:0}
+#view-overview>.return-hook{margin-top:0}
+#view-overview>#overview-gamification{margin-top:0}
+#view-overview>.weekly-goal-card{margin-top:0}
+#view-overview>.section-block,#view-overview>.overview-details{display:none!important}
+#view-overview .profit-card{min-height:166px}
+#view-overview .quick-actions{margin-top:0}
+#view-overview .now-decision-card h2{max-width:16ch}
+#view-overview .return-hook-action{white-space:nowrap}
+#view-diary{padding-top:0}
+#view-diary .page-intro{margin:0 0 10px}
+#view-diary .page-intro h2{font-size:28px}
+#view-diary .metric-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#view-diary .overview-secondary-metric{display:none}
+#view-diary .form-card{border-radius:18px}
+#view-diary .finance-tabs{position:sticky;top:0;z-index:4}
+#view-districts.active{display:flex;flex-direction:column;gap:0}
+#view-districts>.location-context{order:1}
+#view-districts>.page-intro{order:2}
+#view-districts>.reference-map-toolbar{order:3}
+#view-districts>.map-card{order:4}
+#view-districts>.section-block,#view-districts>.form-card,#view-districts>.reports-block{order:5}
+#view-districts>.page-intro h2{font-size:28px}
+#view-districts>.page-intro>p:last-child{max-width:38ch;font-size:13px;line-height:1.45}
+#view-districts .reference-map-toolbar{margin:8px 0 10px}
+#view-districts .reference-map-tabs{flex:1}
+#view-districts .reference-map-tab{flex:1}
+#view-districts .reference-location-button{padding-right:0}
+#view-districts #coefficient-map{height:360px;background:#1a222b}
+#view-profile{padding-top:0}
+#view-profile .page-intro{margin-bottom:14px}
+#view-profile .profile-identity,#view-profile .profile-directions-card{background:var(--surface);border-color:var(--line)}
+#view-profile .profile-identity{padding:14px}
+#view-profile .profile-directions-card{padding:16px}
+#view-profile .profile-directions-list{display:grid;gap:8px}
+#view-profile .profile-direction-row,#view-profile .profile-direction-card{border:1px solid var(--line);border-radius:14px;background:var(--surface-raised)}
+#view-profile .admin-panel{margin-top:12px}
+#view-gamification{padding-top:0}
+#view-gamification .game-page-head{margin-top:0}
+#view-shifts{padding-top:0}
+.bottom-nav{z-index:20}
+@media(max-width:380px){
+  .topbar .brand .eyebrow{font-size:19px}
+  .topbar .brand-city{font-size:12px}
+  #view-overview .profit-amount{font-size:35px}
+  #view-diary .metric-card{padding:10px}
+}
