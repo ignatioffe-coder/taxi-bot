@@ -1238,7 +1238,7 @@ body{background:#090b0e;font-size:14px}
 @media(max-width:350px){.app-shell{padding-inline:12px}.profit-amount{font-size:34px}}
 
 /* Exact reference composition */
-#view-overview{display:grid;gap:12px}
+#view-overview.active{display:grid;gap:12px}
 #view-overview>.profit-card{order:1}
 #view-overview>.quick-actions{order:2}
 #view-overview>#now-decision-card{order:3}
