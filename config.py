@@ -44,6 +44,7 @@ ANALYTICS_TEST_IDS = tuple(
     if value.strip().isdecimal()
 )
 LEGAL_DOCUMENTS_DIR = os.getenv("LEGAL_DOCUMENTS_DIR", "").strip()
+COURIER_PLANNER_ENABLED = os.getenv("COURIER_PLANNER_ENABLED", "1").strip() == "1"
 LEGAL_REQUIRE_DOCUMENTS = os.getenv("LEGAL_REQUIRE_DOCUMENTS", "").strip() == "1"
 LEGAL_SUPPORT_IDS = tuple(
     int(value.strip()) for value in os.getenv("LEGAL_SUPPORT_IDS", "").split(",")

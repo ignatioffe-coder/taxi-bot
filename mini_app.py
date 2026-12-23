@@ -20,6 +20,8 @@ from aiohttp import web
 import config
 import crowd_signals
 import database
+import courier_planner
+import events
 import legal_documents
 import demand_forecasting
 import external_factors
@@ -415,6 +417,82 @@ async def city_weather(request: web.Request) -> web.Response:
         conditions,
         headers={"Cache-Control": "no-store"},
     )
+
+
+def _courier_planner_context(district: str, day: date, now: datetime) -> dict:
+    food = (external_factors.load_poi_density().get(district) or {}).get("food", 0)
+    context = {"poi_food_present": isinstance(food, (int, float)) and food > 0, "events": []}
+    try:
+        point = json.loads((STATIC_DIR / "district-centers.json").read_text(encoding="utf-8"))["districts"][district]
+    except (OSError, ValueError, KeyError):
+        return context
+    day_start = datetime.combine(day, datetime_time.min)
+    for event in events.load_events():
+        start, end = events.event_window(event)
+        try:
+            checked = date.fromisoformat(event["source_checked_at"])
+            distance = external_factors.haversine_km(
+                float(point["lat"]), float(point["lon"]), float(event["lat"]), float(event["lon"]),
+            )
+        except (KeyError, ValueError, TypeError):
+            continue
+        if (
+            start and end and end > max(now, day_start) and start < day_start + timedelta(days=1)
+            and 0 <= (now.date() - checked).days <= 7 and distance <= 1.2
+            and isinstance(event.get("source_url"), str)
+            and _is_http_url(event["source_url"], require_https=True)
+            and isinstance(event.get("title"), str)
+        ):
+            context["events"].append({
+                "title": event["title"], "start": start.isoformat(), "source_url": event["source_url"],
+            })
+    context["events"] = sorted(context["events"], key=lambda item: item["start"])[:3]
+    return context
+
+
+async def courier_shift_planner(request: web.Request) -> web.Response:
+    if not config.COURIER_PLANNER_ENABLED:
+        raise web.HTTPNotFound()
+    user = await _onboarded_user(request)
+    user_id = user["id"]
+    if "courier" not in await asyncio.to_thread(database.get_driver_directions, user_id):
+        raise web.HTTPForbidden(text="A courier profile is required")
+    headers = {"Cache-Control": "no-store"}
+    if request.method == "PUT":
+        payload = await _order_json(request)
+        if set(payload) != {"district", "vehicle_type", "start_hour", "end_hour"}:
+            raise web.HTTPBadRequest(text="Choose district, vehicle and available hours")
+        district, vehicle = payload["district"], payload["vehicle_type"]
+        start, end = payload["start_hour"], payload["end_hour"]
+        if (
+            not isinstance(district, str) or district not in config.MOSCOW_DISTRICTS
+            or vehicle not in courier_planner.VEHICLES
+            or type(start) is not int or type(end) is not int or not 0 <= start < end <= 24
+        ):
+            raise web.HTTPBadRequest(text="Choose a known district and hours within one day")
+        if not await asyncio.to_thread(database.save_courier_planner_preferences, user_id, payload):
+            raise web.HTTPConflict(text="Profile is unavailable")
+        return web.json_response({"preferences": payload}, headers=headers)
+
+    day = request.query.get("day", "today")
+    if day not in ("today", "tomorrow"):
+        raise web.HTTPBadRequest(text="Choose today or tomorrow")
+    now = config.get_moscow_time()
+    offset = int(day == "tomorrow")
+    prefs = await asyncio.to_thread(database.get_courier_planner_preferences, user_id)
+    if not prefs:
+        profile = await asyncio.to_thread(database.get_driver_profile, user_id, "courier")
+        result = courier_planner.build_plan(None, [], now, offset)
+        result["default_vehicle"] = profile.get("vehicle_type") or ""
+        return web.json_response(result, headers=headers)
+    rows, meteo, context = await asyncio.gather(
+        asyncio.to_thread(database.get_courier_planner_shifts, user_id, prefs["district"],
+                          prefs["vehicle_type"], now - timedelta(days=courier_planner.HISTORY_DAYS + 1)),
+        asyncio.to_thread(external_factors.get_weather),
+        asyncio.to_thread(_courier_planner_context, prefs["district"], now.date() + timedelta(days=offset), now),
+    )
+    result = courier_planner.build_plan(prefs, rows, now, offset, weather=meteo, context=context)
+    return web.json_response(result, headers=headers)
 
 
 async def dashboard(request: web.Request) -> web.Response:
@@ -2738,6 +2816,8 @@ def create_app() -> web.Application:
     app.router.add_get("/api/districts", district_catalog)
     app.router.add_get("/api/map-config", map_config)
     app.router.add_get("/api/weather", city_weather)
+    app.router.add_get("/api/courier/shift-planner", courier_shift_planner)
+    app.router.add_put("/api/courier/shift-planner", courier_shift_planner)
     app.router.add_get("/api/dashboard", dashboard)
     app.router.add_get("/api/profile", get_profile)
     app.router.add_post("/api/subscription/payment", create_subscription_payment)

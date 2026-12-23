@@ -299,6 +299,13 @@ def init_db():
             timestamp DATETIME NOT NULL
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS courier_planner_preferences (
+            user_id INTEGER PRIMARY KEY, district TEXT NOT NULL, vehicle_type TEXT NOT NULL,
+            start_hour INTEGER NOT NULL, end_hour INTEGER NOT NULL,
+            CHECK (start_hour >= 0 AND end_hour <= 24 AND start_hour < end_hour)
+        )
+    """)
     shift_columns = {
         row[1] for row in cursor.execute("PRAGMA table_info(work_shifts)").fetchall()
     }
@@ -7467,11 +7474,51 @@ def has_active_paid_subscription(user_id: int, now: int | None = None) -> bool:
     return row is not None
 
 
+def get_courier_planner_preferences(user_id: int) -> Dict | None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            """SELECT district, vehicle_type, start_hour, end_hour
+               FROM courier_planner_preferences WHERE user_id = ?""", (user_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def save_courier_planner_preferences(user_id: int, preferences: Dict) -> bool:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        cursor = conn.execute(
+            """INSERT INTO courier_planner_preferences (user_id, district, vehicle_type, start_hour, end_hour)
+               SELECT user_id, ?, ?, ?, ? FROM users WHERE user_id = ? AND is_active = 1
+               ON CONFLICT(user_id) DO UPDATE SET district = excluded.district,
+                  vehicle_type = excluded.vehicle_type, start_hour = excluded.start_hour,
+                  end_hour = excluded.end_hour""",
+            (preferences["district"], preferences["vehicle_type"],
+             preferences["start_hour"], preferences["end_hour"], user_id),
+        )
+    return cursor.rowcount == 1
+
+
+def get_courier_planner_shifts(user_id: int, district: str, vehicle_type: str, since: datetime) -> List[Dict]:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """SELECT started_at, timestamp, hours_worked, orders_count, orders_count_known,
+                      gross_income + tips - fuel_cost - commission_cost - maintenance_cost - other_cost
+                          - rental_cost - insurance_cost - tax_cost - charging_cost - connectivity_cost AS net_income
+               FROM work_shifts WHERE user_id = ? AND work_type = 'courier'
+                   AND district = ? AND vehicle_type = ? AND source <> 'screenshot_orders'
+                   AND started_at >= ? ORDER BY started_at DESC""",
+            (user_id, district, vehicle_type, since.strftime("%Y-%m-%d %H:%M:%S")),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def export_user_data(user_id: int) -> Dict:
     """Return records owned by one Telegram user for a personal data export."""
     table_queries = {
         "profiles": ("driver_profiles", "user_id"),
         "activity_days": ("user_activity_days", "user_id"),
+        "courier_planner_preferences": ("courier_planner_preferences", "user_id"),
         "consents": ("consent_events", "user_id"),
         "policy_acknowledgements": ("policy_acknowledgements", "user_id"),
         "support_requests": ("support_requests", "user_id"),
@@ -7561,6 +7608,7 @@ def delete_user_data(user_id: int) -> None:
     """Erase application records owned by one user in a single transaction."""
     user_tables = (
         "coefficients", "locations", "user_activity_days", "work_shifts",
+        "courier_planner_preferences",
         "consent_events", "policy_acknowledgements", "support_request_events", "support_requests",
         "product_events",
         "work_orders", "work_order_candidates", "work_order_history",

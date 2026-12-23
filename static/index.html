@@ -6,9 +6,9 @@
 <meta content="width=device-width, initial-scale=1, viewport-fit=cover" name="viewport"/>
 <meta content="#0e1013" name="theme-color"/>
 <title>MOVENTA</title>
-<link href="/static/styles.css?v=200" rel="stylesheet"/>
+<link href="/static/styles.css?v=201" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=205"></script>
+<script defer="" src="/static/app.js?v=206"></script>
 </head>
 <body>
 <main class="app-shell" data-active-view="overview">
@@ -79,6 +79,12 @@
 </div>
 <p class="form-message" id="active-shift-message" role="status"></p>
 </section></div>
+<section class="now-decision-card card" id="courier-planner-card" hidden aria-labelledby="planner-card-heading">
+  <div class="now-decision-topline"><span class="eyebrow">Мой рабочий район</span><span class="now-decision-badge" id="planner-card-badge">План</span></div>
+  <h2 id="planner-card-heading">Когда выйти на смену</h2>
+  <p id="planner-card-summary" aria-live="polite">Выбери рабочий район и транспорт.</p>
+  <button class="ghost" data-open-view="shiftplanner" type="button">Открыть план смены</button>
+</section>
 <section aria-live="polite" class="now-decision-card card" id="now-decision-card">
 <div class="now-decision-topline"><span class="eyebrow">Следующий шаг</span><span class="now-decision-badge" id="now-decision-badge">Оценка</span></div>
 <h2 id="now-decision-title">Недостаточно данных</h2>
@@ -421,6 +427,45 @@
 <div class="weekday-efficiency" id="weekday-efficiency"></div>
 </section>
 <p class="period-comparison" id="period-comparison"></p></section>
+<section class="view" data-owner="overview" data-title="План смены" id="view-shiftplanner">
+  <article class="card section-block">
+    <div class="section-heading"><h2 id="planner-heading">Когда выйти на смену</h2></div>
+    <p class="muted" id="planner-summary" role="status"></p>
+    <details id="planner-settings">
+      <summary>Рабочий район и доступные часы</summary>
+      <form id="planner-form" class="data-form">
+        <label for="planner-district">Район</label>
+        <select id="planner-district" required><option value="">Выбрать район</option></select>
+        <button id="planner-location" class="text-button" type="button">Определить мой район</button>
+        <label for="planner-vehicle">Транспорт</label>
+        <select id="planner-vehicle" required>
+          <option value="">Выбрать транспорт</option><option value="foot">Пешком</option>
+          <option value="bicycle">Велосипед</option><option value="scooter">Самокат</option>
+          <option value="motorcycle">Мотоцикл</option><option value="car">Автомобиль</option>
+          <option value="other">Другой</option>
+        </select>
+        <div class="grid2">
+          <div class="field"><label for="planner-start">Могу работать с</label><select id="planner-start"></select></div>
+          <div class="field"><label for="planner-end">Могу работать до</label><select id="planner-end"></select></div>
+        </div>
+        <p class="form-message" id="planner-form-message" role="status"></p>
+        <button class="primary-button" type="submit">Сохранить план</button>
+      </form>
+    </details>
+  </article>
+  <article class="card section-block" id="planner-results" hidden>
+    <div class="grid2" role="group" aria-label="День по Москве">
+      <button class="text-button" id="planner-today" aria-pressed="true" type="button">Сегодня</button>
+      <button class="text-button" id="planner-tomorrow" aria-pressed="false" type="button">Завтра</button>
+    </div>
+    <h3 id="planner-date"></h3>
+    <p class="muted" id="planner-windows"></p>
+    <div class="planner-hours" id="planner-hours" role="group" aria-label="Время начала смены по Москве"></div>
+    <p class="planner-hour-details" id="planner-hour-details" aria-live="polite"></p>
+    <p class="muted" id="planner-source"></p>
+    <p class="muted" id="planner-context"></p>
+  </article>
+</section>
 <section class="view" data-owner="districts" data-title="Прогноз района" id="view-forecast">
 <label class="search-box"><span>⌕</span><input id="district-search" placeholder="Найти район или округ" type="search"/></label>
 <div class="district-groups" id="district-groups"><p class="loading">Загружаем районы…</p></div>

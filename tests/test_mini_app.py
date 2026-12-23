@@ -315,6 +315,75 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         config.DB_PATH = self.previous_db_path
         self.temp_dir.cleanup()
 
+    async def test_courier_planner_persists_timezone_and_filters_history(self):
+        import database
+
+        await self.complete_onboarding(work_type="courier")
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        second_headers = {"X-Telegram-Init-Data": signed_init_data(
+            {"id": 654321}, config.BOT_TOKEN, int(time.time()),
+        )}
+        await self.complete_onboarding(headers=second_headers, work_type="courier")
+        endpoint = "/api/courier/shift-planner"
+        prefs = {"district": "Тверской", "vehicle_type": "bicycle", "start_hour": 10, "end_hour": 21}
+        self.assertEqual((await self.client.get(endpoint)).status, 401)
+        with patch.object(config, "COURIER_PLANNER_ENABLED", True), patch.object(
+            config, "get_moscow_time", return_value=datetime(2026, 12, 23, 10)
+        ), patch("external_factors.get_weather", return_value=None):
+            empty = await (await self.client.get(endpoint, headers=headers)).json()
+            self.assertEqual(empty["status"], "setup")
+            self.assertEqual((await self.client.put(endpoint, headers=headers,
+                                                    json={**prefs, "latitude": 55.75})).status, 400)
+            self.assertEqual((await self.client.put(endpoint, headers=headers,
+                                                    json={**prefs, "district": "Не район"})).status, 400)
+            self.assertEqual((await self.client.put(endpoint, headers=headers,
+                                                    json={**prefs, "end_hour": 9})).status, 400)
+            saved = await self.client.put(endpoint, headers=headers, json=prefs)
+            self.assertEqual(saved.status, 200)
+            self.assertEqual((await saved.json())["preferences"], prefs)
+            first = await self.client.get(endpoint + "?day=tomorrow", headers=headers)
+            self.assertEqual(first.headers["Cache-Control"], "no-store")
+            cold = await first.json()
+            self.assertEqual((cold["status"], cold["date"], cold["timezone"]),
+                             ("illustrative_profile", "2026-12-24", "Europe/Moscow"))
+            self.assertEqual((await (await self.client.get(endpoint, headers=second_headers)).json())["status"],
+                             "setup")
+
+            with sqlite3.connect(config.DB_PATH) as conn:
+                for user, role, district, vehicle, orders, income in (
+                    (123456, "courier", "Тверской", "bicycle", 8, 1000),
+                    (123456, "courier", "Арбат", "bicycle", 70, 10000),
+                    (123456, "courier", "Тверской", "car", 70, 10000),
+                    (123456, "taxi", "Тверской", "bicycle", 70, 10000),
+                    (654321, "courier", "Тверской", "bicycle", 70, 10000),
+                ):
+                    for day in (10, 11, 14, 15, 16):
+                        start = f"2026-12-{day:02d} 12:00:00"
+                        recorded = f"2026-12-{day:02d} 15:00:00"
+                        conn.execute("""
+                            INSERT INTO work_shifts(user_id, work_type, district, vehicle_type,
+                                started_at, timestamp, hours_worked, gross_income, fuel_cost,
+                                orders_count, orders_count_known)
+                            VALUES(?, ?, ?, ?, ?, ?, 2, ?, 200, ?, 1)
+                            """, (user, role, district, vehicle, start, recorded, income, orders))
+            measured = await (await self.client.get(endpoint, headers=headers)).json()
+            self.assertEqual(measured["status"], "personal_history")
+            noon = next(slot for slot in measured["hours"] if slot["hour"] == 12)
+            self.assertEqual(noon["estimates"]["orders_per_hour"]["value"], 4)
+            self.assertEqual(noon["estimates"]["net_income_per_hour"]["value"], 400)
+            self.assertEqual(noon["estimates"]["orders_per_hour"]["days"], 5)
+            self.assertEqual((await self.client.put(endpoint, headers=headers,
+                                                    json={**prefs, "district": "Басманный"})).status, 200)
+            changed = await (await self.client.get(endpoint, headers=headers)).json()
+            self.assertEqual(changed["preferences"]["district"], "Басманный")
+            self.assertEqual(changed["status"], "illustrative_profile")
+            exported = await (await self.client.get("/api/privacy/export", headers=headers)).json()
+            self.assertEqual(exported["courier_planner_preferences"][0]["district"], "Басманный")
+            database.delete_user_data(123456)
+            self.assertIsNone(database.get_courier_planner_preferences(123456))
+        with patch.object(config, "COURIER_PLANNER_ENABLED", False):
+            self.assertEqual((await self.client.get(endpoint, headers=second_headers)).status, 404)
+
     async def test_screenshot_order_candidate_can_be_confirmed_once(self):
         import database
 

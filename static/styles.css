@@ -1177,3 +1177,47 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 #finance-chart .chart-day:last-child .chart-bar { background: var(--orange); }
 #finance-chart .chart-bar.negative { background: var(--danger); }
 .week-chart > .empty-note { grid-column: 1 / -1; }
+
+
+#courier-planner-card[hidden], #planner-results[hidden] { display: none; }
+#planner-settings summary { margin: 12px 0; cursor: pointer; }
+#planner-results [aria-pressed="true"] { color: var(--amber); }
+.planner-hours {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
+  margin: 12px 0;
+}
+.planner-hour {
+  display: grid;
+  grid-template-rows: 34px auto;
+  justify-items: center;
+  align-items: end;
+  min-width: 0;
+  min-height: 52px;
+  padding: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  color: var(--text);
+  background: var(--surface-raised);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.planner-hour[aria-pressed="true"] { border-color: var(--amber); }
+.planner-hour.is-past { opacity: .55; }
+.planner-bar {
+  display: block;
+  width: 60%;
+  height: var(--planner-bar-height, 3px);
+  background: var(--line);
+  border-radius: 4px 4px 1px 1px;
+}
+.planner-bar.measured { background: #8d99a7; }
+.planner-bar.example { background: repeating-linear-gradient(135deg, #74808d 0 3px, transparent 3px 6px); }
+.planner-hour.is-peak .measured { background: var(--amber); }
+.planner-hour.is-peak .example { outline: 1px solid var(--amber); }
+.planner-hour-details { min-height: 2.5em; }
+
+@media (max-width: 380px) {
+  .planner-hours { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}

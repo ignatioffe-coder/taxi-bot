@@ -383,130 +383,72 @@
     return response;
   }
 
+  async function localDistrictFromLocation(setStatus, fallbackOnTelegramFailure = false) {
+    if (!window.isSecureContext) throw new Error("Геолокация доступна только в защищённом приложении.");
+    const consents = await (await api("/api/privacy/consents")).json();
+    if (!consents.geolocation.accepted) {
+      throw new Error("Выбери район вручную или разреши геолокацию в разделе «Правовая информация».");
+    }
+    if (!Object.keys(districtCenters).length) {
+      const result = await fetch("/static/district-centers.json");
+      if (!result.ok) throw new Error("Справочник районов недоступен. Выбери район вручную.");
+      districtCenters = (await result.json()).districts || {};
+    }
+    setStatus("Разреши доступ к геопозиции на устройстве.");
+    const manager = tg && tg.LocationManager;
+    const browserLocation = () => new Promise((resolve) => {
+      if (!navigator.geolocation) {
+        resolve(null);
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(({ coords }) => resolve(coords), () => resolve(null),
+        { enableHighAccuracy: false, timeout: 12000, maximumAge: 0 });
+    });
+    let location = null;
+    if (manager && (!tg.isVersionAtLeast || tg.isVersionAtLeast("8.0"))
+        && typeof manager.init === "function" && typeof manager.getLocation === "function") {
+      location = await new Promise((resolve) => {
+        const timer = window.setTimeout(() => resolve(null), 12000);
+        manager.init(() => manager.getLocation((value) => {
+          window.clearTimeout(timer);
+          resolve(value);
+        }));
+      });
+      if (!location && fallbackOnTelegramFailure) location = await browserLocation();
+    } else {
+      location = await browserLocation();
+    }
+    if (!location || typeof location.latitude !== "number" || typeof location.longitude !== "number"
+        || !Number.isFinite(location.latitude) || !Number.isFinite(location.longitude)) {
+      throw new Error("Координаты недоступны. Выбери район вручную.");
+    }
+    let nearest = null;
+    Object.entries(districtCenters).forEach(([district, point]) => {
+      const distance = Math.hypot((Number(point.lat) - location.latitude) * 111,
+        (Number(point.lon) - location.longitude) * 67);
+      if (Number.isFinite(distance) && (!nearest || distance < nearest.distance)) nearest = { district, distance };
+    });
+    if (!nearest || nearest.distance > 45) throw new Error("Не найден район на карте Москвы. Выбери его вручную.");
+    return nearest.district;
+  }
+
   async function detectCurrentDistrict() {
     $("location-context").hidden = false;
     const name = $("current-district-name");
     const status = $("current-district-status");
     if (!name || !status) return;
-
-    if (!window.isSecureContext) {
-      name.textContent = "Геолокация недоступна";
-      status.textContent = "Открой MOVENTA внутри Telegram по защищённой ссылке";
-      return;
-    }
-
-    try {
-      const consents = await (await api("/api/privacy/consents")).json();
-      if (!consents.geolocation.accepted) {
-        name.textContent = "Геолокация отключена";
-        status.textContent = "Выбери район вручную или настрой согласие в разделе «Мои данные».";
-        return;
-      }
-    } catch (error) {
-      status.textContent = "Не удалось проверить согласие. Выбери район вручную.";
-      return;
-    }
     name.textContent = "Определяем район…";
-    status.textContent = "Разреши доступ к геопозиции в Telegram";
-
-    const applyCoordinates = ({ latitude, longitude }) => {
-      const entries = Object.entries(districtCenters || {});
-      let nearest = null;
-      entries.forEach(([district, point]) => {
-        const lat = Number(point.lat);
-        const lon = Number(point.lon);
-        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
-        const distance = Math.hypot(
-          (lat - latitude) * 111,
-          (lon - longitude) * 67,
-        );
-        if (!nearest || distance < nearest.distance) {
-          nearest = { district, distance };
-        }
-      });
-
-      if (!nearest) {
-        name.textContent = "Район не найден";
-        status.textContent = "В карте MOVENTA пока нет подходящего района";
-        return;
-      }
-
-      if (nearest.distance > 45) {
-        name.textContent = "Ты за пределами карты Москвы";
-        status.textContent = "Можно выбрать рабочий район вручную.";
-        return;
-      }
-      name.textContent = nearest.district;
-      $("overview-district").textContent = `Москва · ${nearest.district}`;
+    try {
+      const district = await localDistrictFromLocation((message) => { status.textContent = message; }, true);
+      name.textContent = district;
+      $("overview-district").textContent = `Москва · ${district}`;
       status.textContent = "Определено по геопозиции · можно обновить";
       $("district-groups").querySelectorAll(".district-row").forEach((card) => {
-        card.classList.toggle(
-          "current-location-district",
-          card.dataset.district === nearest.district,
-        );
+        card.classList.toggle("current-location-district", card.dataset.district === district);
       });
-    };
-
-    const showLocationError = (error) => {
+    } catch (error) {
       name.textContent = "Не удалось определить район";
-      if (error && error.code === 1) {
-        status.textContent = "Разреши геолокацию в настройках устройства или выбери район вручную";
-      } else if (error && error.code === 2) {
-        status.textContent = "Координаты недоступны. Проверь геолокацию или выбери район вручную";
-      } else {
-        status.textContent = "Определение заняло слишком долго. Нажми «Обновить»";
-      }
-    };
-
-    const useBrowserLocation = () => {
-      if (!navigator.geolocation) {
-        showLocationError({ code: 2 });
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        ({ coords }) => applyCoordinates({
-          latitude: Number(coords.latitude),
-          longitude: Number(coords.longitude),
-        }),
-        showLocationError,
-        { enableHighAccuracy: false, timeout: 12000, maximumAge: 300000 },
-      );
-    };
-
-    const locationManager = tg && tg.LocationManager;
-    if (
-      locationManager
-      && (!tg.isVersionAtLeast || tg.isVersionAtLeast("8.0"))
-      && typeof locationManager.init === "function"
-      && typeof locationManager.getLocation === "function"
-    ) {
-      let settled = false;
-      const timeout = window.setTimeout(() => {
-        settled = true;
-        useBrowserLocation();
-      }, 12000);
-      locationManager.init(() => {
-        if (settled) return;
-        locationManager.getLocation((location) => {
-          if (settled) return;
-          settled = true;
-          window.clearTimeout(timeout);
-          if (
-            location
-            && Number.isFinite(Number(location.latitude))
-            && Number.isFinite(Number(location.longitude))
-          ) {
-            applyCoordinates({
-              latitude: Number(location.latitude),
-              longitude: Number(location.longitude),
-            });
-          } else {
-            useBrowserLocation();
-          }
-        });
-      });
-    } else {
-      useBrowserLocation();
+      status.textContent = error.message;
     }
   }
 
@@ -1723,6 +1665,8 @@
     }
     if (view === "news") loadNews().catch(showError);
     if (view === "support") renderSupportRequests().catch(showError);
+    if (view === "shiftplanner") loadCourierPlanner(plannerDay, true);
+    if (view === "overview") loadCourierPlanner();
     if (view === "goals") loadDiaryGoals().catch(showError);
     window.scrollTo({ top: 0, behavior: "instant" });
     if (view !== "overview") $("page-title").focus({ preventScroll: true });
@@ -1905,6 +1849,7 @@
       });
       workType = value;
       updateWorkTypeButtons();
+      if (workType !== "courier") loadCourierPlanner();
       await Promise.all([
         loadDashboard(),
         ...(financeTab === "orders" || shell.dataset.activeView === "orderlist"
@@ -4352,12 +4297,213 @@
     }
   }
 
+  const plannerEndpoint = "/api/courier/shift-planner";
+  const plannerHour = (hour) => String(hour).padStart(2, "0") + ":00";
+  const plannerWindow = (window) => `${plannerHour(window.start_hour)}–${plannerHour(window.end_hour)}`;
+  let plannerRequest = 0;
+  let plannerDistrictsRequest = null;
+  let plannerDay = "today";
+
+  function plannerDistricts() {
+    if (!plannerDistrictsRequest) {
+      plannerDistrictsRequest = fetch("/static/district-centers.json").then(async (response) => {
+        if (!response.ok) throw new Error("Справочник районов недоступен.");
+        const names = Object.keys((await response.json()).districts || {}).sort((a, b) => a.localeCompare(b, "ru"));
+        const select = $("planner-district");
+        names.forEach((name) => select.add(new Option(name, name)));
+      }).catch((error) => {
+        plannerDistrictsRequest = null;
+        throw error;
+      });
+    }
+    return plannerDistrictsRequest;
+  }
+
+  function plannerSummary(plan) {
+    const labels = {
+      setup: "Выбери постоянный район, транспорт и доступные часы.",
+      outside_availability: "На этот день доступные часы закончились.",
+      no_example_in_availability: "В доступные часы пока нет сопоставимых данных или условных окон.",
+      insufficient_history: "Смен пока мало для сравнения часов. Сохраняй время начала, район и транспорт.",
+      nonpositive_history: "История пока не показывает выигрышного окна.",
+    };
+    if (labels[plan.status]) return labels[plan.status];
+    const nearest = plannerWindow(plan.nearest_window);
+    return plan.status === "illustrative_profile"
+      ? `${plan.preferences.district} · условное окно ${nearest}. Личных замеров нет.`
+      : `${plan.preferences.district} · ближайшее окно по истории ${nearest}.`;
+  }
+
+  function plannerHourDetails(slot, plan) {
+    const interval = `${plannerHour(slot.hour)}–${plannerHour(slot.hour + 1)}`;
+    const orderRate = slot.estimates.orders_per_hour;
+    const cashRate = slot.estimates.net_income_per_hour;
+    const details = [];
+    if (orderRate) details.push(`${orderRate.value.toLocaleString("ru-RU")} заказа/ч · ${orderRate.days} дн.`);
+    if (cashRate) details.push(`${currency.format(cashRate.value)}/ч по записанным расходам · ${cashRate.days} дн.`);
+    if (!details.length) details.push(slot.is_example ? "условное окно без замеров" : "недостаточно сопоставимых смен");
+    if (!slot.available) details.push("время уже прошло или осталось меньше 30 минут");
+    if (slot.weather) details.push(`Open-Meteo · ${slot.weather}`);
+    return interval + " · " + details.join(" · ");
+  }
+
+  function renderPlannerHours(plan) {
+    const results = $("planner-results");
+    results.hidden = !plan.preferences;
+    if (results.hidden) return;
+    $("planner-date").textContent = plan.date.split("-").reverse().join(".") + " · Москва";
+    $("planner-windows").textContent = plan.windows.length
+      ? (plan.status === "illustrative_profile" ? "Условные окна: " : "Близкие окна по истории: ")
+        + plan.windows.map(plannerWindow).join(", ") : "Нет окна для рекомендации.";
+    const context = [];
+    if (plan.context?.poi_food_present) {
+      context.push("OpenStreetMap отмечает заведения в районе. Университет и заведения помогают описать район, но не измеряют спрос.");
+    }
+    if (!plan.hours.some((slot) => slot.weather)) context.push("На эти часы нет доступного прогноза погоды.");
+    const contextLine = $("planner-context");
+    contextLine.textContent = context.join(" ");
+    if (plan.context?.events?.length) {
+      contextLine.append(" Рядом по афише · ");
+      plan.context.events.forEach((event, index) => {
+        if (index) contextLine.append(", ");
+        const link = document.createElement("a");
+        link.href = event.source_url;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = `${event.title} (${event.start.slice(11, 16)})`;
+        contextLine.append(link);
+      });
+      contextLine.append(". Афиша приводится как контекст.");
+    }
+    $("planner-source").textContent = (plan.confidence === "low" ? "Уверенность низкая. " : "История ограничена. ")
+      + "История — начало смен в пределах 90 минут, тот же район, транспорт и тип дня. "
+      + "Ставки относятся ко всей смене. Нужно не менее 4 дней и 8 часов, включая 2 недавних дня. "
+      + "Штриховка обозначает условные окна обеда или вечера. Погода и афиша служат справкой.";
+    const container = $("planner-hours");
+    container.replaceChildren();
+    const metric = plan.metric || (plan.hours.some((slot) => slot.estimates.orders_per_hour)
+      ? "orders_per_hour" : "net_income_per_hour");
+    const max = Math.max(1, ...plan.hours.map((slot) => slot.estimates[metric]?.value || 0));
+    const selectSlot = (slot, button) => {
+      container.querySelectorAll("button").forEach((entry) => entry.setAttribute("aria-pressed", String(entry === button)));
+      $("planner-hour-details").textContent = plannerHourDetails(slot, plan);
+    };
+    plan.hours.forEach((slot) => {
+      const button = document.createElement("button");
+      const bar = document.createElement("span");
+      const label = document.createElement("span");
+      const estimate = slot.estimates[metric];
+      button.type = "button";
+      button.className = `planner-hour${slot.is_peak ? " is-peak" : ""}${slot.available ? "" : " is-past"}`;
+      button.setAttribute("aria-label", plannerHourDetails(slot, plan));
+      button.setAttribute("aria-pressed", "false");
+      bar.className = `planner-bar${estimate ? " measured" : slot.is_example ? " example" : ""}`;
+      bar.style.setProperty("--planner-bar-height",
+        estimate ? `${Math.max(3, Math.round(32 * Math.max(0, estimate.value) / max))}px` : slot.is_example ? "18px" : "3px");
+      bar.setAttribute("aria-hidden", "true");
+      label.textContent = plannerHour(slot.hour);
+      button.append(bar, label);
+      button.addEventListener("click", () => selectSlot(slot, button));
+      container.append(button);
+    });
+    const initial = plan.hours.findIndex((slot) => slot.is_peak);
+    const available = plan.hours.findIndex((slot) => slot.available);
+    const index = initial >= 0 ? initial : Math.max(available, 0);
+    if (plan.hours[index]) selectSlot(plan.hours[index], container.children[index]);
+  }
+
+  async function loadCourierPlanner(day = "today", details = false) {
+    const request = ++plannerRequest;
+    if (workType !== "courier" || !hasTelegramAuth) {
+      $("courier-planner-card").hidden = true;
+      return;
+    }
+    const path = `${plannerEndpoint}?day=${day}`;
+    if (details) $("planner-summary").textContent = "Сравниваем часы…";
+    try {
+      const plan = await (await api(path)).json();
+      if (request !== plannerRequest || workType !== "courier") return;
+      const summary = plannerSummary(plan);
+      $("courier-planner-card").hidden = false;
+      if (day === "today") {
+        const badges = { setup: "Настройка", now: "Можно выйти сейчас", wait: "Подождать", plan: "Запланировать", none: "Нет сигнала" };
+        $("planner-card-summary").textContent = summary;
+        $("planner-card-badge").textContent = badges[plan.decision];
+      }
+      if (!details) return;
+      $("planner-summary").textContent = summary;
+      $("planner-today").setAttribute("aria-pressed", String(day === "today"));
+      $("planner-tomorrow").setAttribute("aria-pressed", String(day === "tomorrow"));
+      if (!plan.preferences) $("planner-settings").open = true;
+      renderPlannerHours(plan);
+      await plannerDistricts();
+      if (request !== plannerRequest) return;
+      const prefs = plan.preferences;
+      $("planner-district").value = prefs?.district || "";
+      $("planner-vehicle").value = prefs?.vehicle_type || plan.default_vehicle || "";
+      $("planner-start").value = prefs?.start_hour ?? "9";
+      $("planner-end").value = prefs?.end_hour ?? "22";
+    } catch (error) {
+      if (request !== plannerRequest) return;
+      if (!details) {
+        $("courier-planner-card").hidden = error.status === 404 || error.status === 403;
+        $("planner-card-summary").textContent = "План временно недоступен.";
+      } else {
+        $("planner-summary").textContent = "Не удалось загрузить план. Попробуй ещё раз.";
+      }
+    }
+  }
+
+  for (let hour = 0; hour <= 24; hour++) {
+    if (hour < 24) $("planner-start").add(new Option(plannerHour(hour), hour));
+    if (hour > 0) $("planner-end").add(new Option(plannerHour(hour), hour));
+  }
+  for (const day of ["today", "tomorrow"]) {
+    $(`planner-${day}`).addEventListener("click", () => {
+      plannerDay = day;
+      loadCourierPlanner(day, true);
+    });
+  }
+  $("planner-location").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const message = $("planner-form-message");
+    button.disabled = true;
+    try {
+      await plannerDistricts();
+      const district = await localDistrictFromLocation((status) => { message.textContent = status; });
+      $("planner-district").value = district;
+      message.textContent = "Район выбран. Сохрани его, если планируешь работать здесь.";
+    } catch (error) { message.textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+  $("planner-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const message = $("planner-form-message");
+    const button = event.currentTarget.querySelector('[type="submit"]');
+    const payload = { district: $("planner-district").value, vehicle_type: $("planner-vehicle").value,
+      start_hour: Number($("planner-start").value), end_hour: Number($("planner-end").value) };
+    if (payload.start_hour >= payload.end_hour) {
+      message.textContent = "Укажи промежуток в пределах одного дня.";
+      return;
+    }
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      await api(plannerEndpoint, { method: "PUT", body: JSON.stringify(payload) });
+      $("planner-settings").open = false;
+      if (plannerDay !== "today") await loadCourierPlanner();
+      await loadCourierPlanner(plannerDay, true);
+    } catch (error) { message.textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+
   async function loadDashboard() {
     const request = ++dashboardRequest;
     const requestedRole = workType;
     const query = new URLSearchParams({ work_type: requestedRole, period });
     const data = await (await api(`/api/dashboard?${query}`)).json();
     if (request !== dashboardRequest) return;
+    if (shell.dataset.activeView === "overview") loadCourierPlanner();
     renderFinancialSummary("finance", data);
     if (period === "day") {
       renderFinancialSummary("today", data);
