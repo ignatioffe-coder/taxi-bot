@@ -4793,4 +4793,20 @@
       if (element && target !== "summary") element.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   });
+  document.querySelectorAll("[data-map-layer]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll("[data-map-layer]").forEach((item) => item.classList.remove("active"));
+      button.classList.add("active");
+      const layer = button.dataset.mapLayer;
+      const select = $("map-layer");
+      if (select) {
+        select.value = layer;
+        select.dispatchEvent(new Event("change"));
+      }
+    });
+  });
+  $("reference-location-button")?.addEventListener("click", () => {
+    detectCurrentDistrict();
+    showToast("Обновляем твоё местоположение");
+  });
 })();
