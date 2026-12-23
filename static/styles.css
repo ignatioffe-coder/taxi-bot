@@ -1236,3 +1236,21 @@ body{background:#090b0e;font-size:14px}
 .game-task-card,.game-achievement-card{border-radius:14px;background:var(--surface-raised);border-color:var(--line)}
 .finance-summary-strip>div{background:var(--surface);border-color:#252a31}
 @media(max-width:350px){.app-shell{padding-inline:12px}.profit-amount{font-size:34px}}
+
+/* Exact reference composition */
+#view-overview{display:grid;gap:12px}
+#view-overview>.profit-card{order:1}
+#view-overview>.quick-actions{order:2}
+#view-overview>#now-decision-card{order:3}
+#view-overview>.return-hook{order:4}
+#view-overview>#overview-gamification{order:5}
+#view-overview>.weekly-goal-card{order:6}
+#view-overview>.welcome,#view-overview>.period-switch{order:0}
+.reference-map-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 10px}
+.reference-map-tabs{display:flex;gap:4px;padding:4px;border:1px solid var(--line);border-radius:13px;background:var(--surface)}
+.reference-map-tab{min-height:36px;padding:8px 13px;border:0;border-radius:10px;background:transparent;color:var(--muted);font-size:12px;font-weight:700}
+.reference-map-tab.active{background:var(--surface-raised);color:var(--text);box-shadow:inset 0 0 0 1px #42464c}
+.reference-location-button{min-height:36px;padding:7px 10px;border:0;background:transparent;color:var(--orange);font-size:12px;font-weight:750;white-space:nowrap}
+#view-districts>.page-intro{margin-bottom:4px}
+#view-districts>.map-card{margin-top:0}
+#view-districts>.map-card #coefficient-map{height:355px}
