@@ -315,6 +315,81 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         config.DB_PATH = self.previous_db_path
         self.temp_dir.cleanup()
 
+    async def test_repeating_shift_submissions_does_not_duplicate_money_or_xp(self):
+        import database
+        import uuid
+
+        await self.complete_onboarding(work_type="courier")
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        manual = {"work_type": "courier", "hours_worked": 2, "gross_income": 400,
+                  "cash_expenses_known": True, "request_key": str(uuid.uuid4())}
+        responses = await asyncio.gather(*(
+            self.client.post("/api/shifts", headers=headers, json=manual) for _ in range(3)
+        ))
+        self.assertTrue(all(response.status == 200 for response in responses))
+        results = [await response.json() for response in responses]
+        self.assertEqual(len({result["shift_id"] for result in results}), 1)
+        started = await self.client.post("/api/shifts/start", headers=headers, json={"work_type": "courier"})
+        active_id = (await started.json())["shift"]["id"]
+        now = config.get_moscow_time().replace(microsecond=0)
+        with sqlite3.connect(config.DB_PATH) as conn:
+            conn.execute(
+                """UPDATE active_work_shifts SET started_at = ?, status = 'paused',
+                   paused_at = ?, paused_seconds = 600 WHERE id = ?""",
+                ((now - timedelta(hours=2)).isoformat(" "), (now - timedelta(minutes=20)).isoformat(" "), active_id),
+            )
+        endpoint = f"/api/shifts/{active_id}/complete"
+        responses = await asyncio.gather(*(
+            self.client.post(endpoint, headers=headers, json={"gross_income": 700, "cash_expenses_known": True})
+            for _ in range(3)
+        ))
+        self.assertTrue(all(response.status == 200 for response in responses))
+        finished = [await response.json() for response in responses]
+        self.assertEqual(len({item["completed_shift_id"] for item in finished}), 1)
+        self.assertEqual(finished[0]["hours_worked"], 1.5)
+        self.assertIsNone(database.get_active_work_shift(123456, "courier"))
+        with sqlite3.connect(config.DB_PATH) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*), SUM(gross_income) FROM work_shifts").fetchone(), (2, 1100))
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM xp_events WHERE event_key = ?",
+                (f"shift_report:{finished[0]['completed_shift_id']}",),
+            ).fetchone()[0], 1)
+
+    async def test_overview_keeps_unknown_expenses_and_weekly_roles_separate(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        onboarding = await self.client.post("/api/onboarding", headers=headers,
+            json={"name": "Courier", "work_type": "courier", "vehicle_type": "bicycle"})
+        self.assertEqual(onboarding.status, 200)
+        profile = await (await self.client.get("/api/profile", headers=headers)).json()
+        self.assertEqual(profile["vehicle_type"], "bicycle")
+        current = config.get_moscow_time().date()
+        def shift(day, cost_known, amount=400, role="courier", hours=2):
+            database.add_work_shift(
+                123456, role, "Арбат", amount, 0, 100, 0, 0, 0, hours,
+                orders_count=6, orders_count_known=True, work_date=(current - timedelta(days=day)).isoformat(),
+                cash_expenses_known=cost_known,
+            )
+        shift(0, False)
+        shift(1, True)
+        shift(2, True)
+        shift(8, True)
+        shift(9, True, hours=0)
+        shift(1, True, amount=9999, role="taxi")
+        endpoint = "/api/overview/insights?work_type=courier"
+        response = await self.client.get(endpoint, headers=headers)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        data = await response.json()
+        self.assertEqual(data["today"]["gross"], 400)
+        self.assertIsNone(data["today"]["expenses"])
+        self.assertIsNone(data["today"]["net"])
+        self.assertEqual(data["current_week"], {"shifts": 2, "hours": 4, "orders": 12, "net_per_hour": 150})
+        self.assertIsNone(data["previous_week"]["net_per_hour"])
+        summary = database.get_work_summary(123456, "courier", datetime.combine(current, datetime.min.time()))
+        self.assertIsNone(summary["net_income"])
+        self.assertIsNone(summary["chart"][-1]["net_income"])
+
     async def test_courier_planner_persists_timezone_and_filters_history(self):
         import database
 

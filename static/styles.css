@@ -1221,3 +1221,15 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 @media (max-width: 380px) {
   .planner-hours { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+
+#my-shift-today .now-decision-topline { flex-wrap: wrap; }
+#my-shift-today h2 { margin: 0; font-size: var(--text-title, 18px); }
+#my-shift-next { width: 100%; }
+.weekly-summary, .offer-calculator { min-width: 0; }
+.weekly-summary summary, .offer-calculator summary { cursor: pointer; padding: 8px 0; font-weight: 650; }
+.weekly-metrics { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.weekly-metrics dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+@media (max-width: 359px) {
+  .offer-calculator .form-row { grid-template-columns: 1fr; }
+}

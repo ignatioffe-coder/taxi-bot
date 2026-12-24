@@ -495,6 +495,17 @@ async def courier_shift_planner(request: web.Request) -> web.Response:
     return web.json_response(result, headers=headers)
 
 
+async def overview_insights(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    work_type = request.query.get("work_type")
+    if work_type not in WORK_TYPES:
+        raise web.HTTPBadRequest(text="Choose taxi or courier")
+    result = await asyncio.to_thread(
+        database.get_overview_insights, user["id"], work_type, config.get_moscow_time().date()
+    )
+    return web.json_response(result, headers={"Cache-Control": "no-store"})
+
+
 async def dashboard(request: web.Request) -> web.Response:
     user = await _onboarded_user(request)
     access = await asyncio.to_thread(database.get_subscription_access, user["id"])
@@ -953,6 +964,8 @@ async def complete_active_shift(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Request body must be valid JSON")
     if not isinstance(payload, dict):
         raise web.HTTPBadRequest(text="Request body must be a JSON object")
+    if "cash_expenses_known" in payload and type(payload["cash_expenses_known"]) is not bool:
+        raise web.HTTPBadRequest(text="cash_expenses_known must be true or false")
     for field in AMOUNT_FIELDS:
         payload[field] = _validated_amount(payload, field)
     payload["distance_km"] = _validated_amount(payload, "distance_km", maximum=2000)
@@ -1001,7 +1014,7 @@ async def edit_completed_shift(request: web.Request) -> web.Response:
         raise web.HTTPNotFound(text="Shift not found")
     allowed_fields = AMOUNT_FIELDS | {
         "district", "hours_worked", "distance_km", "orders_count",
-        "orders_count_known", "started_at", "work_date", "work_type",
+        "orders_count_known", "cash_expenses_known", "started_at", "work_date", "work_type",
     }
     if set(payload) - allowed_fields:
         raise web.HTTPBadRequest(text="Unsupported shift field")
@@ -1034,6 +1047,10 @@ async def edit_completed_shift(request: web.Request) -> web.Response:
                 text="orders_count must be an integer from 0 to 1000"
             )
         updates["orders_count"] = orders_count
+    if "cash_expenses_known" in payload:
+        if type(payload["cash_expenses_known"]) is not bool:
+            raise web.HTTPBadRequest(text="cash_expenses_known must be true or false")
+        updates["cash_expenses_known"] = payload["cash_expenses_known"]
     if "orders_count_known" in payload:
         if not isinstance(payload["orders_count_known"], bool):
             raise web.HTTPBadRequest(text="orders_count_known must be true or false")
@@ -1337,6 +1354,17 @@ async def submit_shift(request: web.Request) -> web.Response:
         work_date_value = started_at[:10]
     work_date = _parse_shift_work_date(work_date_value)
 
+    cash_expenses_known = payload.get("cash_expenses_known")
+    if "cash_expenses_known" in payload and type(cash_expenses_known) is not bool:
+        raise web.HTTPBadRequest(text="cash_expenses_known must be true or false")
+    request_key = payload.get("request_key")
+    if request_key is not None:
+        if not isinstance(request_key, str):
+            raise web.HTTPBadRequest(text="Invalid shift request key")
+        try:
+            request_key = str(uuid.UUID(request_key))
+        except ValueError:
+            raise web.HTTPBadRequest(text="Invalid shift request key")
     profile = await asyncio.to_thread(
         database.get_driver_profile,
         user["id"],
@@ -1366,6 +1394,8 @@ async def submit_shift(request: web.Request) -> web.Response:
         started_at=started_at,
         vehicle_type=profile.get("vehicle_type") or "",
         work_date=work_date,
+        request_key=request_key,
+        cash_expenses_known=cash_expenses_known,
     )
     return web.json_response({"saved": True, "shift_id": shift_id})
 
@@ -1581,7 +1611,7 @@ async def complete_onboarding(request: web.Request) -> web.Response:
     user = _authenticated_user(request)
     payload = await _order_json(request)
     if not {"name", "work_type"} <= payload.keys() or payload.keys() - {
-        "name", "work_type", "acceptance",
+        "name", "work_type", "acceptance", "vehicle_type",
     }:
         raise web.HTTPBadRequest(text="Name and work type are required")
     if await asyncio.to_thread(database.is_user_onboarded, user["id"]):
@@ -1605,6 +1635,9 @@ async def complete_onboarding(request: web.Request) -> web.Response:
     if not isinstance(work_type, str) or work_type not in WORK_TYPES:
         raise web.HTTPBadRequest(text="Choose taxi or courier")
 
+    vehicle = payload.get("vehicle_type", "")
+    if not isinstance(vehicle, str) or vehicle not in VEHICLE_TYPES:
+        raise web.HTTPBadRequest(text="Choose an available transport type")
     await asyncio.to_thread(
         database.add_user,
         user["id"],
@@ -1617,6 +1650,7 @@ async def complete_onboarding(request: web.Request) -> web.Response:
         user["id"],
         name.strip(),
         work_type,
+        vehicle_type=vehicle,
         **(documents or {}),
     )
     await asyncio.to_thread(database.get_subscription_access, user["id"])
@@ -2819,6 +2853,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/courier/shift-planner", courier_shift_planner)
     app.router.add_put("/api/courier/shift-planner", courier_shift_planner)
     app.router.add_get("/api/dashboard", dashboard)
+    app.router.add_get("/api/overview/insights", overview_insights)
     app.router.add_get("/api/profile", get_profile)
     app.router.add_post("/api/subscription/payment", create_subscription_payment)
     app.router.add_post("/api/subscription/promo-preview", preview_partner_promo)

@@ -64,6 +64,9 @@
   let watchedDistricts = [];
   let paymentInProgress = false;
   let activeShift = null;
+  let completingActiveShiftId = null;
+  let manualShiftRequestKey = null;
+  let activeShiftRequest = 0;
   let activeShiftTimerId = null;
   let editingShiftId = null;
   let newsKind = "news";
@@ -348,10 +351,24 @@
       error.status = 401;
       throw error;
     }
-    const response = await fetch(path, {
-      ...fetchOptions,
-      headers: { ...headers, ...(fetchOptions.headers || {}) },
-    });
+    const read = !fetchOptions.method || fetchOptions.method === "GET";
+    const controller = read && !fetchOptions.signal ? new AbortController() : null;
+    const timeout = controller ? window.setTimeout(() => controller.abort(), 15000) : null;
+    let response;
+    try {
+      response = await fetch(path, {
+        ...(read && { cache: "no-store" }),
+        ...fetchOptions,
+        ...(controller && { signal: controller.signal }),
+        headers: { ...headers, ...(fetchOptions.headers || {}) },
+      });
+    } catch (error) {
+      if (error.name === "AbortError") throw new Error("Сервер не ответил вовремя. Попробуй ещё раз.");
+      if (navigator.onLine === false) throw new Error("Нет подключения. Данные формы остаются на экране.");
+      throw new Error("Нет связи с MOVENTA. Проверь подключение и попробуй ещё раз.");
+    } finally {
+      if (timeout !== null) window.clearTimeout(timeout);
+    }
     if (returnConflict && response.status === 409) return response;
     if (!response.ok) {
       const paymentConflict = response.status === 409
@@ -1565,6 +1582,7 @@
   const mainViews = new Set(["overview", "districts", "diary", "profile"]);
   const protectedViews = { partner: "partner-profile-card", admin: "admin-panel" };
   const pageHistory = ["overview"];
+  let restoringHistoryDepth = null;
   const dirtyForms = new Set();
   let subscriptionTrigger = null;
 
@@ -1663,30 +1681,34 @@
       owner.append($("orders-card"));
       if (view === "orderlist" || financeTab === "orders") loadScreenshotOrders();
     }
+    if (view === "privacy") renderPrivacyConsents().catch(showError);
+    if (view === "order") refreshOcrEntry();
     if (view === "news") loadNews().catch(showError);
     if (view === "support") renderSupportRequests().catch(showError);
     if (view === "shiftplanner") loadCourierPlanner(plannerDay, true);
-    if (view === "overview") loadCourierPlanner();
+    if (view === "overview") { loadCourierPlanner(); loadOverviewInsights(); }
     if (view === "goals") loadDiaryGoals().catch(showError);
     window.scrollTo({ top: 0, behavior: "instant" });
     if (view !== "overview") $("page-title").focus({ preventScroll: true });
   }
 
   function setView(view) {
-    if (!$(`view-${view}`) || view === shell.dataset.activeView) return;
-    if (protectedViews[view] && $(protectedViews[view]).hidden) return;
+    if (!$(`view-${view}`)) return false;
+    if (view === shell.dataset.activeView) return true;
+    if (protectedViews[view] && $(protectedViews[view]).hidden) return false;
     if (view === "districts" && !hasPlanFeature("map")) {
       if (!hasTelegramAuth) {
         showError({ status: 401 });
-        return;
+        return false;
       }
       showSubscriptionScreen(currentSubscription);
-      return;
+      return false;
     }
-    if (!confirmLeave()) return;
+    if (!confirmLeave()) return false;
     pageHistory.push(view);
     window.history.pushState({ moventaView: view, depth: pageHistory.length }, "");
     renderView(view);
+    return true;
   }
 
   function goBack() {
@@ -1699,10 +1721,18 @@
   window.addEventListener("popstate", (event) => {
     const depth = event.state?.depth;
     const view = event.state?.moventaView;
+    if (restoringHistoryDepth !== null) {
+      if (depth === restoringHistoryDepth) restoringHistoryDepth = null;
+      return;
+    }
     if (!depth || !$(`view-${view}`)) return;
     if (!$("subscription-screen").hidden) closeSubscriptionDialog();
     if (!confirmLeave()) {
-      window.history.go(pageHistory.length - depth);
+      const delta = pageHistory.length - depth;
+      if (delta) {
+        restoringHistoryDepth = pageHistory.length;
+        window.history.go(delta);
+      }
       return;
     }
     const allowed = !(protectedViews[view] && $(protectedViews[view]).hidden)
@@ -1713,7 +1743,7 @@
   });
   document.addEventListener("input", (event) => {
     const form = event.target.form;
-    if (form?.closest(".view")) dirtyForms.add(form);
+    if (form?.closest(".view") && form.id !== "offer-form") dirtyForms.add(form);
   });
   $("page-back").addEventListener("click", goBack);
   tg?.BackButton?.onClick(goBack);
@@ -1742,8 +1772,25 @@
     options.hidden = !options.hidden;
     $("role-control").setAttribute("aria-expanded", String(!options.hidden));
   });
+  async function refreshOcrEntry() {
+    const status = $("order-ocr-status");
+    $("order-open-chat").disabled = true;
+    status.textContent = "Проверяем доступность OCR…";
+    try {
+      const { ocr } = await (await api("/api/privacy/consents")).json();
+      if (!ocr.version) status.textContent = "Документ для OCR пока недоступен. Можно записать заказ вручную.";
+      else if (!ocr.accepted) status.textContent = "Для распознавания нужно согласие. Ручной ввод уже доступен.";
+      else {
+        $("order-open-chat").disabled = false;
+        status.textContent = "Распознавание доступно в чате с ботом.";
+      }
+    } catch (error) {
+      status.textContent = "Не удалось проверить OCR. Используй ручной ввод.";
+    }
+  }
+
   $("order-open-chat").addEventListener("click", () => {
-    if (hasTelegramAuth) tg.close();
+    if (hasTelegramAuth && typeof tg.close === "function") tg.close();
     else showToast("Открой чат с ботом MOVENTA в Telegram и отправь скриншот.");
   });
 
@@ -1848,6 +1895,12 @@
         body: JSON.stringify({ work_type: value }),
       });
       workType = value;
+      activeShift = null;
+      resetShiftEditMode();
+      lastOverview = null;
+      $("my-week-metrics").replaceChildren();
+      $("my-week-note").textContent = "Загружаем ставки и смены для выбранной роли…";
+      renderMyShift();
       updateWorkTypeButtons();
       if (workType !== "courier") loadCourierPlanner();
       await Promise.all([
@@ -1857,6 +1910,7 @@
         loadProfile(value),
         loadDiaryGoals(),
         loadActiveShift(),
+        loadOverviewInsights(),
       ]);
     } catch (error) {
       $("profile-work-type").value = workType;
@@ -2882,7 +2936,7 @@
         + Number(shift.rental_cost || 0) + Number(shift.insurance_cost || 0)
         + Number(shift.tax_cost || 0) + Number(shift.charging_cost || 0)
         + Number(shift.connectivity_cost || 0);
-      const net = Number(shift.gross_income) + Number(shift.tips) - expenses;
+      const net = shift.cash_expenses_known === 0 ? null : Number(shift.gross_income) + Number(shift.tips) - expenses;
       const row = document.createElement("article");
       row.className = "shift-row";
       const info = document.createElement("div");
@@ -2912,8 +2966,8 @@
       const money = document.createElement("div");
       money.className = "shift-money";
       const netValue = document.createElement("strong");
-      netValue.className = screenshotOrders ? "shift-net" : `shift-net ${net >= 0 ? "positive" : "negative"}`;
-      netValue.textContent = screenshotOrders ? "—" : currency.format(net);
+      netValue.className = screenshotOrders || net === null ? "shift-net" : `shift-net ${net >= 0 ? "positive" : "negative"}`;
+      netValue.textContent = screenshotOrders || net === null ? "—" : currency.format(net);
       const gross = document.createElement("span");
       gross.className = "shift-gross";
       gross.textContent = `доходы ${currency.format(Number(shift.gross_income) + Number(shift.tips))}`;
@@ -2932,7 +2986,9 @@
   }
 
   function beginShiftEdit(shift) {
+    if (!setView("shifts") || !confirmLeave()) return;
     const form = $("shift-form");
+    completingActiveShiftId = null;
     editingShiftId = Number(shift.id);
     syncShiftHoursInput();
     [
@@ -2954,6 +3010,7 @@
       ? String(shift.orders_count || 0)
       : "";
     form.elements.edit_reason.value = "";
+    $("shift-expenses-known").checked = shift.cash_expenses_known === 1;
     form.elements.edit_reason.required = true;
     $("shift-edit-reason-field").hidden = false;
     $("shift-page-title").textContent = "Исправить смену";
@@ -2963,12 +3020,12 @@
     $("shift-message").textContent =
       "Укажи причину изменения — она сохранится в истории правок.";
     updateShiftPreview();
-    setView("shifts");
     form.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function resetShiftEditMode() {
     editingShiftId = null;
+    completingActiveShiftId = null;
     syncShiftHoursInput();
     $("shift-edit-reason-field").hidden = true;
     $("shift-form").elements.edit_reason.required = false;
@@ -3031,8 +3088,9 @@
     + read("insurance_cost") + read("tax_cost") + read("charging_cost")
     + read("connectivity_cost");
     const net = income - expenses;
-    $("shift-net-preview").textContent = currency.format(net);
-    $("shift-net-preview").style.color = net >= 0 ? "var(--mint)" : "var(--red)";
+    const known = $("shift-expenses-known").checked;
+    $("shift-net-preview").textContent = known ? currency.format(net) : "Расходы не подтверждены";
+    $("shift-net-preview").style.color = known ? (net >= 0 ? "var(--mint)" : "var(--red)") : "";
   }
 
   function renderDocumentStatuses(profile) {
@@ -3592,7 +3650,7 @@
       activeShift.status === "paused",
     );
     const hoursInput = $("shift-form").elements.hours_worked;
-    if (hoursInput.readOnly && activeShift && editingShiftId === null) {
+    if (hoursInput.readOnly && activeShift?.id === completingActiveShiftId && editingShiftId === null) {
       hoursInput.value = (durations.activeSeconds / 3600).toFixed(2);
     }
   }
@@ -3609,19 +3667,26 @@
 
   function syncShiftHoursInput() {
     const hoursInput = $("shift-form").elements.hours_worked;
-    const timerControlsHours = Boolean(activeShift && editingShiftId === null);
+    const timerControlsHours = completingActiveShiftId !== null && editingShiftId === null;
+    $("shift-mode-note").textContent = timerControlsHours
+      ? "Эта запись завершит смену по таймеру."
+      : editingShiftId !== null ? "Исправление сохранённой смены."
+      : activeShift ? "Ручная запись. Текущий таймер продолжит работу." : "Ручная запись смены.";
     hoursInput.readOnly = timerControlsHours;
     $("hours-input-hint").textContent =
       timerControlsHours
         ? "Длительность заполнится по таймеру; паузы не входят в рабочее время."
         : "Без часов не посчитать доход в час.";
-    if (timerControlsHours) updateActiveShiftTimer();
+    if (timerControlsHours && activeShift?.id === completingActiveShiftId) updateActiveShiftTimer();
   }
 
   async function loadActiveShift() {
     if (!hasTelegramAuth) return null;
+    const request = ++activeShiftRequest;
+    const role = workType;
     const response = await api(`/api/shifts/active?${new URLSearchParams({ work_type: workType })}`);
     const data = await response.json();
+    if (request !== activeShiftRequest || workType !== role) return null;
     activeShift = data.shift;
     $("start-shift").hidden = Boolean(activeShift);
     $("pause-shift").hidden = !activeShift || activeShift.status !== "active";
@@ -3645,7 +3710,7 @@
       $("active-shift-clock-state").textContent =
         activeShift.status === "paused" ? "Пауза" : "Идёт";
       $("active-shift-caption").textContent =
-        `Начало: ${started.toLocaleString("ru-RU")}${activeShift.district ? ` · район ${activeShift.district}` : ""}`;
+        `Начало: ${started.toLocaleString("ru-RU", {timeZone: "Europe/Moscow"})}${activeShift.district ? ` · район ${activeShift.district}` : ""}`;
       syncActiveShiftTimer();
       syncShiftHoursInput();
     } else {
@@ -3660,10 +3725,14 @@
       $("active-shift-paused-duration").textContent = "00:00:00";
       syncShiftHoursInput();
     }
+    renderMyShift();
     return activeShift;
   }
 
-  $("start-shift").addEventListener("click", async () => {
+  $("start-shift").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    button.disabled = true;
     $("active-shift-message").textContent = "";
     try {
       await api("/api/shifts/start", {
@@ -3678,7 +3747,7 @@
       $("active-shift-message").textContent = "Смена начата.";
     } catch (error) {
       $("active-shift-message").textContent = error.message || "Не удалось начать смену.";
-    }
+    } finally { button.disabled = false; }
   });
 
   async function changeActiveShift(action) {
@@ -3698,16 +3767,45 @@
 
   $("pause-shift").addEventListener("click", () => changeActiveShift("pause"));
   $("resume-shift").addEventListener("click", () => changeActiveShift("resume"));
+  async function ensureManualDistricts() {
+    const select = $("shift-district");
+    if (select.options.length > 1) return;
+    const response = await fetch("/static/district-centers.json");
+    if (!response.ok) return;
+    const list = Object.keys((await response.json()).districts || {});
+    if (select.options.length === 1) {
+      list.sort((a, b) => a.localeCompare(b, "ru")).forEach((district) => select.add(new Option(district, district)));
+    }
+  }
+
+  function openManualShift() {
+    if (!setView("shifts")) return;
+    const form = $("shift-form");
+    if (completingActiveShiftId !== null || editingShiftId !== null) {
+      if (!confirmLeave()) return;
+      form.reset();
+      setWorkDate();
+      resetShiftEditMode();
+    }
+    ensureManualDistricts().catch(() => {});
+    updateShiftPreview();
+  }
+
   function openActiveShiftForCompletion() {
-    if (!activeShift) return;
-    if (activeShift && activeShift.district) {
-      $("shift-district").value = activeShift.district;
+    if (!activeShift || !setView("shifts") || !confirmLeave()) return;
+    const form = $("shift-form");
+    form.reset();
+    resetShiftEditMode();
+    completingActiveShiftId = activeShift.id;
+    const district = activeShift.district;
+    if (district) {
+      ensureManualDistricts().then(() => {
+        if (completingActiveShiftId !== null && !form.elements.district.value) form.elements.district.value = district;
+      }).catch(() => {});
     }
-    if (activeShift && activeShift.started_at) {
-      setWorkDate(activeShift.started_at.slice(0, 10));
-      syncShiftHoursInput();
-    }
-    setView("shifts");
+    setWorkDate(activeShift.started_at.slice(0, 10));
+    syncShiftHoursInput();
+    updateShiftPreview();
   }
   $("complete-shift").addEventListener("click", openActiveShiftForCompletion);
 
@@ -4041,6 +4139,7 @@
         }
         return;
       }
+      dirtyForms.delete(orderForm);
       prepareOrderEditor("manual");
       await showOrderDetail(result.order);
       loadDashboard().catch(showError);
@@ -4490,11 +4589,141 @@
     message.textContent = "";
     try {
       await api(plannerEndpoint, { method: "PUT", body: JSON.stringify(payload) });
+      dirtyForms.delete(button.form);
       $("planner-settings").open = false;
       if (plannerDay !== "today") await loadCourierPlanner();
       await loadCourierPlanner(plannerDay, true);
     } catch (error) { message.textContent = error.message; }
     finally { button.disabled = false; }
+  });
+
+  let overviewRequest = 0;
+  let lastOverview = null;
+
+  function myShiftNextAction(active, totals) {
+    if (active) return { label: "Завершить текущую смену", action: "complete" };
+    if (totals?.pending_orders) return { label: "Сверить заказы со сменами", action: "orders" };
+    if (totals?.unknown_expense_records) return { label: "Уточнить расходы", action: "shifts" };
+    if (totals?.records) return { label: "Открыть финансы", action: "diary" };
+    return { label: "Записать первую смену", action: "shifts" };
+  }
+
+  function renderMyShift() {
+    const totals = lastOverview?.today;
+    $("my-shift-status").textContent = activeShift
+      ? activeShift.status === "paused" ? "На паузе" : "Идёт" : "Таймер выключен";
+    $("today-gross").textContent = nullableMoney(totals?.gross);
+    $("today-expenses").textContent = nullableMoney(totals?.expenses);
+    $("today-net").textContent = nullableMoney(totals?.net);
+    $("my-shift-finance-note").textContent = totals?.pending_orders
+      ? "Есть заказы, которые нужно сверить со сменой."
+      : totals?.unknown_expense_records ? "Чистый доход пока неизвестен. Уточни расходы."
+        : totals?.records ? "Чистый доход по подтверждённым записям."
+          : lastOverview ? "Сегодня ещё нет подтверждённых записей." : "Сегодняшние итоги появятся после загрузки.";
+    const goal = lastOverview?.week_goal;
+    $("my-shift-goal").textContent = goal?.target
+      ? goal.net == null ? "Прогресс недельной цели появится после подтверждения расходов."
+        : "Цель недели · " + nullableMoney(goal.net) + " из " + currency.format(goal.target) : "";
+    const action = myShiftNextAction(activeShift, totals);
+    $("my-shift-next").textContent = hasTelegramAuth ? action.label : "Открыть MOVENTA в Telegram";
+    $("my-shift-next").dataset.action = action.action;
+  }
+
+  $("my-shift-next").addEventListener("click", () => {
+    if (!hasTelegramAuth) return showError({status: 401});
+    const action = $("my-shift-next").dataset.action;
+    if (action === "complete") openActiveShiftForCompletion();
+    else if (action === "orders") setView("orderlist");
+    else if (action === "diary") setView("diary");
+    else openManualShift();
+  });
+
+  function renderWeeklyComparison(info) {
+    const list = $("my-week-metrics");
+    list.replaceChildren();
+    const current = info.current_week;
+    const previous = info.previous_week;
+    if (!current.shifts && !previous.shifts) {
+      $("my-week-note").textContent = "Сохрани смену, чтобы начать собирать личную историю.";
+      return;
+    }
+    $("my-week-note").textContent = "Последние 7 завершившихся дней и предыдущие 7 по Москве.";
+    const number = (value) => value.toLocaleString("ru-RU");
+    const cash = (value) => currency.format(value) + "/ч";
+    const values = [
+      ["Смены", current.shifts, previous.shifts, number],
+      ["Рабочее время", current.hours, previous.hours, (value) => number(value) + " ч"],
+      [workType === "taxi" ? "Поездки" : "Заказы", current.orders, previous.orders, number],
+      ["Чистый доход в час", current.net_per_hour, previous.net_per_hour, cash],
+    ];
+    values.forEach(([label, latest, before, format]) => {
+      const name = document.createElement("dt");
+      const value = document.createElement("dd");
+      name.textContent = label;
+      value.textContent = latest == null ? "Недостаточно данных" : format(latest);
+      if (latest != null && before != null) value.textContent += " · было " + format(before);
+      list.append(name, value);
+    });
+    if (current.net_per_hour == null || previous.net_per_hour == null) {
+      $("my-week-note").textContent += " Для сравнения ставки нужны часы и подтверждённые расходы минимум в двух сменах каждого периода.";
+    }
+  }
+
+  async function loadOverviewInsights() {
+    if (!hasTelegramAuth) { renderMyShift(); return; }
+    const request = ++overviewRequest;
+    const role = workType;
+    try {
+      const result = await (await api("/api/overview/insights?work_type=" + encodeURIComponent(role))).json();
+      if (request !== overviewRequest || workType !== role) return;
+      lastOverview = result;
+      renderMyShift();
+      renderWeeklyComparison(result);
+    } catch (error) {
+      if (request !== overviewRequest || workType !== role) return;
+      $("my-shift-finance-note").textContent = lastOverview ? "Последние загруженные итоги. Не удалось обновить."
+        : "Итоги не загрузились. Ручная запись остаётся доступна.";
+    }
+  }
+
+  function loadHomePanels() {
+    renderMyShift();
+    loadOverviewInsights();
+    loadActiveShift().catch(() => {
+      if (!activeShift) $("my-shift-status").textContent = "Статус недоступен";
+    });
+    loadDashboard().catch(showError);
+    loadDiaryGoals().catch(() => {});
+  }
+
+  function calculateOffer(payout, expenses, minutes, distance, target) {
+    if (!Number.isFinite(payout) || payout < 0) return null;
+    const net = Number.isFinite(expenses) && expenses >= 0 ? payout - expenses : null;
+    const rate = net !== null && minutes > 0 ? net * 60 / minutes : null;
+    return {
+      net, rate, perKm: net !== null && distance > 0 ? net / distance : null,
+      reachesTarget: rate !== null && Number.isFinite(target) && target >= 0 ? rate >= target : null,
+    };
+  }
+
+  $("offer-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const input = (name) => $(name).valueAsNumber;
+    const result = calculateOffer(input("offer-payout"), input("offer-costs"), input("offer-minutes"),
+      input("offer-distance"), input("offer-target"));
+    if (!result) return;
+    const notes = [];
+    if (result.net === null) notes.push("Чистый доход неизвестен без расходов.");
+    else notes.push(currency.format(result.net) + " после введённых расходов.");
+    if (result.rate === null) notes.push("Ставка требует расходов и времени.");
+    else notes.push(currency.format(result.rate) + "/ч по этому предложению.");
+    if (result.perKm !== null) notes.push(currency.format(result.perKm) + "/км.");
+    if (result.reachesTarget === true) notes.push("По введённым параметрам достигает твоего минимума.");
+    if (result.reachesTarget === false) notes.push("По введённым параметрам ниже твоего минимума.");
+    $("offer-result").textContent = notes.join(" ");
+  });
+  $("offer-form").addEventListener("input", () => {
+    $("offer-result").textContent = "Данные изменились. Рассчитай снова.";
   });
 
   async function loadDashboard() {
@@ -4505,16 +4734,6 @@
     if (request !== dashboardRequest) return;
     if (shell.dataset.activeView === "overview") loadCourierPlanner();
     renderFinancialSummary("finance", data);
-    if (period === "day") {
-      renderFinancialSummary("today", data);
-    } else {
-      query.set("period", "day");
-      (async () => {
-        const daily = await (await api(`/api/dashboard?${query}`)).json();
-        if (request === dashboardRequest) renderFinancialSummary("today", daily);
-      })().catch(showError);
-    }
-
     $("gross-income").textContent = currency.format(data.summary.gross_income + data.summary.tips);
     $("screenshot-order-income").textContent = currency.format(
       data.summary.screenshot_order_income || 0,
@@ -4570,16 +4789,16 @@
     }
     const weeklyGoal = data.weekly_goal;
     const weeklyTarget = Number(weeklyGoal.target) || 0;
-    const weeklyNet = Number(weeklyGoal.net_income) || 0;
-    const goalProgress = weeklyTarget > 0
+    const weeklyNet = weeklyGoal.net_income;
+    const goalProgress = weeklyTarget > 0 && weeklyNet !== null
       ? Math.max(0, Math.min(100, weeklyNet / weeklyTarget * 100))
       : 0;
     $("weekly-goal-title").textContent = weeklyTarget > 0
-      ? `${currency.format(weeklyNet)} из ${currency.format(weeklyTarget)}`
+      ? `${nullableMoney(weeklyNet)} из ${currency.format(weeklyTarget)}`
       : "Цель не задана";
     $("weekly-goal-progress").style.width = `${goalProgress}%`;
     $("weekly-goal-caption").textContent = weeklyTarget > 0
-      ? weeklyNet >= weeklyTarget
+      ? weeklyNet === null ? "Уточни расходы и сверку заказов." : weeklyNet >= weeklyTarget
         ? "Цель недели достигнута — отличная работа!"
         : `До цели осталось ${currency.format(weeklyTarget - weeklyNet)}.`
       : "Укажи цель в профиле — приложение покажет прогресс.";
@@ -4614,11 +4833,8 @@
   document.querySelector('[data-open-view="forecast"]')?.addEventListener("click", () => {
     if (hasTelegramAuth) api("/api/activity/recommendation", { method: "POST" }).catch(() => {});
   });
-  document.querySelector('[data-open-view="privacy"]')?.addEventListener("click", () => {
-    renderPrivacyConsents().catch(showError);
-  });
   document.querySelectorAll("[data-open-view]").forEach((button) => {
-    button.addEventListener("click", () => setView(button.dataset.openView));
+    button.addEventListener("click", () => button.dataset.openView === "shifts" ? openManualShift() : setView(button.dataset.openView));
   });
   document.querySelectorAll("[data-work-type]").forEach((button) => {
     button.addEventListener("click", () => setWorkType(button.dataset.workType));
@@ -5392,6 +5608,7 @@
         body: JSON.stringify({
           name: $("onboarding-name").value.trim(),
           work_type: form.elements.work_type.value,
+          vehicle_type: $("onboarding-vehicle").value,
           acceptance,
         }),
       });
@@ -5409,9 +5626,8 @@
         showSubscriptionScreen(profile.subscription);
         return;
       }
-      await loadDashboard();
-      await Promise.all([loadDiaryGoals(), loadActiveShift()]);
       $("onboarding-screen").hidden = true;
+      loadHomePanels();
       if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
       loadAdminPanel().catch(showError);
       loadCityWeather().catch(showError);
@@ -5463,6 +5679,7 @@
     const form = event.currentTarget;
     const wasEditing = editingShiftId !== null;
     const shiftId = editingShiftId;
+    const completionId = completingActiveShiftId;
     const value = (name) => Number(form.elements[name].value || 0);
     try {
       const payload = {
@@ -5486,6 +5703,7 @@
         distance_km: value("distance_km"),
         orders_count: Number(form.elements.orders_count.value || 0),
         orders_count_known: form.elements.orders_count.value !== "",
+        cash_expenses_known: $("shift-expenses-known").checked,
       };
       if (wasEditing) {
         const editPayload = {
@@ -5498,22 +5716,26 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(editPayload),
         });
-      } else if (activeShift) {
-        await api(`/api/shifts/${activeShift.id}/complete`, {
+      } else if (completionId !== null) {
+        await api(`/api/shifts/${completionId}/complete`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        activeShift = null;
+        completingActiveShiftId = null;
+        if (activeShift?.id === completionId) activeShift = null;
         syncActiveShiftTimer();
         syncShiftHoursInput();
       } else {
+        manualShiftRequestKey ||= window.crypto.randomUUID();
+        payload.request_key = manualShiftRequestKey;
         await api("/api/shifts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
       }
+      manualShiftRequestKey = null;
       const selectedDistrict = $("shift-district").value;
       form.reset();
       setWorkDate();
@@ -5525,8 +5747,8 @@
         : "Смена сохранена. Хорошая работа!";
       if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
       dirtyForms.delete(form);
-      await Promise.all([loadDashboard(), loadActiveShift()]);
       if (!wasEditing) setView("overview");
+      Promise.allSettled([loadDashboard(), loadActiveShift(), loadOverviewInsights()]);
     } catch (error) {
       showError(error);
     } finally {
@@ -5534,7 +5756,9 @@
     }
   });
 
+  $("onboarding-retry").addEventListener("click", () => window.location.reload());
   setWorkDate();
+  renderMyShift();
   const paymentReturn =
     new URLSearchParams(window.location.search).get("payment") === "return";
   if (hasTelegramAuth) {
@@ -5576,9 +5800,8 @@
           showSubscriptionScreen(profile.subscription);
           return;
         }
-        await loadDashboard();
-        await Promise.all([loadDiaryGoals(), loadActiveShift()]);
         onboardingScreen.hidden = true;
+        loadHomePanels();
         const candidateId = new URLSearchParams(window.location.search).get("order_candidate");
         if (/^[1-9][0-9]{0,15}$/.test(candidateId || "")) {
           openOrderCandidate(candidateId).catch((error) => {
@@ -5594,7 +5817,8 @@
           onboardingScreen.hidden = true;
           return;
         }
-        $("onboarding-message").textContent = "Не удалось проверить профиль. Обнови приложение.";
+        $("onboarding-message").textContent = error.message || "Не удалось проверить профиль.";
+        $("onboarding-retry").hidden = false;
         showError(error);
       }
     })();

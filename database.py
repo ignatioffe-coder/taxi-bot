@@ -323,6 +323,17 @@ def init_db():
                 f"ALTER TABLE work_shifts ADD COLUMN {column} "
                 f"{column_type} NOT NULL DEFAULT 0"
             )
+    for name, kind in (("active_source_id", "INTEGER"), ("request_key", "TEXT"), ("cash_expenses_known", "INTEGER")):
+        if name not in shift_columns:
+            cursor.execute(f"ALTER TABLE work_shifts ADD COLUMN {name} {kind}")
+    cursor.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_work_shifts_active_source
+        ON work_shifts (active_source_id) WHERE active_source_id IS NOT NULL
+    """)
+    cursor.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_work_shifts_request
+        ON work_shifts (user_id, request_key) WHERE request_key IS NOT NULL
+    """)
     if "started_at" not in shift_columns:
         cursor.execute("ALTER TABLE work_shifts ADD COLUMN started_at TEXT")
     if "work_date" not in shift_columns:
@@ -493,10 +504,12 @@ def init_db():
         "distance_km": "COALESCE(SUM(o.distance_km), 0)",
         "orders_count": "COUNT(*)",
         "started_at": "MIN(o.started_at)",
+        "cash_expenses_known": "MIN(o.cash_cost_kopeks IS NOT NULL)",
     }
     projection_sql = ", ".join(projection.get(col, f"s.{col}") for col in shift_columns)
+    cursor.execute("DROP VIEW IF EXISTS financial_shifts")
     cursor.execute(f"""
-        CREATE VIEW IF NOT EXISTS financial_shifts AS
+        CREATE VIEW financial_shifts AS
         SELECT s.* FROM work_shifts s WHERE source <> 'screenshot_orders'
         UNION ALL
         SELECT {projection_sql}
@@ -4046,6 +4059,7 @@ def is_user_onboarded(user_id: int) -> bool:
 def complete_onboarding(
     user_id: int, preferred_name: str, work_type: str, *,
     terms_version: str | None = None, privacy_version: str | None = None,
+    vehicle_type: str = "",
 ) -> bool:
     if work_type not in {"taxi", "courier"}:
         raise ValueError("Unsupported work type")
@@ -4068,12 +4082,12 @@ def complete_onboarding(
             now = get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
             conn.execute(
                 """
-                INSERT INTO driver_profiles (user_id, work_type, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(user_id, work_type) DO UPDATE SET
-                    updated_at = excluded.updated_at
+                INSERT INTO driver_profiles (user_id, work_type, updated_at, vehicle_type)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, work_type) DO UPDATE SET updated_at = excluded.updated_at,
+                    vehicle_type = COALESCE(NULLIF(excluded.vehicle_type, ''), driver_profiles.vehicle_type)
                 """,
-                (user_id, work_type, now),
+                (user_id, work_type, now, vehicle_type),
             )
             if terms_version and privacy_version:
                 conn.execute(
@@ -5045,6 +5059,56 @@ def get_work_orders_summary(
     }
 
 
+SHIFT_EXPENSES = (
+    "fuel_cost", "commission_cost", "maintenance_cost", "other_cost", "rental_cost",
+    "insurance_cost", "tax_cost", "depreciation_cost", "charging_cost", "connectivity_cost",
+)
+SHIFT_INSERT_FIELDS = (
+    "user_id", "work_type", "district", "gross_income", "tips", *SHIFT_EXPENSES,
+    "hours_worked", "distance_km", "orders_count", "orders_count_known", "started_at",
+    "work_date", "vehicle_type", "timestamp", "active_source_id", "request_key", "cash_expenses_known",
+)
+
+
+def _insert_completed_shift(conn, record):
+    columns = ", ".join(SHIFT_INSERT_FIELDS)
+    placeholders = ", ".join("?" for _ in SHIFT_INSERT_FIELDS)
+    shift_id = conn.execute(
+        f"INSERT INTO work_shifts ({columns}) VALUES ({placeholders})",
+        tuple(record.get(key) for key in SHIFT_INSERT_FIELDS),
+    ).lastrowid
+    _record_product_event(conn, record["user_id"], "shift_saved", str(shift_id))
+    return shift_id
+
+
+def _reward_completed_shift(user_id, shift_id):
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        shift = conn.execute(
+            "SELECT * FROM work_shifts WHERE user_id = ? AND id = ?", (user_id, shift_id)
+        ).fetchone()
+        if shift is None:
+            return
+        work_type = shift["work_type"]
+        first_id = conn.execute(
+            """SELECT MIN(id) FROM work_shifts WHERE user_id = ? AND work_type = ?
+               AND source <> 'screenshot_orders'""", (user_id, work_type),
+        ).fetchone()[0]
+    now = datetime.fromisoformat(shift["timestamp"])
+    if shift_id == first_id:
+        award_gamification_xp(user_id, "first_shift", f"first_shift:{user_id}:{work_type}", work_type, now)
+    event = f"shift_report:{shift_id}"
+    award_gamification_xp(user_id, "shift_report", event, work_type, now)
+    update_gamification_task(user_id, "shift_report", work_type, event, now)
+    if sum(shift[key] for key in SHIFT_EXPENSES) > 0:
+        event = f"expense_added:{shift_id}"
+        award_gamification_xp(user_id, "expense_added", event, work_type, now)
+        update_gamification_task(user_id, "expense_added", work_type, event, now)
+    if work_type == "courier" and shift["orders_count_known"]:
+        update_gamification_task(user_id, "courier_shift_report", work_type,
+                                 f"courier_shift_report:{shift_id}", now)
+
+
 def add_work_shift(
     user_id: int,
     work_type: str,
@@ -5068,89 +5132,31 @@ def add_work_shift(
     started_at: str | None = None,
     vehicle_type: str = "",
     work_date: str | None = None,
+    request_key: str | None = None,
+    cash_expenses_known: bool | None = None,
 ) -> int:
-    """Save a completed shift and return its row id."""
+    """Save one completed shift and reuse the receipt on repeated requests."""
     now = get_moscow_time()
-    work_date = work_date or (
-        started_at[:10] if started_at else now.date().isoformat()
-    )
-    with closing(sqlite3.connect(config.DB_PATH)) as conn:
-        with conn:
-            cursor = conn.execute(
-                """
-                INSERT INTO work_shifts (
-                    user_id, work_type, district, gross_income, tips,
-                    fuel_cost, commission_cost, maintenance_cost, other_cost,
-                    rental_cost, insurance_cost, tax_cost, depreciation_cost,
-                    charging_cost, connectivity_cost, hours_worked, distance_km,
-                    orders_count, orders_count_known, started_at, work_date,
-                    vehicle_type, timestamp
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    user_id, work_type, district, gross_income, tips,
-                    fuel_cost, commission_cost, maintenance_cost, other_cost,
-                    rental_cost, insurance_cost, tax_cost, depreciation_cost,
-                    charging_cost, connectivity_cost, hours_worked, distance_km,
-                    orders_count, int(orders_count_known), started_at, work_date,
-                    vehicle_type,
-                    now.strftime("%Y-%m-%d %H:%M:%S"),
-                ),
-            )
-            shift_id = cursor.lastrowid
-            _record_product_event(conn, user_id, "shift_saved", str(shift_id))
-    with closing(sqlite3.connect(config.DB_PATH)) as conn:
-        count = conn.execute(
-            "SELECT COUNT(*) FROM work_shifts WHERE user_id = ? AND work_type = ? AND source <> 'screenshot_orders'",
-            (user_id, work_type),
-        ).fetchone()[0]
-    if count == 1:
-        award_gamification_xp(
-            user_id,
-            "first_shift",
-            f"first_shift:{user_id}:{work_type}",
-            work_type,
-        )
-    award_gamification_xp(
-        user_id,
-        "shift_report",
-        f"shift_report:{shift_id}",
-        work_type,
-    )
-    update_gamification_task(
-        user_id,
-        "shift_report",
-        work_type,
-        f"shift_report:{shift_id}",
-    )
-    total_expenses = sum(
-        (
-            fuel_cost, commission_cost, maintenance_cost, other_cost,
-            rental_cost, insurance_cost, tax_cost, depreciation_cost,
-            charging_cost, connectivity_cost,
-        )
-    )
-    if total_expenses > 0:
-        award_gamification_xp(
-            user_id,
-            "expense_added",
-            f"expense_added:{shift_id}",
-            work_type,
-        )
-        update_gamification_task(
-            user_id,
-            "expense_added",
-            work_type,
-            f"expense_added:{shift_id}",
-        )
-    if work_type == "courier" and orders_count_known:
-        update_gamification_task(
-            user_id,
-            "courier_shift_report",
-            work_type,
-            f"courier_shift_report:{shift_id}",
-        )
+    record = {
+        "user_id": user_id, "work_type": work_type, "district": district,
+        "gross_income": gross_income, "tips": tips, "fuel_cost": fuel_cost,
+        "commission_cost": commission_cost, "maintenance_cost": maintenance_cost,
+        "other_cost": other_cost, "rental_cost": rental_cost, "insurance_cost": insurance_cost,
+        "tax_cost": tax_cost, "depreciation_cost": depreciation_cost,
+        "charging_cost": charging_cost, "connectivity_cost": connectivity_cost,
+        "hours_worked": hours_worked, "distance_km": distance_km, "orders_count": orders_count,
+        "orders_count_known": int(orders_count_known), "started_at": started_at,
+        "work_date": work_date or (started_at[:10] if started_at else now.date().isoformat()),
+        "vehicle_type": vehicle_type, "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "request_key": request_key, "cash_expenses_known": cash_expenses_known,
+    }
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT id FROM work_shifts WHERE user_id = ? AND request_key = ?", (user_id, request_key)
+        ).fetchone() if request_key else None
+        shift_id = existing[0] if existing else _insert_completed_shift(conn, record)
+    _reward_completed_shift(user_id, shift_id)
     return shift_id
 
 
@@ -5285,70 +5291,44 @@ def set_active_work_shift_status(
     return dict(row)
 
 
-def complete_active_work_shift(
-    user_id: int,
-    shift_id: int,
-    payload: Dict,
-) -> Dict | None:
-    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+def complete_active_work_shift(user_id: int, shift_id: int, payload: Dict) -> Dict | None:
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
         conn.row_factory = sqlite3.Row
-        shift = conn.execute(
-            """
-            SELECT * FROM active_work_shifts
-            WHERE id = ? AND user_id = ?
-            """,
-            (shift_id, user_id),
+        conn.execute("BEGIN IMMEDIATE")
+        completed = conn.execute(
+            "SELECT * FROM work_shifts WHERE active_source_id = ? AND user_id = ?", (shift_id, user_id)
         ).fetchone()
-    if not shift:
-        return None
-    if shift["status"] == "paused":
-        resumed = set_active_work_shift_status(user_id, shift_id, "active")
-        if not resumed:
-            return None
-    shift = get_active_work_shift(user_id, shift["work_type"])
-    if not shift:
-        return None
-    started = datetime.strptime(shift["started_at"], "%Y-%m-%d %H:%M:%S")
-    now = get_moscow_time()
-    elapsed_seconds = max(0, int((now - started).total_seconds()) - int(shift["paused_seconds"]))
-    computed_hours = round(elapsed_seconds / 3600, 2)
-    final_hours = computed_hours
-    shift_id_completed = add_work_shift(
-        user_id,
-        shift["work_type"],
-        shift["district"],
-        float(payload.get("gross_income", 0)),
-        float(payload.get("tips", 0)),
-        float(payload.get("fuel_cost", 0)),
-        float(payload.get("commission_cost", 0)),
-        float(payload.get("maintenance_cost", 0)),
-        float(payload.get("other_cost", 0)),
-        final_hours,
-        rental_cost=float(payload.get("rental_cost", 0)),
-        insurance_cost=float(payload.get("insurance_cost", 0)),
-        tax_cost=float(payload.get("tax_cost", 0)),
-        depreciation_cost=float(payload.get("depreciation_cost", 0)),
-        charging_cost=float(payload.get("charging_cost", 0)),
-        connectivity_cost=float(payload.get("connectivity_cost", 0)),
-        distance_km=float(payload.get("distance_km", 0)),
-        orders_count=int(payload.get("orders_count", 0)),
-        orders_count_known=bool(payload.get("orders_count_known", False)),
-        started_at=shift["started_at"],
-        vehicle_type=shift["vehicle_type"],
-        work_date=payload.get("work_date") or shift["started_at"][:10],
-    )
-    with closing(sqlite3.connect(config.DB_PATH)) as conn:
-        with conn:
-            conn.execute(
-                "DELETE FROM active_work_shifts WHERE id = ? AND user_id = ?",
-                (shift_id, user_id),
-            )
+        if completed is not None:
+            receipt = dict(completed)
+        else:
+            shift = conn.execute(
+                "SELECT * FROM active_work_shifts WHERE id = ? AND user_id = ?", (shift_id, user_id)
+            ).fetchone()
+            if shift is None:
+                return None
+            now = get_moscow_time()
+            started = datetime.fromisoformat(shift["started_at"])
+            paused_seconds = shift["paused_seconds"]
+            if shift["status"] == "paused" and shift["paused_at"]:
+                paused_seconds += max(0, int((now - datetime.fromisoformat(shift["paused_at"])).total_seconds()))
+            elapsed_seconds = max(0, int((now - started).total_seconds()) - paused_seconds)
+            receipt = {
+                **{key: float(payload.get(key, 0)) for key in ("gross_income", "tips", *SHIFT_EXPENSES, "distance_km")},
+                "user_id": user_id, "work_type": shift["work_type"], "district": shift["district"],
+                "hours_worked": round(elapsed_seconds / 3600, 2), "orders_count": int(payload.get("orders_count", 0)),
+                "orders_count_known": int(payload.get("orders_count_known", False)),
+                "cash_expenses_known": payload.get("cash_expenses_known"),
+                "started_at": shift["started_at"], "vehicle_type": shift["vehicle_type"],
+                "work_date": payload.get("work_date") or shift["started_at"][:10],
+                "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"), "active_source_id": shift_id,
+            }
+            receipt["id"] = _insert_completed_shift(conn, receipt)
+            conn.execute("DELETE FROM active_work_shifts WHERE id = ? AND user_id = ?", (shift_id, user_id))
+    _reward_completed_shift(user_id, receipt["id"])
     return {
-        "completed_shift_id": shift_id_completed,
-        "work_type": shift["work_type"],
-        "started_at": shift["started_at"],
-        "ended_at": now.strftime("%Y-%m-%d %H:%M:%S"),
-        "hours_worked": final_hours,
+        "completed_shift_id": receipt["id"], "work_type": receipt["work_type"],
+        "started_at": receipt["started_at"], "ended_at": receipt["timestamp"],
+        "hours_worked": receipt["hours_worked"],
     }
 
 
@@ -5372,7 +5352,7 @@ def update_work_shift(
         "district", "gross_income", "tips", "fuel_cost", "commission_cost",
         "maintenance_cost", "other_cost", "rental_cost", "insurance_cost",
         "tax_cost", "depreciation_cost", "charging_cost", "connectivity_cost",
-        "hours_worked", "distance_km", "orders_count", "orders_count_known",
+        "hours_worked", "distance_km", "orders_count", "orders_count_known", "cash_expenses_known",
         "started_at", "work_date", "vehicle_type",
     }
     old = get_work_shift(user_id, shift_id)
@@ -5447,6 +5427,73 @@ def update_work_shift(
     return updated
 
 
+def get_overview_insights(user_id: int, work_type: str, today: date) -> Dict:
+    """Daily totals and comparable periods from closed records with explicit completeness."""
+    week_start = today - timedelta(days=today.weekday())
+    last_week = today - timedelta(days=7)
+    two_weeks = today - timedelta(days=14)
+    cash_cost = " + ".join(field for field in SHIFT_EXPENSES if field != "depreciation_cost")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
+        rows = conn.execute(
+            f"""SELECT substr({SHIFT_PERIOD_SQL}, 1, 10) AS day, source, hours_worked,
+                       gross_income + tips AS gross, {cash_cost} AS expenses,
+                       cash_expenses_known, orders_count, orders_count_known
+                FROM financial_shifts WHERE user_id = ? AND work_type = ?
+                  AND substr({SHIFT_PERIOD_SQL}, 1, 10) BETWEEN ? AND ?""",
+            (user_id, work_type, two_weeks.isoformat(), today.isoformat()),
+        ).fetchall()
+        unresolved = conn.execute(
+            """SELECT work_date AS day, COUNT(*) AS count FROM financial_orders
+               WHERE user_id = ? AND work_type = ? AND accounting_status = 'needs_reconciliation'
+                 AND work_date BETWEEN ? AND ? GROUP BY work_date""",
+            (user_id, work_type, week_start.isoformat(), today.isoformat()),
+        ).fetchall()
+        goal = conn.execute(
+            "SELECT weekly_income_goal FROM driver_profiles WHERE user_id = ? AND work_type = ?",
+            (user_id, work_type),
+        ).fetchone()
+
+    def totals(items, pending):
+        gross = round(sum(row["gross"] for row in items), 2) if items else None
+        known = bool(items) and all(row["cash_expenses_known"] == 1 for row in items)
+        expenses = round(sum(row["expenses"] for row in items), 2) if known else None
+        return {
+            "gross": gross, "expenses": expenses,
+            "net": round(gross - expenses, 2) if known and not pending else None,
+            "pending_orders": pending, "records": len(items),
+            "unknown_expense_records": sum(row["cash_expenses_known"] != 1 for row in items),
+        }
+
+    def closed_period(start, end):
+        selected = [row for row in rows if start <= row["day"] < end and row["source"] != "screenshot_orders"]
+        enough = bool(selected)
+        hours = round(sum(row["hours_worked"] for row in selected), 2) if enough and all(
+            row["hours_worked"] > 0 for row in selected
+        ) else None
+        orders = sum(row["orders_count"] for row in selected) if enough and all(
+            row["orders_count_known"] == 1 for row in selected
+        ) else None
+        net_hour = None
+        if hours and len(selected) >= 2 and all(row["cash_expenses_known"] == 1 for row in selected):
+            net_hour = round(sum(row["gross"] - row["expenses"] for row in selected) / hours, 2)
+        return {"shifts": len(selected), "hours": hours, "orders": orders, "net_per_hour": net_hour}
+
+    now_text = today.isoformat()
+    return {
+        "today": totals([row for row in rows if row["day"] == now_text],
+                        sum(row["count"] for row in unresolved if row["day"] == now_text)),
+        "week_goal": {
+            "target": int(goal[0] or 0) if goal else 0,
+            "net": totals([row for row in rows if row["day"] >= week_start.isoformat()],
+                          sum(row["count"] for row in unresolved))["net"],
+        },
+        "current_week": closed_period(last_week.isoformat(), now_text),
+        "previous_week": closed_period(two_weeks.isoformat(), last_week.isoformat()),
+    }
+
+
 def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     """Return period totals, a seven-day net-income chart, and recent shifts."""
     since_text = since.strftime("%Y-%m-%d %H:%M:%S")
@@ -5457,6 +5504,8 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             f"""
             SELECT SUM(source <> 'screenshot_orders') AS shifts,
                    SUM(source = 'screenshot_orders') AS order_days,
+                   SUM(cash_expenses_known = 0) AS unknown_shift_costs,
+                   SUM(hours_worked <= 0) AS shifts_without_hours,
                    COALESCE(SUM(gross_income), 0) AS gross_income,
                    COALESCE(SUM(tips), 0) AS tips,
                    COALESCE(SUM(fuel_cost), 0) AS fuel_cost,
@@ -5509,7 +5558,8 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         chart_rows = conn.execute(
             f"""
             SELECT substr({SHIFT_PERIOD_SQL}, 1, 10) AS day,
-                   CASE WHEN substr({SHIFT_PERIOD_SQL}, 1, 10) NOT IN (
+                   CASE WHEN COALESCE(SUM(cash_expenses_known = 0), 0) = 0
+                         AND substr({SHIFT_PERIOD_SQL}, 1, 10) NOT IN (
                        SELECT work_date FROM financial_orders WHERE user_id = ? AND work_type = ?
                        AND (accounting_status = 'needs_reconciliation' OR
                             (accounting_status = 'counted' AND cash_cost_kopeks IS NULL))
@@ -5531,7 +5581,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                    maintenance_cost, other_cost, rental_cost, insurance_cost,
                    tax_cost, depreciation_cost, charging_cost, connectivity_cost,
                    hours_worked, distance_km, orders_count,
-                   orders_count_known, source,
+                   orders_count_known, cash_expenses_known, source,
                    timestamp, started_at, work_date
             FROM financial_shifts
             WHERE user_id = ? AND work_type = ?
@@ -5550,7 +5600,8 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                 - maintenance_cost - other_cost - rental_cost - insurance_cost
                 - tax_cost - charging_cost - connectivity_cost), 0),
                 COUNT(*),
-                COALESCE(SUM(hours_worked), 0)
+                COALESCE(SUM(hours_worked), 0),
+                SUM(cash_expenses_known = 0 OR hours_worked <= 0)
             FROM financial_shifts
             WHERE user_id = ? AND work_type = ?
               AND {SHIFT_PERIOD_SQL} >= ?
@@ -5575,7 +5626,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             FROM financial_shifts
             WHERE user_id = ? AND work_type = ?
               AND {SHIFT_PERIOD_SQL} >= ?
-            AND source <> 'screenshot_orders'
+            AND source <> 'screenshot_orders' AND cash_expenses_known IS NOT 0
             GROUP BY weekday
             """,
             (user_id, work_type, since_text),
@@ -5628,11 +5679,16 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     previous_period_hours = float(previous_totals[2] or 0)
     previous_period_average_per_hour = (
         round(previous_period_net_income / previous_period_hours, 2)
-        if previous_period_hours > 0 else None
+        if previous_period_hours > 0 and not previous_totals[3] else None
     )
-    incomplete = bool(screenshot_order_totals["unknown_costs"] or screenshot_order_totals["unresolved"])
+    incomplete = bool(totals["unknown_shift_costs"] or screenshot_order_totals["unknown_costs"]
+                      or screenshot_order_totals["unresolved"])
     only_shift_hours = not totals["order_days"]
-    average_per_hour = net_income / hours_worked if hours_worked > 0 and not incomplete and only_shift_hours else None
+    average_per_hour = (
+        net_income / hours_worked
+        if hours_worked > 0 and not incomplete and only_shift_hours and not totals["shifts_without_hours"]
+        else None
+    )
     hourly_income_change = (
         round(average_per_hour - previous_period_average_per_hour, 2)
         if previous_period_average_per_hour is not None and average_per_hour is not None
@@ -5649,6 +5705,8 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         for row in weekday_rows
         if row["hours_worked"] and float(row["hours_worked"]) > 0
     ]
+    if incomplete or totals["shifts_without_hours"]:
+        weekday_efficiency = []
     chart = {chart_start + timedelta(days=offset): 0.0 for offset in range(7)}
     for row in chart_rows:
         chart[datetime.strptime(row["day"], "%Y-%m-%d").date()] = round(
@@ -5688,7 +5746,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             "recorded_net_per_hour": round(net_income / hours_worked, 2)
                 if average_per_hour is not None else None,
             "orders_per_hour": round(known_orders / known_order_hours, 2)
-                if known_order_hours > 0 and not incomplete else None,
+                if known_order_hours > 0 and not incomplete and not totals["shifts_without_hours"] else None,
             "recorded_net_per_order": round(known_order_net / known_orders, 2)
                 if known_orders > 0 and not incomplete else None,
             "known_orders": known_orders,
@@ -5698,7 +5756,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                 if distance_km > 0 and not incomplete else None,
             "known_order_shifts": int(courier_totals[3] or 0),
         },
-        "previous_period_net_income": round(previous_period_net_income, 2),
+        "previous_period_net_income": None if previous_totals[3] else previous_period_net_income,
         "previous_period_shifts": int(previous_totals[1] or 0),
         "previous_period_hours_worked": round(previous_period_hours, 2),
         "previous_period_average_per_hour": previous_period_average_per_hour,
@@ -7223,6 +7281,7 @@ def get_demand_forecast_inputs(
             WHERE user_id = ?
               AND work_type = ?
               AND district IS NOT NULL
+              AND cash_expenses_known IS NOT 0
               AND hours_worked > 0
               AND {SHIFT_PERIOD_SQL} >= ?
               AND {SHIFT_PERIOD_SQL} <= ?
@@ -7503,8 +7562,9 @@ def get_courier_planner_shifts(user_id: int, district: str, vehicle_type: str, s
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             """SELECT started_at, timestamp, hours_worked, orders_count, orders_count_known,
+                      CASE WHEN cash_expenses_known IS NOT 0 THEN
                       gross_income + tips - fuel_cost - commission_cost - maintenance_cost - other_cost
-                          - rental_cost - insurance_cost - tax_cost - charging_cost - connectivity_cost AS net_income
+                          - rental_cost - insurance_cost - tax_cost - charging_cost - connectivity_cost END AS net_income
                FROM work_shifts WHERE user_id = ? AND work_type = 'courier'
                    AND district = ? AND vehicle_type = ? AND source <> 'screenshot_orders'
                    AND started_at >= ? ORDER BY started_at DESC""",
@@ -7569,6 +7629,7 @@ def export_user_data(user_id: int) -> Dict:
             else:
                 private_fields = {
                     "support_status_history": {"staff_id"},
+                    "shifts": {"request_key", "active_source_id"},
                     "subscriptions": {"yookassa_payment_method_id", "payment_method_id"},
                     "payments": {"invoice_payload", "telegram_payment_charge_id"},
                     "yookassa_payments": {"payment_method_id", "idempotence_key", "confirmation_url",

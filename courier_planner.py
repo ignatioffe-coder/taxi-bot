@@ -30,7 +30,7 @@ def _observations(rows, now, day):
         start = _local_time(row.get("started_at"))
         recorded_at = _local_time(row.get("timestamp"))
         hours, cash = row["hours_worked"], row["net_income"]
-        if not start or not recorded_at or not 0.75 <= hours <= 14 or not isfinite(cash):
+        if not start or not recorded_at or not 0.75 <= hours <= 14:
             continue
         age_days = (now.date() - start.date()).days
         if (not 0 <= age_days <= HISTORY_DAYS or (start.weekday() >= 5) != weekend
@@ -41,7 +41,7 @@ def _observations(rows, now, day):
         history.append({
             "date": start.date(), "start_hour": start.hour + start.minute / 60,
             "hours": hours, "recency": 2 ** (-age_days / 30), "recent": age_days <= RECENT_DAYS,
-            "net_income_per_hour": cash / hours, "orders_per_hour": order_rate,
+            "net_income_per_hour": cash / hours if cash is not None and isfinite(cash) else None, "orders_per_hour": order_rate,
         })
     return history
 
