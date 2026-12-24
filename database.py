@@ -11,6 +11,8 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import List, Dict
 import config
+import courier_bonus
+from statistics import median
 import subscriptions
 
 DOCUMENT_FIELDS = {
@@ -443,13 +445,21 @@ def init_db():
                         "accounting_mode": "TEXT", "linked_shift_id": "INTEGER",
                         "order_identity": "TEXT", "xp_pending": "INTEGER NOT NULL DEFAULT 0",
                         "cash_cost_kopeks": "INTEGER", "manual_request_key": "TEXT",
-                        "revision": "INTEGER NOT NULL DEFAULT 0", "entered_work_date": "TEXT"},
-        "work_order_candidates": {"order_id": "INTEGER", "revision": "INTEGER NOT NULL DEFAULT 0"},
+                        "revision": "INTEGER NOT NULL DEFAULT 0", "entered_work_date": "TEXT",
+                        "courier_demand": "TEXT"},
+        "work_order_candidates": {
+            "order_id": "INTEGER", "revision": "INTEGER NOT NULL DEFAULT 0",
+            "telegram_album_key": "TEXT",
+        },
     }.items():
         existing = {row[1] for row in cursor.execute(f"PRAGMA table_info({table})")}
         for column, kind in columns.items():
             if column not in existing:
                 cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+    cursor.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_work_order_candidate_album
+        ON work_order_candidates(user_id, telegram_album_key) WHERE telegram_album_key IS NOT NULL
+    """)
     cursor.execute("""
         CREATE UNIQUE INDEX IF NOT EXISTS idx_work_orders_candidate
         ON work_orders (candidate_id) WHERE candidate_id IS NOT NULL
@@ -3936,7 +3946,11 @@ def last_consent(user_id: int, document_type: str) -> tuple | None:
         ).fetchone()
 
 
-def save_consent(user_id: int, document_type: str, version: str, action: str) -> bool:
+def save_consent(
+    user_id: int, document_type: str, version: str, action: str, *, source: str = "mini_app",
+) -> bool:
+    if source not in ("mini_app", "telegram_bot"):
+        raise ValueError("Unsupported consent source")
     with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         if not conn.execute("SELECT 1 FROM users WHERE user_id = ? AND is_active = 1", (user_id,)).fetchone():
@@ -3952,8 +3966,8 @@ def save_consent(user_id: int, document_type: str, version: str, action: str) ->
             conn.execute(
                 """INSERT INTO consent_events
                    (user_id, document_type, version, action, utc_timestamp, source)
-                   VALUES (?, ?, ?, ?, ?, 'mini_app')""",
-                (user_id, document_type, version, action, datetime.now(timezone.utc).isoformat()),
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (user_id, document_type, version, action, datetime.now(timezone.utc).isoformat(), source),
             )
         if document_type == "ocr" and action == "revoked":
             conn.execute(
@@ -4422,6 +4436,7 @@ def create_work_order_candidate(
     parsed_data: Dict,
     telegram_message_id: int,
     created_at: str | None = None, *, consent_version: str | None = None,
+    telegram_album_key: str | None = None,
 ) -> Dict | None:
     now = get_moscow_time()
     expires_at = (now + timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
@@ -4434,7 +4449,7 @@ def create_work_order_candidate(
         "high_demand_bonus_percent", "high_demand_bonus_amount_kopeks",
         "other_bonus_amount_kopeks", "unidentified_bonus_amount_kopeks",
         "unidentified_bonus_percent", "total_bonus_amount_kopeks", "user_level_at_order",
-        "confidence", "field_confidence",
+        "confidence", "field_confidence", "courier_demand",
     }
     order_number = parsed_data.get("external_order_number")
     aggregator = parsed_data.get("aggregator")
@@ -4454,14 +4469,21 @@ def create_work_order_candidate(
                 "DELETE FROM work_order_candidates WHERE user_id = ? AND status <> 'confirmed' AND expires_at < ?",
                 (user_id, now_text),
             )
+            if telegram_album_key is not None:
+                existing = conn.execute(
+                    "SELECT id FROM work_order_candidates WHERE user_id = ? AND telegram_album_key = ?",
+                    (user_id, telegram_album_key),
+                ).fetchone()
+                if existing:
+                    return {"candidate_id": existing[0], "album_already_received": True}
             cursor = conn.execute(
                 """
                 INSERT INTO work_order_candidates (
                     user_id, work_type, image_sha256, parsed_data,
                     status, telegram_message_id, possible_duplicate,
-                    created_at, expires_at
+                    created_at, expires_at, telegram_album_key
                 )
-                VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
@@ -4472,6 +4494,7 @@ def create_work_order_candidate(
                     int(bool(duplicate)),
                     uploaded_at,
                     expires_at,
+                    telegram_album_key,
                 ),
             )
     return {
@@ -4563,7 +4586,7 @@ ORDER_EDIT_FIELDS = (
     "entered_work_date", "started_at", "completed_at",
 )
 ORDER_HISTORY_FIELDS = (*ORDER_EDIT_FIELDS, "work_date", "accounting_mode", "linked_shift_id",
-                        "verification_status")
+                        "verification_status", "courier_demand")
 
 
 def _similar_order_matches(conn, user_id, work_type, details, work_date, exclude_id=0):
@@ -4598,7 +4621,10 @@ def _order_edits(details):
 
 def _order_history(conn, before, after, action):
     def snapshot(row):
-        return json.dumps({key: row[key] for key in ORDER_HISTORY_FIELDS}, ensure_ascii=False)
+        values = {key: row[key] for key in ORDER_HISTORY_FIELDS}
+        if values["courier_demand"]:
+            values["courier_demand"] = json.loads(values["courier_demand"])
+        return json.dumps(values, ensure_ascii=False)
     conn.execute(
         """INSERT INTO work_order_history
            (order_id, revision, user_id, action, changed_at, before_data, after_data)
@@ -4648,7 +4674,10 @@ def revise_work_order(user_id, order_id, expected_revision, details, reviewed_ma
             action = "cancelled"
         else:
             work_date = _order_work_date(details, row["registered_at"])
-            if all(row[key] == details[key] for key in ORDER_EDIT_FIELDS):
+            demand = row["courier_demand"]
+            if demand and "demand_context" in details:
+                demand = json.dumps(courier_bonus.recalculate(json.loads(demand), details), ensure_ascii=False)
+            if demand == row["courier_demand"] and all(row[key] == details[key] for key in ORDER_EDIT_FIELDS):
                 return {"saved": True, "order": _public_work_order(row)}
             identity_fields = ("gross_payment_amount_kopeks", "started_at", "completed_at",
                                "entered_work_date", "distance_km")
@@ -4663,13 +4692,13 @@ def revise_work_order(user_id, order_id, expected_revision, details, reviewed_ma
                 """
                 UPDATE work_orders SET gross_payment_amount_kopeks = ?, cash_cost_kopeks = ?,
                     distance_km = ?, entered_work_date = ?, started_at = ?, completed_at = ?,
-                    work_date = ?, duration_minutes = ?, revision = revision + 1,
+                    work_date = ?, duration_minutes = ?, courier_demand = ?, revision = revision + 1,
                     accounting_mode = CASE WHEN ? THEN NULL ELSE accounting_mode END,
                     linked_shift_id = CASE WHEN ? THEN NULL ELSE linked_shift_id END
                 WHERE id = ?
                 """,
                 (*[details[key] for key in ORDER_EDIT_FIELDS], work_date, _order_duration_minutes(details),
-                 account_date_changed, account_date_changed, order_id),
+                 demand, account_date_changed, account_date_changed, order_id),
             )
         updated = conn.execute("SELECT * FROM work_orders WHERE id = ?", (order_id,)).fetchone()
         _order_history(conn, row, updated, action)
@@ -4722,7 +4751,8 @@ def order_candidate_for_review(user_id, candidate_id):
         return None
     parsed = json.loads(candidate["parsed_data"])
     return {"id": candidate_id, "work_type": candidate["work_type"], "revision": candidate["revision"],
-            "work_date": _order_work_date(parsed, candidate["created_at"]), **_order_edits(parsed)}
+            "work_date": _order_work_date(parsed, candidate["created_at"]),
+            "courier_demand": parsed.get("courier_demand"), **_order_edits(parsed)}
 
 
 def update_order_candidate(user_id, candidate_id, revision, details):
@@ -4736,7 +4766,9 @@ def update_order_candidate(user_id, candidate_id, revision, details):
         if row is None:
             return False
         data = json.loads(row[0])
-        data.update(details)
+        if data.get("courier_demand") and "demand_context" in details:
+            data["courier_demand"] = courier_bonus.recalculate(data["courier_demand"], details)
+        data.update({key: details[key] for key in ORDER_EDIT_FIELDS})
         conn.execute(
             """UPDATE work_order_candidates SET parsed_data = ?, revision = revision + 1
                WHERE id = ?""", (json.dumps(data, ensure_ascii=False), candidate_id),
@@ -4810,12 +4842,12 @@ def _insert_confirmed_order(conn, candidate, confirmed_completed, reviewed_match
             field_confidence, ocr_text, verification_status,
             registered_at, work_date, duration_minutes,
             possible_duplicate, candidate_id, telegram_message_id, order_identity, xp_pending,
-            entered_work_date, cash_cost_kopeks
+            entered_work_date, cash_cost_kopeks, courier_demand
         )
         VALUES (
             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             ?,
-            ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?
+            ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?
         )
         """,
         (
@@ -4855,6 +4887,7 @@ def _insert_confirmed_order(conn, candidate, confirmed_completed, reviewed_match
             parsed.get("order_identity"),
             parsed.get("entered_work_date"),
             parsed.get("cash_cost_kopeks"),
+            json.dumps(parsed["courier_demand"], ensure_ascii=False) if parsed.get("courier_demand") else None,
         ),
     )
     order_id = cursor.lastrowid
@@ -4951,6 +4984,8 @@ def _public_work_order(row) -> dict:
                   "order_identity", "xp_pending"):
         result.pop(field, None)
     result.pop("manual_request_key", None)
+    if result.get("courier_demand"):
+        result["courier_demand"] = json.loads(result["courier_demand"])
     result["work_date_source"] = (
         "entered" if result.get("entered_work_date")
         else "recognized" if result.get("started_at") or result.get("completed_at") else "upload"
@@ -7240,6 +7275,33 @@ def get_district_coverage(work_type: str, now: datetime | None = None) -> Dict:
         "share": round(covered / total * 100, 1) if total else 0.0,
         "districts_without_recent_data": without_recent_data,
     }
+
+
+def get_courier_ocr_demand(user_id: int, now: datetime) -> list[dict]:
+    """A personal 72-hour series, distinct from public reports and payout amounts."""
+    since = (now - timedelta(hours=72)).strftime("%Y-%m-%d %H:%M:%S")
+    with closing(sqlite3.connect(config.DB_PATH)) as conn:
+        rows = conn.execute(
+            """SELECT courier_demand, COALESCE(completed_at, started_at) AS observed_at
+               FROM work_orders
+               WHERE user_id = ? AND work_type = 'courier' AND source = 'telegram_screenshot'
+                 AND verification_status = 'confirmed' AND courier_demand IS NOT NULL
+                 AND COALESCE(completed_at, started_at) BETWEEN ? AND ?
+               ORDER BY observed_at DESC""",
+            (user_id, since, now.strftime("%Y-%m-%d %H:%M:%S")),
+        ).fetchall()
+    grouped = {}
+    for value, observed_at in rows:
+        data = json.loads(value)
+        district = data["district"]
+        if data["status"] != "valid" or not district:
+            continue
+        grouped.setdefault(district, []).append((data["demand_pp"], observed_at))
+    return [{
+        "district": district, "orders": len(samples), "days": len({stamp[:10] for _, stamp in samples}),
+        "median_pp": median(value for value, _ in samples), "latest_at": samples[0][1],
+        "source": "personal_courier_order_ocr",
+    } for district, samples in grouped.items()]
 
 
 def get_demand_forecast_inputs(

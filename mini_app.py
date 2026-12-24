@@ -274,6 +274,7 @@ async def privacy_consents(request: web.Request) -> web.Response:
                 accepted = bool(version and await asyncio.to_thread(database.policy_acknowledged, user_id, version))
             result[name] = {
                 "version": version, "accepted": accepted,
+                "effective_date": document["effective_date"] if document else None,
                 "revocable_version": last[0] if last and last[1] == "accepted"
                     and name in legal_documents.OPTIONAL_CONSENTS else None,
                 "revoked": bool(last and last[1] == "revoked"),
@@ -516,6 +517,12 @@ async def dashboard(request: web.Request) -> web.Response:
     if period not in PERIODS:
         raise web.HTTPBadRequest(text="Choose day, week, or month")
 
+    courier_order_demand = []
+    if work_type == "courier":
+        courier_order_demand = await asyncio.to_thread(
+            database.get_courier_ocr_demand, user["id"], config.get_moscow_time(),
+        )
+
     if not subscriptions.has_feature(access["plan_id"], "forecast"):
         summary, profile = await asyncio.gather(
             asyncio.to_thread(
@@ -554,6 +561,7 @@ async def dashboard(request: web.Request) -> web.Response:
             "period": period,
             "summary": summary,
             "order_summary": order_summary,
+            "courier_order_demand": courier_order_demand,
             "weekly_goal": {
                 "target": profile.get("weekly_income_goal") or 0,
                 "net_income": weekly_summary["net_income"],
@@ -671,6 +679,7 @@ async def dashboard(request: web.Request) -> web.Response:
         "period": period,
         "summary": summary,
         "order_summary": order_summary,
+        "courier_order_demand": courier_order_demand,
         "weekly_goal": {
             "target": profile.get("weekly_income_goal") or 0,
             "net_income": weekly_summary["net_income"],
@@ -1177,6 +1186,19 @@ def _order_details(payload: dict, *, require_date: bool = False) -> dict:
             raise ValueError("missing order date")
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(text="Check the order date and times")
+    if "demand_context" in payload:
+        context = payload["demand_context"]
+        if not isinstance(context, dict) or set(context) - {"source", "district", "base_override"}:
+            raise web.HTTPBadRequest(text="Invalid OCR observation details")
+        if "source" in context and context["source"] not in (None, "yandex_pro"):
+            raise web.HTTPBadRequest(text="Invalid OCR source")
+        district = context.get("district")
+        if district is not None and (not isinstance(district, str) or district not in config.MOSCOW_DISTRICTS):
+            raise web.HTTPBadRequest(text="Choose a supported district")
+        base = context.get("base_override")
+        if base is not None and (type(base) not in (int, float) or not 0 <= base <= 100):
+            raise web.HTTPBadRequest(text="Base bonus must be between 0 and 100 percent")
+        details["demand_context"] = context
     return details
 
 

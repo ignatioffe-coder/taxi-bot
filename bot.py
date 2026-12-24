@@ -1,6 +1,7 @@
 """Telegram launcher for the MOVENTA Mini App."""
 
 import asyncio
+import hashlib
 import sqlite3
 import json
 import logging
@@ -19,6 +20,7 @@ from aiogram.types import (
 )
 
 import config
+import courier_bonus
 import database
 import legal_documents
 import notifications
@@ -33,7 +35,7 @@ bot = Bot(token=config.BOT_TOKEN)
 dp = Dispatcher()
 _pending_order_albums: dict[tuple[int, str], list[types.Message]] = {}
 _pending_order_album_tasks: dict[tuple[int, str], asyncio.Task] = {}
-ORDER_ALBUM_DEBOUNCE_SECONDS = 1.0
+ORDER_ALBUM_DEBOUNCE_SECONDS = 1.5
 
 
 def get_main_keyboard() -> InlineKeyboardMarkup:
@@ -131,20 +133,120 @@ async def cmd_delete(message: types.Message):
     )
 
 
+OCR_REUPLOAD = (
+    "Отправь оба скриншота одним альбомом в этот чат. "
+    "Перед отправкой закрой имена, телефоны, точные адреса и номер заказа."
+)
+
+
+def _ocr_webapp_button(path: str, text: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, web_app=WebAppInfo(url=f"{config.WEBAPP_URL}/?open={path}"))
+
+
+def _ocr_button_stamp(*values: str) -> str:
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
+
+
+def _ocr_document_stamp(document: dict) -> str:
+    return _ocr_button_stamp(*(document[field] for field in ("version", "effective_date", "title", "text")))
+
+
+async def _send_ocr_entry(message: types.Message, *, blocked_upload: bool = False) -> None:
+    if message.chat.type != "private" or not message.from_user:
+        await message.answer("Для работы со скриншотами открой личный чат с MOVENTA.")
+        return
+    user_id = message.from_user.id
+    document, last = await asyncio.gather(
+        asyncio.to_thread(legal_documents.load_document, "ocr"),
+        asyncio.to_thread(database.last_consent, user_id, "ocr"),
+    )
+    buttons = [[_ocr_webapp_button("order", "Записать заказ вручную")]]
+    prefix = "Фото не скачаны. После согласия отправь альбом заново.\n\n" if blocked_upload else ""
+    if document is None:
+        text = "Документ о согласии на OCR пока недоступен. Можно сразу записать заказ вручную."
+    else:
+        version = document["version"]
+        buttons.insert(0, [_ocr_webapp_button("ocr", "Правовая информация → OCR")])
+        if last == (version, "accepted"):
+            text = f"Согласие на OCR действует · версия {version}.\n\n{OCR_REUPLOAD}"
+        else:
+            stamp = _ocr_document_stamp(document)
+            text = (
+                f"Согласие на распознавание скриншотов · версия {version}, "
+                f"с {document['effective_date']}. Прочитай полный текст перед принятием."
+            )
+            buttons.insert(0, [
+                InlineKeyboardButton(text="Прочитать согласие", url=f"{config.WEBAPP_URL}/legal/ocr"),
+            ])
+            buttons.insert(1, [
+                InlineKeyboardButton(text="Принять согласие OCR", callback_data=f"ocr_consent:accept:{stamp}"),
+                InlineKeyboardButton(text="Не сейчас", callback_data=f"ocr_consent:skip:{stamp}"),
+            ])
+    if last and last[1] == "accepted":
+        stamp = _ocr_button_stamp(last[0])
+        buttons.append([InlineKeyboardButton(text="Отозвать согласие OCR",
+                                             callback_data=f"ocr_consent:revoke:{stamp}")])
+    await message.answer(prefix + text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
 @dp.message(Command("ocr"))
 async def cmd_ocr(message: types.Message):
-    await send_app_launcher(
-        message,
-        "Перед отправкой скриншота закрой имена, телефоны, точные адреса и номер заказа. "
-        "Согласие на OCR можно дать в разделе «Профиль → Правовая информация». "
-        "Для ручного ввода выручки используй отчёт смены."
-    )
+    await _send_ocr_entry(message)
+
+
+@dp.callback_query(lambda callback: bool(callback.data and callback.data.startswith("ocr_consent:")))
+async def handle_ocr_consent(callback: types.CallbackQuery):
+    message = callback.message
+    if not isinstance(message, types.Message) or message.chat.type != "private" or message.chat.id != callback.from_user.id:
+        await callback.answer("Открой личный чат с MOVENTA", show_alert=True)
+        return
+    parts = callback.data.split(":")
+    if len(parts) != 3:
+        await callback.answer()
+        return
+    _, action, stamp = parts
+    user_id = callback.from_user.id
+    if action == "skip":
+        await callback.answer("Согласие не изменено")
+        await message.edit_text(
+            "Можешь записать заказ вручную. Чтобы вернуться к настройке OCR, отправь /ocr.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[_ocr_webapp_button("order", "Ввести вручную")]]),
+        )
+        return
+    if action == "accept":
+        document = await asyncio.to_thread(legal_documents.load_document, "ocr")
+        if not document or stamp != _ocr_document_stamp(document):
+            await callback.answer("Версия изменилась или недоступна. Открой /ocr", show_alert=True)
+            return
+        version, status = document["version"], "accepted"
+    elif action == "revoke":
+        last = await asyncio.to_thread(database.last_consent, user_id, "ocr")
+        if not last or last[1] != "accepted" or stamp != _ocr_button_stamp(last[0]):
+            await callback.answer("Состояние изменилось. Открой /ocr", show_alert=True)
+            return
+        version, status = last[0], "revoked"
+    else:
+        await callback.answer()
+        return
+    saved = await asyncio.to_thread(database.save_consent, user_id, "ocr", version, status,
+                                   source="telegram_bot")
+    if not saved:
+        await callback.answer("Сначала открой MOVENTA и заполни профиль", show_alert=True)
+        return
+    await callback.answer("Согласие сохранено" if status == "accepted" else "Согласие отозвано")
+    if status == "accepted":
+        buttons = [[InlineKeyboardButton(text="Отозвать согласие OCR",
+                                         callback_data=f"ocr_consent:revoke:{_ocr_button_stamp(version)}")]]
+        text = f"Согласие на OCR принято · версия {version}.\n\n{OCR_REUPLOAD}"
+    else:
+        buttons = [[_ocr_webapp_button("order", "Записать заказ вручную")]]
+        text = "Согласие отозвано. Новые фото не обрабатываются. Для ручного ввода согласие не требуется."
+    await message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
 async def _has_ocr_consent(user_id: int) -> bool:
     doc = await asyncio.to_thread(legal_documents.load_document, "ocr")
     return bool(doc and await asyncio.to_thread(database.get_consent, user_id, "ocr", doc["version"]))
-
 
 
 @dp.message(Command("paysupport"))
@@ -233,6 +335,10 @@ def _order_confirmation_text(parsed: dict) -> str:
             + _ruble_text(parsed["unidentified_bonus_amount_kopeks"])
             + (f" ({percent:g}%)" if percent is not None else "")
         )
+    demand = parsed.get("courier_demand")
+    if demand and demand["status"] == "valid":
+        points = f"{demand['demand_pp']:g}".replace(".", ",")
+        lines.append(f"Надбавка за спрос для личной сводки — {points} п. п.")
     if parsed.get("paid_delivery_kopeks") is not None:
         lines.append(
             "Платная доставка отдельно: "
@@ -268,7 +374,7 @@ async def handle_work_order_confirmation(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     if callback.data.startswith("order_confirm:"):
         if not await _has_ocr_consent(user_id):
-            await callback.answer("Проверь согласие на OCR в разделе «Мои данные»", show_alert=True)
+            await callback.answer("Отправь /ocr или открой «Правовая информация → OCR»", show_alert=True)
             return
         document = await asyncio.to_thread(legal_documents.load_document, "ocr")
         if document is None:
@@ -321,9 +427,14 @@ async def handle_work_order_confirmation(callback: types.CallbackQuery):
 
 @dp.message(lambda message: bool(message.photo))
 async def handle_order_screenshot(message: types.Message):
+    if message.chat.type != "private":
+        return
     if message.media_group_id:
         key = (message.chat.id, message.media_group_id)
-        _pending_order_albums.setdefault(key, []).append(message)
+        batch = _pending_order_albums.setdefault(key, [])
+        if any(item.message_id == message.message_id for item in batch):
+            return
+        batch.append(message)
         previous_task = _pending_order_album_tasks.get(key)
         if previous_task and not previous_task.done():
             previous_task.cancel()
@@ -341,7 +452,7 @@ async def _process_order_album_after_pause(key: tuple[int, str]) -> None:
         messages = _pending_order_albums.pop(key, [])
         _pending_order_album_tasks.pop(key, None)
         if messages:
-            await _process_order_screenshots(messages)
+            await _process_order_screenshots(sorted(messages, key=lambda item: item.message_id))
     except asyncio.CancelledError:
         return
     except Exception:
@@ -357,11 +468,18 @@ async def _process_order_album_after_pause(key: tuple[int, str]) -> None:
 async def _process_order_screenshots(messages: list[types.Message]) -> None:
     message = messages[0]
     user = message.from_user
-    if user is None:
+    if user is None or message.chat.type != "private":
         return
-    if not await _has_ocr_consent(user.id):
-        await cmd_ocr(message)
+    document = await asyncio.to_thread(legal_documents.load_document, "ocr")
+    if not document or not await asyncio.to_thread(database.get_consent, user.id, "ocr", document["version"]):
+        await _send_ocr_entry(message, blocked_upload=True)
         return
+    version = document["version"]
+
+    async def consent_current() -> bool:
+        current = await asyncio.to_thread(legal_documents.load_document, "ocr")
+        return bool(current and _ocr_document_stamp(current) == _ocr_document_stamp(document)
+                    and await asyncio.to_thread(database.get_consent, user.id, "ocr", version))
     if any(
         photo.file_size and photo.file_size > 20 * 1024 * 1024
         for item in messages
@@ -380,6 +498,8 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     image_bytes_list = []
     try:
         for item in messages:
+            if not await consent_current():
+                return
             photo = item.photo[-1]
             telegram_file = await bot.get_file(photo.file_id)
             downloaded = await bot.download_file(telegram_file.file_path)
@@ -398,6 +518,8 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
 
     ocr_results = []
     for image_bytes in image_bytes_list:
+        if not await consent_current():
+            return
         ocr_results.append(
             await asyncio.to_thread(screenshot_orders.run_ocr, image_bytes)
         )
@@ -443,11 +565,14 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
         user.id,
         work_type,
     )
-    parsed = await asyncio.to_thread(
-        screenshot_orders.classify_bonus_for_profile,
-        parsed,
-        profile.get("base_bonus_level"),
-    )
+    if work_type == "courier":
+        parsed["courier_demand"] = courier_bonus.snapshot(
+            [result["text"] for result in available_ocr], parsed, profile.get("base_bonus_level")
+        )
+    else:
+        parsed = await asyncio.to_thread(
+            screenshot_orders.classify_bonus_for_profile, parsed, profile.get("base_bonus_level"),
+        )
     image_hash = screenshot_orders.sha256_images(image_bytes_list)
     duplicate = await asyncio.to_thread(
         database.find_work_order_duplicate,
@@ -463,11 +588,9 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     if uploaded_at.tzinfo is None:
         uploaded_at = uploaded_at.replace(tzinfo=timezone.utc)
     uploaded_at = uploaded_at.astimezone(config.MOSCOW_TZ).replace(tzinfo=None)
-    if not await _has_ocr_consent(user.id):
+    if not await consent_current():
         return
-    document = await asyncio.to_thread(legal_documents.load_document, "ocr")
-    if document is None:
-        return
+    album_key = _ocr_button_stamp(str(message.chat.id), message.media_group_id) if message.media_group_id else None
     candidate = await asyncio.to_thread(
         database.create_work_order_candidate,
         user.id,
@@ -475,9 +598,10 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
         image_hash,
         parsed,
         message.message_id,
-        uploaded_at.strftime("%Y-%m-%d %H:%M:%S"), consent_version=document["version"],
+        uploaded_at.strftime("%Y-%m-%d %H:%M:%S"), consent_version=version,
+        telegram_album_key=album_key,
     )
-    if candidate is None:
+    if candidate is None or candidate.get("album_already_received"):
         return
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[[_order_review_button(candidate["candidate_id"])], [
@@ -492,6 +616,9 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
         ]]
     )
     preview = _order_confirmation_text(parsed)
+    if parsed.get("courier_demand") is not None:
+        preview += ("\n\nВ редакторе можно уточнить источник, базовую надбавку и район заказа. "
+                    "Для личной сводки спроса нужны район и время заказа.")
     preview = preview.replace(
         "Заказ успешно добавлен!",
         "Проверь распознанные данные:",

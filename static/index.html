@@ -8,7 +8,7 @@
 <title>MOVENTA</title>
 <link href="/static/styles.css?v=202" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=207"></script>
+<script defer="" src="/static/app.js?v=208"></script>
 </head>
 <body>
 <main class="app-shell" data-active-view="overview">
@@ -168,6 +168,7 @@
 <div class="section-heading">
 <div><h3>Заказы</h3></div>
 </div>
+<div id="courier-ocr-order-stats" hidden></div>
 <div aria-live="polite" class="recent-list" id="screenshot-orders-list">
 <p class="loading">Загружаем подтвержденные заказы…</p>
 </div>
@@ -371,6 +372,14 @@
 <div class="field"><label for="order-day">Дата заказа</label><input id="order-day" type="date"></div>
 <div class="field"><label for="order-started">Начало по Москве</label><input id="order-started" type="datetime-local" step="1"></div>
 <div class="field"><label for="order-completed">Завершение по Москве</label><input id="order-completed" type="datetime-local" step="1"></div>
+<fieldset id="order-demand-settings" hidden>
+<legend>Надбавка курьера</legend>
+<p class="muted" id="order-demand-message"></p>
+<div class="field"><label for="order-demand-source">Сервис</label><select id="order-demand-source"><option value="">Не указан или другой</option><option value="yandex_pro">Яндекс Про</option></select></div>
+<div class="field"><label for="order-demand-base">Другая базовая надбавка для этого заказа, %</label><input id="order-demand-base" type="number" min="0" max="100" step="any" inputmode="decimal" placeholder="Использовать сохранённую базу"></div>
+<div class="field"><label for="order-demand-district">Район заказа</label><select id="order-demand-district"><option value="">Район не указан</option></select></div>
+<p class="muted">Укажи район и время заказа, чтобы добавить наблюдение в личную сводку спроса.</p>
+</fieldset>
 <label id="order-finished-label"><input id="order-finished" type="checkbox" required> Подтверждаю, что заказ выполнен</label>
 <p class="form-message" id="order-editor-message" role="status"></p>
 <div id="order-matches" aria-live="polite" hidden></div>
@@ -497,6 +506,7 @@
 <section class="section-block">
 <div class="section-heading"><div><p class="eyebrow" id="forecast-eyebrow">ВЫГОДА ПО РАЙОНАМ</p><h2 id="forecast-title">Куда ехать дальше</h2></div><button class="text-button" data-open-view="districts" id="open-all-districts">Все районы</button></div>
 <p class="forecast-note" id="forecast-note"></p>
+<div id="courier-ocr-observations" hidden></div>
 <div class="recommendations" id="recommendations"><p class="loading">Подбираем районы…</p></div>
 <section class="after-delivery" hidden="" id="after-delivery">
 <label for="delivered-district" id="delivered-district-label">После высадки пассажира в районе</label>
@@ -580,9 +590,9 @@
 <option value="bronze">Бронза · 10%</option>
 <option value="silver">Серебро · 15%</option>
 <option value="gold">Золото · 20%</option>
-<option value="platinum">Платинум · 25%</option>
+<option value="platinum">Платина · 25%</option>
 </select>
-<small class="field-hint">Нужен, чтобы отделять базовую доплату от повышенного спроса.</small>
+<small class="field-hint">Эти базовые значения используются для разбора заказов Яндекс Про. Для отдельного заказа можно указать другой процент.</small>
 </div>
 <div class="form-row">
 <div class="field"><label for="vehicle-type">Транспорт</label><select id="vehicle-type" name="vehicle_type"><option value="">Не указывать</option><option value="car">Автомобиль</option><option value="motorcycle">Мотоцикл</option><option value="bicycle">Велосипед</option><option value="scooter">Самокат</option><option value="foot">Пешком</option><option value="other">Другое</option></select></div>
@@ -649,6 +659,12 @@
 <p>Можно скачать копию или удалить данные приложения. Перед удалением активной платной подписки сначала отключи автопродление и дождись окончания оплаченного периода.</p>
 <p><a href="/legal/terms" target="_blank" rel="noopener">Пользовательское соглашение</a> ·
 <a href="/legal/privacy" target="_blank" rel="noopener">Политика конфиденциальности</a></p>
+<section id="privacy-ocr" aria-labelledby="privacy-ocr-title" tabindex="-1">
+<h3 id="privacy-ocr-title">OCR · распознавание скриншотов</h3>
+<p id="privacy-ocr-status" role="status">Проверяем доступность согласия…</p>
+<div id="privacy-ocr-actions" class="privacy-actions"></div>
+<button class="text-button" data-open-view="order" type="button">Записать заказ вручную</button>
+</section>
 <div id="privacy-consents" aria-live="polite"></div>
 <p>Перед отправкой скриншота скрой имена, телефоны, адреса и номер заказа. Инструкция в боте — <code>/ocr</code>.</p>
 <div class="privacy-actions">

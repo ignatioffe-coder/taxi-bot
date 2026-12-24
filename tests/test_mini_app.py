@@ -857,6 +857,171 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.post(endpoint, headers=headers, json=payload)).status, 409)
             self.assertEqual((await self.client.get("/api/dashboard?work_type=taxi", headers=headers)).status, 200)
 
+    async def test_ocr_album_consent_and_courier_observation_lifecycle(self):
+        import io
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from aiogram import types
+        import bot as telegram
+        import database
+
+        await self.complete_onboarding(work_type="courier")
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        foreign = {"X-Telegram-Init-Data": signed_init_data({"id": 654321}, config.BOT_TOKEN, int(time.time()))}
+        await self.complete_onboarding(headers=foreign, work_type="courier")
+        profile = database.get_driver_profile(123456, "courier")
+        database.save_driver_profile(123456, {**profile, "base_bonus_level": "bronze"})
+        now = database.get_moscow_time()
+        observed = (now - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
+        chat = {"id": 123456, "type": "private"}
+        user = {"id": 123456, "is_bot": False, "first_name": "Synthetic"}
+        callbacks = 0
+
+        async def message(number, **extra):
+            await telegram.dp.feed_update(telegram.bot, types.Update.model_validate({
+                "update_id": number,
+                "message": {"chat": chat, "from": user, "message_id": number,
+                            "date": int(time.time()), **extra},
+            }))
+
+        async def callback(data):
+            nonlocal callbacks
+            callbacks += 1
+            await telegram.dp.feed_update(telegram.bot, types.Update.model_validate({
+                "update_id": 20 + callbacks, "callback_query": {
+                    "id": str(callbacks), "from": user, "chat_instance": "sandbox", "data": data,
+                    "message": {"chat": chat, "message_id": 20, "date": int(time.time())},
+                },
+            }))
+
+        async def upload(album, number):
+            for offset, file in enumerate(("earnings", "bonus")):
+                await message(number + offset, media_group_id=album, photo=[
+                    {"file_id": file, "file_unique_id": file, "width": 100, "height": 100},
+                ])
+            await asyncio.gather(*tuple(telegram._pending_order_album_tasks.values()))
+
+        real_ocr = screenshot_orders.run_ocr
+
+        def recognize(data):
+            caption = {
+                b"earnings": f"Яндекс Про\nСтатус: Завершён\nОплата за заказ: 540 ₽\nЗавершение: {observed}",
+                b"bonus": "Общая надбавка: 25%\nРасстояние: 4 км",
+            }[data]
+            if os.getenv("MOVENTA_TEST_REAL_OCR") == "1":
+                from PIL import Image, ImageDraw, ImageFont
+                image = Image.new("RGB", (1500, 450), "white")
+                font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 46)
+                ImageDraw.Draw(image).multiline_text((40, 45), caption, font=font, fill="black", spacing=20)
+                buffer = io.BytesIO()
+                image.save(buffer, format="PNG")
+                return real_ocr(buffer.getvalue())
+            return {"available": True, "confidence": 0.99, "text": caption}
+
+        with patch.object(config, "LEGAL_DOCUMENTS_DIR", self.temp_dir.name), patch.object(
+            types.Message, "answer", new_callable=AsyncMock,
+        ) as answer, patch.object(types.Message, "edit_text", new_callable=AsyncMock), patch.object(
+            types.CallbackQuery, "answer", new_callable=AsyncMock,
+        ), patch.object(telegram, "ORDER_ALBUM_DEBOUNCE_SECONDS", 0.01), patch.object(
+            telegram.bot, "get_file", new=AsyncMock(side_effect=lambda file: SimpleNamespace(file_path=file)),
+        ) as get_file, patch.object(
+            telegram.bot, "download_file", new=AsyncMock(side_effect=lambda file: io.BytesIO(file.encode())),
+        ), patch.object(screenshot_orders, "run_ocr", side_effect=recognize) as ocr:
+            doc = {"approved": False, "title": "Synthetic OCR", "version": "sample-1",
+                   "effective_date": "2020-01-01", "text": "Synthetic test only"}
+            path = Path(self.temp_dir.name, "ocr.json")
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            self.assertEqual((await self.client.get("/legal/ocr")).status, 503)
+            await upload("before-approval", 1)
+            self.assertIn("недоступен", answer.await_args.args[0])
+            self.assertEqual(get_file.await_count, 0)
+            markup = answer.await_args.kwargs["reply_markup"]
+            self.assertTrue(all(button.url is None for row in markup.inline_keyboard for button in row))
+
+            doc["approved"] = True
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            self.assertEqual((await self.client.get("/legal/ocr")).status, 200)
+            endpoint = "/api/privacy/consents"
+            state = (await (await self.client.get(endpoint, headers=headers)).json())["ocr"]
+            self.assertFalse(state["accepted"])
+            self.assertEqual(state["effective_date"], "2020-01-01")
+            await upload("before-consent", 3)
+            self.assertEqual(get_file.await_count, 0)
+            keyboard = answer.await_args.kwargs["reply_markup"].inline_keyboard
+            buttons = [button for row in keyboard for button in row]
+            skip = next(button.callback_data for button in buttons if "skip" in (button.callback_data or ""))
+            old_accept = next(button.callback_data for button in buttons if "accept" in (button.callback_data or ""))
+            await callback(skip)
+            self.assertIsNone(database.last_consent(123456, "ocr"))
+            doc["version"] = "sample-2"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            await callback(old_accept)
+            self.assertIsNone(database.last_consent(123456, "ocr"))
+            await callback(f"ocr_consent:accept:{telegram._ocr_document_stamp(doc)}")
+            state = (await (await self.client.get(endpoint, headers=headers)).json())["ocr"]
+            self.assertTrue(state["accepted"])
+
+            await upload("allowed", 5)
+            self.assertEqual(get_file.await_count, 2)
+            self.assertEqual(ocr.call_count, 2)
+            keyboard = answer.await_args.kwargs["reply_markup"].inline_keyboard
+            candidate_id = keyboard[1][0].callback_data.split(":")[1]
+            draft_path = f"/api/order-candidates/{candidate_id}"
+            await upload("allowed", 7)
+            with closing(sqlite3.connect(config.DB_PATH)) as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM work_order_candidates").fetchone()[0], 1)
+            draft = await (await self.client.get(draft_path, headers=headers)).json()
+            self.assertEqual(draft["courier_demand"]["ocr_total_percent"], 25)
+            self.assertEqual(draft["courier_demand"]["demand_pp"], 15)
+            self.assertEqual((await self.client.get(draft_path, headers=foreign)).status, 403)
+            district = config.MOSCOW_DISTRICTS[0]
+            details = {"gross_payment_amount_kopeks": draft["gross_payment_amount_kopeks"],
+                       "completed_at": observed, "distance_km": 4,
+                       "demand_context": {"district": district}, "revision": draft["revision"]}
+            for bad in ({"base_override": -1}, {"district": "Unknown"}, {"demand_pp": 100}):
+                rejected = await self.client.patch(draft_path, headers=headers,
+                                                   json={**details, "demand_context": bad})
+                self.assertEqual(rejected.status, 400)
+            changed = await self.client.patch(draft_path, headers=headers, json=details)
+            self.assertEqual(changed.status, 200)
+            confirm = {"completed": True, "revision": (await changed.json())["revision"]}
+            saved = (await (await self.client.post(draft_path, headers=headers, json=confirm)).json())["order"]
+            repeated = (await (await self.client.post(draft_path, headers=headers, json=confirm)).json())["order"]
+            self.assertEqual(saved["id"], repeated["id"])
+            self.assertEqual(saved["gross_payment_amount_kopeks"], 54000)
+            profile = database.get_driver_profile(123456, "courier")
+            database.save_driver_profile(123456, {**profile, "base_bonus_level": "platinum"})
+            self.assertEqual(database.get_courier_ocr_demand(123456, now)[0]["median_pp"], 15)
+            self.assertEqual(database.get_courier_ocr_demand(654321, now), [])
+            self.assertEqual(database.get_courier_ocr_demand(123456, now + timedelta(hours=73)), [])
+            dashboard = await self.client.get("/api/dashboard?work_type=courier", headers=headers)
+            self.assertEqual((await dashboard.json())["courier_order_demand"][0]["orders"], 1)
+            taxi = await self.client.get("/api/dashboard?work_type=taxi", headers=headers)
+            self.assertEqual((await taxi.json())["courier_order_demand"], [])
+
+            order_path = f"/api/orders/{saved['id']}"
+            revised = await self.client.patch(order_path, headers=headers, json={
+                **details, "revision": saved["revision"], "demand_context": {"base_override": 25},
+            })
+            self.assertEqual(revised.status, 200)
+            result = (await revised.json())["order"]
+            self.assertEqual(result["gross_payment_amount_kopeks"], 54000)
+            self.assertEqual(database.get_courier_ocr_demand(123456, now)[0]["median_pp"], 0)
+            cancelled = await self.client.delete(order_path, headers=headers, json={
+                "confirm": True, "revision": result["revision"],
+            })
+            self.assertEqual(cancelled.status, 200)
+            self.assertEqual(database.get_courier_ocr_demand(123456, now), [])
+            with closing(sqlite3.connect(config.DB_PATH)) as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM xp_events WHERE event_key = ?",
+                                              (f"work_order:{saved['id']}",)).fetchone()[0], 1)
+            await callback(f"ocr_consent:revoke:{telegram._ocr_button_stamp(doc['version'])}")
+            self.assertEqual(database.last_consent(123456, "ocr"), ("sample-2", "revoked"))
+            get_file.reset_mock()
+            await upload("revoked", 9)
+            get_file.assert_not_awaited()
+
     async def test_order_lifecycle_manual_edit_and_cancel(self):
         import database
         import uuid
@@ -1223,10 +1388,12 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status, 403)
         await self.complete_onboarding(headers, plan_id="premium")
-        response = await self.client.get(
-            "/api/dashboard?work_type=taxi&period=week",
-            headers=headers,
-        )
+        # Empty history alone does not exclude an available POI baseline or live factors.
+        with patch("external_factors.load_live_factors", return_value={}):
+            response = await self.client.get(
+                "/api/dashboard?work_type=taxi&period=week",
+                headers=headers,
+            )
         self.assertEqual(response.status, 200)
         dashboard = await response.json()
         self.assertEqual(dashboard["user"]["first_name"], "Driver")

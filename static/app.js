@@ -2453,6 +2453,25 @@
     }
   }
 
+  function renderCourierOcrObservations(id, observations = []) {
+    const container = $(id);
+    container.replaceChildren();
+    container.hidden = observations.length === 0;
+    if (container.hidden) return;
+    const intro = document.createElement("p");
+    intro.className = "forecast-note";
+    intro.textContent = "Твои надбавки за спрос за последние 72 часа по заказам Яндекс Про. Они показаны отдельно от прогноза по городу.";
+    container.append(intro);
+    for (const sample of observations) {
+      const row = document.createElement("p");
+      row.className = "forecast-note";
+      const count = sample.orders === 1 ? "одно наблюдение" : `Заказов — ${sample.orders}, медиана`;
+      const value = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(sample.median_pp);
+      row.textContent = `${sample.district} · ${count} · ${value} п. п. · ${sample.latest_at.slice(0, 16)} МСК`;
+      container.append(row);
+    }
+  }
+
   function renderRecommendations(forecast) {
     const container = $("recommendations");
     if (!forecast) {
@@ -4003,6 +4022,24 @@
   let orderEditor = { mode: "manual" };
   const orderForm = $("order-editor");
 
+  function orderDemandDescription(demand) {
+    const statuses = {
+      unknown_source: "Уточни сервис, если это заказ Яндекс Про.",
+      unknown_bonus: "На скриншотах не найден процент надбавки.",
+      unknown_base: "Укажи базовую надбавку для этого заказа.",
+      below_base: "Распознанная надбавка ниже базы. Наблюдение исключено.",
+      conflicting_ocr: "Распознанные проценты расходятся. Наблюдение исключено.",
+      valid: `Надбавка за спрос · ${demand.demand_pp} п. п.`,
+    };
+    const parts = [
+      demand.ocr_total_percent == null ? "" : `Распознано всего ${demand.ocr_total_percent}%.`,
+      demand.ocr_demand_percent == null ? "" : `Распознанная надбавка за спрос ${demand.ocr_demand_percent}%.`,
+      demand.base_percent == null ? "" : `Используемая база ${demand.base_percent}%.`,
+      statuses[demand.status],
+    ];
+    return parts.filter(Boolean).join(" ");
+  }
+
   function prepareOrderEditor(mode, record = {}) {
     orderEditor = { mode, record, reviewedMatches: [], savedValues: null };
     orderForm.reset();
@@ -4025,6 +4062,26 @@
     for (const [id, key] of [["order-started", "started_at"], ["order-completed", "completed_at"]]) {
       $(id).value = (record[key] || "").replace(" ", "T");
     }
+    const demand = record.courier_demand;
+    $("order-demand-settings").hidden = !demand;
+    if (demand) {
+      $("order-demand-message").textContent = orderDemandDescription(demand);
+      $("order-demand-source").value = demand.source === "yandex_pro" ? demand.source : "";
+      $("order-demand-base").value = demand.base_override ?? "";
+      const district = $("order-demand-district");
+      district.disabled = true;
+      plannerDistricts().then((names) => {
+        if (orderEditor.record !== record) return;
+        district.replaceChildren(new Option("Район не указан", ""));
+        names.forEach((name) => district.add(new Option(name, name)));
+        district.value = demand.district || "";
+        district.disabled = false;
+      }).catch(() => {
+        if (orderEditor.record === record) {
+          $("order-demand-message").textContent += " Справочник районов недоступен.";
+        }
+      });
+    }
     $("order-day").max = getMoscowDateValue();
     $("order-matches").hidden = true;
     $("order-save").textContent = mode === "candidate" ? "Подтвердить заказ" : "Сохранить заказ";
@@ -4032,7 +4089,7 @@
 
   function readOrderEditor() {
     const optional = (id) => $(id).value === "" ? null : $(id).valueAsNumber;
-    return {
+    const details = {
       gross_payment_amount_kopeks: Math.round($("order-gross").valueAsNumber * 100),
       cash_cost_kopeks: $("order-cost").value === "" ? null : Math.round($("order-cost").valueAsNumber * 100),
       distance_km: optional("order-distance"),
@@ -4040,6 +4097,16 @@
       started_at: $("order-started").value || null,
       completed_at: $("order-completed").value || null,
     };
+    if (orderEditor.record?.courier_demand) {
+      details.demand_context = {
+        source: $("order-demand-source").value || null,
+        base_override: optional("order-demand-base"),
+      };
+      if (!$("order-demand-district").disabled) {
+        details.demand_context.district = $("order-demand-district").value || null;
+      }
+    }
+    return details;
   }
 
   function renderPossibleMatches(editor, matches) {
@@ -4168,7 +4235,9 @@
     $("order-detail-status").textContent = cancelled ? "Отменён" : "Подтверждён";
     $("order-detail-meta").textContent = order.work_date
       + (order.work_date_source === "upload" ? " · дата загрузки" : "");
-    $("order-detail-route").textContent = "";
+    $("order-detail-route").textContent = order.courier_demand
+      ? [order.courier_demand.district, orderDemandDescription(order.courier_demand)].filter(Boolean).join(" · ")
+      : "";
     setView("orderresult");
     const status = document.createElement("p");
     status.textContent = cancelled ? "Отменённый заказ исключён из итогов."
@@ -4262,7 +4331,9 @@
         const accounting = data.linked_shift_id ? `смена №${data.linked_shift_id}`
           : data.accounting_mode === "additional" ? "отдельный доход" : "учёт по дате";
         return [data.work_date, gross, cost, data.distance_km == null ? null : `${data.distance_km} км`,
-          data.started_at, data.completed_at, accounting].filter(Boolean).join(" · ");
+          data.started_at, data.completed_at, accounting,
+          data.courier_demand?.district,
+          data.courier_demand ? orderDemandDescription(data.courier_demand) : null].filter(Boolean).join(" · ");
       };
       history.forEach((change) => {
         const row = document.createElement("p");
@@ -4274,12 +4345,66 @@
     }
   }
 
+  function renderOcrConsent(ocr) {
+    const status = $("privacy-ocr-status");
+    const actions = $("privacy-ocr-actions");
+    actions.replaceChildren();
+    status.textContent = !ocr.version
+      ? "Документ пока недоступен. OCR выключен, ручной ввод доступен."
+      : (ocr.accepted ? "Согласие действует" : ocr.revoked ? "Согласие отозвано" : "Согласие не принято")
+        + " · версия " + ocr.version + (ocr.effective_date ? " · с " + ocr.effective_date : "");
+    const button = (label, action) => {
+      const control = document.createElement("button");
+      control.type = "button";
+      control.className = "text-button";
+      control.textContent = label;
+      control.addEventListener("click", async () => {
+        control.disabled = true;
+        try { await action(); }
+        catch (error) { status.textContent = error.message; }
+        finally { control.disabled = false; }
+      });
+      actions.append(control);
+    };
+    const update = async (action, version) => {
+      const response = await api("/api/privacy/consents", {method: "POST", returnConflict: true,
+        body: JSON.stringify({document: "ocr", action, version})});
+      await renderPrivacyConsents();
+      if (response.status === 409) status.textContent += " Состояние изменилось. Проверь текущую версию.";
+    };
+    if (ocr.version) {
+      const documentLink = document.createElement("a");
+      documentLink.href = "/legal/ocr";
+      documentLink.rel = "noopener";
+      documentLink.target = "_blank";
+      documentLink.textContent = "Прочитать согласие OCR";
+      actions.append(documentLink);
+      if (!ocr.accepted) button("Принять согласие OCR", () => update("accepted", ocr.version));
+      else {
+        status.textContent += ". Отправь два скриншота одним альбомом в чат с ботом.";
+        button("Вернуться в чат с ботом", () => {
+          if (typeof tg?.close === "function") tg.close();
+          else showToast("Вернись в чат с MOVENTA и отправь альбом.");
+        });
+      }
+    }
+    if (ocr.revocable_version) button("Отозвать согласие OCR", () => update("revoked", ocr.revocable_version));
+  }
+
   async function renderPrivacyConsents() {
     const container = $("privacy-consents");
-    const consents = await (await api("/api/privacy/consents")).json();
+    let consents;
+    try {
+      consents = await (await api("/api/privacy/consents")).json();
+    } catch (error) {
+      $("privacy-ocr-actions").replaceChildren();
+      $("privacy-ocr-status").textContent = "Не удалось проверить согласие. Ручной ввод доступен.";
+      throw error;
+    }
+    renderOcrConsent(consents.ocr);
     container.replaceChildren();
     const labels = { terms: "Пользовательское соглашение", privacy: "Политика обработки данных", geolocation: "Геолокация",
-      ocr: "Распознавание скриншотов", marketing: "Рекламные сообщения" };
+      marketing: "Рекламные сообщения" };
     Object.entries(labels).forEach(([name, label]) => {
       const line = document.createElement("p");
       const link = document.createElement("a");
@@ -4410,6 +4535,7 @@
         const names = Object.keys((await response.json()).districts || {}).sort((a, b) => a.localeCompare(b, "ru"));
         const select = $("planner-district");
         names.forEach((name) => select.add(new Option(name, name)));
+        return names;
       }).catch((error) => {
         plannerDistrictsRequest = null;
         throw error;
@@ -4806,6 +4932,8 @@
     renderChart(data.summary.chart, $("finance-chart"));
     renderWeekdayEfficiency(data.summary.weekday_efficiency || []);
     renderExpenseBreakdown(data.summary.expenses, data.summary.economic_expenses);
+    renderCourierOcrObservations("courier-ocr-observations", data.courier_order_demand);
+    renderCourierOcrObservations("courier-ocr-order-stats", data.courier_order_demand);
     renderRecommendations(data.forecast);
     renderShifts($("recent-shifts"), data.summary.recent_shifts, "За этот период смен ещё нет. Добавь первую в разделе «Смена».");
     renderShifts(
@@ -5802,6 +5930,11 @@
         }
         onboardingScreen.hidden = true;
         loadHomePanels();
+        const entry = new URLSearchParams(window.location.search).get("open");
+        if (entry === "ocr" && setView("privacy")) {
+          $("privacy-ocr").focus();
+          $("privacy-ocr").scrollIntoView({block: "start"});
+        } else if (entry === "order") setView("order");
         const candidateId = new URLSearchParams(window.location.search).get("order_candidate");
         if (/^[1-9][0-9]{0,15}$/.test(candidateId || "")) {
           openOrderCandidate(candidateId).catch((error) => {
