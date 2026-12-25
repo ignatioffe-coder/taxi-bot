@@ -355,6 +355,85 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 (f"shift_report:{finished[0]['completed_shift_id']}",),
             ).fetchone()[0], 1)
 
+    async def test_weekly_diary_badge_uses_distinct_confirmed_days_and_never_awards_xp(self):
+        import database
+        import uuid
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        empty = {"days": 0, "earned": False, "recorded_net": None}
+        sunday = datetime.fromisoformat("2026-12-27T23:59:59+03:00")
+        for role, plan in (("taxi", "free"), ("courier", "premium")):
+            with self.subTest(role=role, plan=plan):
+                await self.complete_onboarding(headers, work_type=role, plan_id=plan)
+                self.assertEqual(database.get_subscription_access(123456)["plan_id"], plan)
+                endpoint = "/api/overview/insights?work_type=" + role
+
+                async def diary(now=sunday):
+                    with patch.object(config, "get_moscow_time", return_value=now):
+                        result = await self.client.get(endpoint, headers=headers)
+                    self.assertEqual(result.status, 200)
+                    return (await result.json())["weekly_diary"]
+
+                async def save(day, amount, cost, *, repeat=False):
+                    payload = {
+                        "work_type": role, "completed": True, "request_key": str(uuid.uuid4()),
+                        "entered_work_date": day, "gross_payment_amount_kopeks": amount,
+                        "cash_cost_kopeks": cost,
+                    }
+                    with patch.object(config, "get_moscow_time", return_value=sunday):
+                        first = await self.client.post("/api/orders/manual", headers=headers, json=payload)
+                        self.assertEqual(first.status, 200)
+                        order = (await first.json())["order"]
+                        if repeat:
+                            retry = await self.client.post("/api/orders/manual", headers=headers, json=payload)
+                            self.assertEqual(retry.status, 200)
+                            self.assertEqual((await retry.json())["order"]["id"], order["id"])
+                    return order
+
+                self.assertEqual((await diary())["current"], empty)
+                await save("2026-12-21", 10000, 0, repeat=True)
+                await save("2026-12-21", 20000, 5000)
+                await save("2026-12-24", 7000, 1000)
+                await save("2026-12-25", 9900, None)
+                last = await save("2026-12-27", 9000, None)
+                self.assertEqual((await diary())["current"],
+                                 {"days": 2, "earned": False, "recorded_net": None})
+                before_xp = database.get_gamification_summary(123456)["xp"]
+
+                path = "/api/orders/" + str(last["id"])
+                with patch.object(config, "get_moscow_time", return_value=sunday):
+                    changed = await self.client.patch(path, headers=headers, json={
+                        "entered_work_date": "2026-12-27", "gross_payment_amount_kopeks": 9000,
+                        "cash_cost_kopeks": 11001, "revision": last["revision"],
+                    })
+                self.assertEqual(changed.status, 200)
+                changed_order = (await changed.json())["order"]
+                earned = {"days": 3, "earned": True, "recorded_net": 289.99}
+                self.assertEqual((await diary())["current"], earned)
+                self.assertEqual((await diary())["current"], earned)
+                self.assertEqual(database.get_gamification_summary(123456)["xp"], before_xp)
+                fourth = await save("2026-12-26", 5000, 2000)
+                earned = {"days": 4, "earned": True, "recorded_net": 319.99}
+                self.assertEqual((await diary())["current"], earned)
+                before_cancel_xp = database.get_gamification_summary(123456)["xp"]
+                monday = await diary(sunday + timedelta(seconds=1))
+                self.assertEqual(monday, {"target": 3, "current": empty, "previous": earned})
+
+                cancelled = await self.client.delete(path, headers=headers, json={
+                    "confirm": True, "revision": changed_order["revision"],
+                })
+                self.assertEqual(cancelled.status, 200)
+                self.assertEqual((await diary())["current"],
+                                 {"days": 3, "earned": True, "recorded_net": 340})
+                fourth_cancelled = await self.client.delete(
+                    "/api/orders/" + str(fourth["id"]), headers=headers,
+                    json={"confirm": True, "revision": fourth["revision"]},
+                )
+                self.assertEqual(fourth_cancelled.status, 200)
+                self.assertEqual((await diary())["current"],
+                                 {"days": 2, "earned": False, "recorded_net": None})
+                self.assertEqual(database.get_gamification_summary(123456)["xp"], before_cancel_xp)
+
     async def test_overview_keeps_unknown_expenses_and_weekly_roles_separate(self):
         import database
 
@@ -389,6 +468,103 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         summary = database.get_work_summary(123456, "courier", datetime.combine(current, datetime.min.time()))
         self.assertIsNone(summary["net_income"])
         self.assertIsNone(summary["chart"][-1]["net_income"])
+
+    async def test_weekly_shift_comparison_uses_only_like_for_like_completed_shifts(self):
+        import uuid
+
+        for role, vehicle, other_vehicle in (("taxi", "car", "motorcycle"),
+                                            ("courier", "bicycle", "foot")):
+            with self.subTest(role=role), patch.object(
+                config, "get_moscow_time", return_value=datetime(2026, 12, 23, 12),
+            ):
+                user_id = 123456 if role == "taxi" else 654321
+                headers = {"X-Telegram-Init-Data": signed_init_data(
+                    {"id": user_id}, config.BOT_TOKEN, int(time.time()),
+                )}
+                endpoint = f"/api/overview/insights?work_type={role}"
+                response = await self.client.post("/api/onboarding", headers=headers,
+                    json={"name": "Synthetic", "work_type": role})
+                self.assertEqual(response.status, 200)
+                initial = await (await self.client.get(endpoint, headers=headers)).json()
+                self.assertEqual(initial["shift_comparison"]["status"], "profile_transport_required")
+                with closing(sqlite3.connect(self.db_path)) as conn, conn:
+                    conn.execute(
+                        "UPDATE driver_profiles SET vehicle_type = ? WHERE user_id = ? AND work_type = ?",
+                        (vehicle, user_id, role),
+                    )
+
+                    def seed(day, *, hours=1, income=900, expense=0, known=1, district="Арбат",
+                             transport=vehicle, shift_role=role, owner=user_id):
+                        work_date = f"2026-12-{day:02d}"
+                        conn.execute(
+                            """INSERT INTO work_shifts (
+                                   user_id, work_type, district, vehicle_type, hours_worked, gross_income,
+                                   other_cost, cash_expenses_known, work_date, timestamp
+                               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (owner, shift_role, district, transport, hours, income, expense,
+                             known, work_date, work_date + " 12:00:00"),
+                        )
+
+                    seed(22, hours=1.234, income=1000)
+                    seed(22, hours=0.305, income=100, expense=200)
+                    seed(15, hours=1.235, income=501, expense=101)
+                    seed(9, hours=2, income=600)
+                    seed(14)
+                    seed(20, known=0)
+                    seed(20, known=None)
+                    seed(19, hours=0)
+                    seed(18, hours=float("inf"))
+                    seed(17, district="Тверской")
+                    seed(16, district="Нет района")
+                    seed(21, transport=other_vehicle)
+                    seed(21, owner=42)
+                    seed(21, shift_role="courier" if role == "taxi" else "taxi")
+                    seed(23, hours=2)
+                    seed(8)
+
+                pending = await self.client.post("/api/orders/manual", headers=headers, json={
+                    "work_type": role, "completed": True, "request_key": str(uuid.uuid4()),
+                    "entered_work_date": "2026-12-14", "gross_payment_amount_kopeks": 10000,
+                })
+                self.assertEqual(pending.status, 200)
+                self.assertEqual((await pending.json())["order"]["accounting_status"], "needs_reconciliation")
+                order_only = await self.client.post("/api/orders/manual", headers=headers, json={
+                    "work_type": role, "completed": True, "request_key": str(uuid.uuid4()),
+                    "entered_work_date": "2026-12-13", "gross_payment_amount_kopeks": 10000,
+                })
+                self.assertEqual(order_only.status, 200)
+
+                result = await (await self.client.get(endpoint, headers=headers)).json()
+                insufficient = result["shift_comparison"]
+                self.assertEqual(insufficient["status"], "insufficient_data")
+                self.assertEqual(insufficient["district"], "Арбат")
+                self.assertEqual(insufficient["current_week"], {"shifts": 2, "hours": 1.54, "net_per_hour": None})
+                self.assertEqual(insufficient["previous_week"], {"shifts": 2, "hours": 3.24, "net_per_hour": None})
+                self.assertIsNotNone(result["week_goal"]["net"])
+
+                with closing(sqlite3.connect(self.db_path)) as conn, conn:
+                    seed(20, hours=2.345, income=500, expense=25)
+                comparable = (await (await self.client.get(endpoint, headers=headers)).json())["shift_comparison"]
+                self.assertEqual(comparable, {
+                    "status": "comparable", "district": "Арбат",
+                    "current_week": {"shifts": 3, "hours": 3.88, "net_per_hour": 354.02},
+                    "previous_week": {"shifts": 2, "hours": 3.24, "net_per_hour": 309.12},
+                })
+
+                with closing(sqlite3.connect(self.db_path)) as conn, conn:
+                    for day in (22, 21, 15, 10, 9):
+                        seed(day, district="Басманный")
+                tied = (await (await self.client.get(endpoint, headers=headers)).json())["shift_comparison"]
+                self.assertEqual(tied["district"], "Арбат")
+
+                with closing(sqlite3.connect(self.db_path)) as conn, conn:
+                    seed(19, district="Басманный")
+                    conn.execute(
+                        "INSERT INTO courier_planner_preferences VALUES (?, 'Арбат', ?, 10, 21)",
+                        (user_id, vehicle),
+                    )
+                selected = (await (await self.client.get(endpoint, headers=headers)).json())["shift_comparison"]
+                self.assertEqual(selected["district"], "Арбат" if role == "courier" else "Басманный")
 
     async def test_courier_planner_persists_timezone_and_filters_history(self):
         import database
@@ -2490,7 +2666,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(database.record_partner_accrual(
             payment["payment_ref"],
             "provider-snapshot-payment",
-            50000,
+            42500,
             "initial",
         ))
         attribution = database.get_partner_dashboard(ambassador_id)["attributions"][0]
@@ -3853,12 +4029,16 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         for code, percent in (("ТЕСТ15", 15), ("НОЛЬ", 0), ("ПОЛНЫЙ", 100)):
             database.create_partner_promo_code(partner, code, percent, admin)
         database.save_partner_reward_rule(None, partner, "Москва", "subscription_30",
-                                          15, 7000, True, False, None, None, True, admin)
+                                          20, 7000, True, False, None, None, True, admin)
+        partner_headers = {"X-Telegram-Init-Data": signed_init_data(
+            {"id": partner}, config.BOT_TOKEN, int(time.time())
+        )}
+        await self.complete_onboarding(partner_headers)
         endpoint = "/api/subscription/payment"
         preview = "/api/subscription/promo-preview"
         webhook = "/api/yookassa/webhook"
-        for user_id, plan, kopeks, rubles in (
-            (867521, "premium", 25415, "254.15"), (867522, "pro", 42415, "424.15"),
+        for user_id, plan, kopeks, rubles, discount in (
+            (867521, "premium", 25415, "254.15", 4485), (867522, "pro", 42415, "424.15", 7485),
         ):
             headers = {"X-Telegram-Init-Data": signed_init_data(
                 {"id": user_id}, config.BOT_TOKEN, int(time.time())
@@ -3920,6 +4100,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(attempts[0][1]["amount"], {"value": rubles, "currency": "RUB"})
                 snapshot = database.get_yookassa_payment(payment_ref)
                 self.assertEqual((snapshot["amount_kopeks"], snapshot["promo_code"]), (kopeks, "ТЕСТ15"))
+                self.assertEqual(snapshot["list_price_kopeks"], kopeks + discount)
                 self.assertFalse(database.record_yookassa_payment(payment_ref, {
                     **provider_payment, "status": "succeeded", "paid": True,
                     "amount": {"value": "299.00", "currency": "RUB"},
@@ -3933,7 +4114,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(mismatch.status, 502)
                 self.assertNotEqual(database.get_subscription_access(user_id)["status"], "paid")
                 provider_payment["amount"] = actual
-                activated = await self.client.post(webhook, json=notification)
+                # Confirmation must use the original list price even if the catalogue changed.
+                with patch.dict(subscriptions.PLANS[plan], {"price_rub": 999}):
+                    activated = await self.client.post(webhook, json=notification)
                 self.assertEqual(activated.status, 200)
                 paid_until = database.get_subscription_access(user_id)["paid_until"]
                 repeat = await self.client.post(webhook, json=notification)
@@ -3943,7 +4126,66 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(conn.execute(
                         "SELECT discount_amount_kopeks, reward_kopeks FROM partner_attributions WHERE payment_ref = ?",
                         (payment_ref,),
-                    ).fetchall(), [(kopeks * 15 // 100, 7000)])
+                    ).fetchall(), [(discount, 7000)])
+                report = await self.client.get("/api/partner/dashboard", headers=partner_headers)
+                self.assertEqual(report.status, 200)
+                attribution = next(
+                    row for row in (await report.json())["attributions"] if row["payment_ref"] == payment_ref
+                )
+                self.assertEqual(attribution["discount_amount_kopeks"], discount)
+                self.assertEqual(attribution["discount_verified"], 1)
+                self.assertEqual(attribution["reward_kopeks"], 7000)
+
+    async def test_partner_report_keeps_history_and_marks_missing_discount_unknown(self):
+        import database
+
+        admin = config.ADMIN_IDS[0]
+        partner = 867535
+        database.assign_ambassador(partner, admin)
+        database.create_partner_promo_code(partner, "REPORT15", 15, admin)
+        partner_headers = {"X-Telegram-Init-Data": signed_init_data(
+            {"id": partner}, config.BOT_TOKEN, int(time.time()),
+        )}
+        await self.complete_onboarding(partner_headers)
+        for buyer, reason in ((867536, "missing_base"), (867537, "mismatched_amount"), (867538, "historical")):
+            headers = {"X-Telegram-Init-Data": signed_init_data(
+                {"id": buyer}, config.BOT_TOKEN, int(time.time()),
+            )}
+            await self.complete_onboarding(headers)
+            database.save_yookassa_terms(buyer)
+            order = database.start_yookassa_payment(buyer, promo_code="REPORT15", plan_id="premium")
+            ref = order["payment_ref"]
+            with closing(sqlite3.connect(self.db_path)) as conn, conn:
+                if reason == "missing_base":
+                    conn.execute("UPDATE yookassa_payments SET list_price_kopeks = NULL WHERE payment_ref = ?", (ref,))
+                elif reason == "historical":
+                    conn.execute(
+                        "INSERT INTO partner_attributions (payment_ref,user_id,ambassador_user_id,promo_code,"
+                        "discount_amount_kopeks,reward_kopeks,status,provider_payment_id,created_at,updated_at) "
+                        "VALUES (?,?,?,'REPORT15',3812,7000,'paid','synthetic-historical',1,1)",
+                        (ref, buyer, partner),
+                    )
+            actual = 25400 if reason == "mismatched_amount" else 25415
+            self.assertTrue(database.record_partner_accrual(ref, f"synthetic-{buyer}", actual, "initial"))
+            response = await self.client.get("/api/partner/dashboard", headers=partner_headers)
+            self.assertEqual(response.status, 200)
+            item = next(row for row in (await response.json())["attributions"] if row["payment_ref"] == ref)
+            if reason == "historical":
+                self.assertEqual((item["discount_amount_kopeks"], item["reward_kopeks"], item["status"]),
+                                 (3812, 7000, "paid"))
+                self.assertIsNone(item["discount_verified"])
+                with closing(sqlite3.connect(self.db_path)) as conn:
+                    self.assertEqual(conn.execute(
+                        "SELECT discount_amount_kopeks,reward_kopeks,status,updated_at FROM partner_attributions "
+                        "WHERE payment_ref = ?", (ref,),
+                    ).fetchone(), (3812, 7000, "paid", 1))
+            else:
+                self.assertIsNone(item["discount_amount_kopeks"])
+                self.assertEqual(item["discount_verified"], 0)
+                reviewed = next(
+                    row for row in database.get_partner_admin_overview()["manual_review"] if row["payment_ref"] == ref
+                )
+                self.assertIsNone(reviewed["discount_amount_kopeks"])
 
     async def test_zero_percent_promo_checks_current_status_and_parallel_checkout(self):
         import database
@@ -4001,7 +4243,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         database.save_yookassa_terms(user_id)
         old = database.start_yookassa_payment(user_id, promo_code="OLD15", plan_id="premium")
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
-            conn.execute("UPDATE yookassa_payments SET amount_kopeks = NULL WHERE payment_ref = ?", (old["payment_ref"],))
+            conn.execute("UPDATE yookassa_payments SET amount_kopeks = NULL, list_price_kopeks = NULL WHERE payment_ref = ?", (old["payment_ref"],))
         with patch("yookassa.is_configured", return_value=True), patch(
             "yookassa._request",
         ) as provider_request:
@@ -4036,6 +4278,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             })
             self.assertEqual(existing.status, 200)
             self.assertEqual(database.get_subscription_access(user_id)["status"], "paid")
+            attribution = database.get_partner_dashboard(867530)["attributions"][0]
+            self.assertIsNone(attribution["discount_amount_kopeks"])
+            self.assertEqual(attribution["discount_verified"], 0)
 
     def test_yookassa_initial_payment_does_not_request_method_saving(self):
         import yookassa

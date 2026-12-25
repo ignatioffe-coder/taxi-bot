@@ -125,3 +125,23 @@ class Forecast22Tests(unittest.TestCase):
         # 2nd shift must not contaminate the third shift's forecast.
         self.assertEqual(result["model_mae_paired"],4850.0)
         self.assertEqual(result["baseline_mae_paired"],4850.0)
+
+
+    def test_walk_forward_unknown_cost_excludes_cash_target_but_keeps_order_target(self):
+        from tools.forecast_backtest import backtest_courier
+
+        common = {"district": A, "user_key": "synthetic", "vehicle_type": "bicycle",
+                  "hours_worked": 4, "orders_count": 8, "orders_count_known": True}
+        known = dict(common, started_at="2026-12-20T09:00:00", timestamp="2026-12-20T13:00:00",
+                     gross_income=1600, cash_expenses_known=True)
+        unknown = dict(common, started_at="2026-12-21T09:00:00", timestamp="2026-12-21T13:00:00",
+                       gross_income=20000, cash_expenses_known=False)
+        later = dict(common, started_at="2026-12-22T09:00:00", timestamp="2026-12-22T13:00:00",
+                     gross_income=2000, cash_expenses_known=True)
+        for flag in (False, None):
+            with self.subTest(cash_expenses_known=flag):
+                result = backtest_courier([known, dict(unknown, cash_expenses_known=flag), later])
+                self.assertEqual(result["net_income_per_hour"]["observed"], 2)
+                self.assertEqual(result["net_income_per_hour"]["model_mae_paired"], 100)
+                self.assertEqual(result["net_income_per_hour"]["baseline_mae_paired"], 100)
+                self.assertEqual(result["orders_per_hour"]["observed"], 3)

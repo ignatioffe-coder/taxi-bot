@@ -6,9 +6,9 @@
 <meta content="width=device-width, initial-scale=1, viewport-fit=cover" name="viewport"/>
 <meta content="#0e1013" name="theme-color"/>
 <title>MOVENTA</title>
-<link href="/static/styles.css?v=202" rel="stylesheet"/>
+<link href="/static/styles.css?v=203" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=212"></script>
+<script defer="" src="/static/app.js?v=216"></script>
 </head>
 <body>
 <main class="app-shell" data-active-view="overview">
@@ -58,7 +58,7 @@
 </article>
 <details class="card weekly-summary" id="my-week-summary">
 <summary>Что изменилось за неделю</summary>
-<p class="muted" id="my-week-note">Сравнение двух последних полных семидневных периодов по Москве.</p>
+<p class="muted" id="my-week-note">Загружаем недельную сводку…</p>
 <dl class="weekly-metrics" id="my-week-metrics"></dl>
 </details>
 <details class="card form offer-calculator" id="offer-calculator">
@@ -125,7 +125,7 @@
 </div>
 <div class="gamification-progress-line"><span id="overview-gamification-progress"></span></div>
 <div class="gamification-overview-meta">
-<span id="overview-gamification-streak">Серия: 0 дней</span>
+<span id="overview-weekly-diary">Дневник недели</span>
 <span id="overview-gamification-next">Следующий уровень — скоро</span>
 </div>
 <button class="gamification-open-button" data-open-view="gamification" type="button">Задания и достижения ›</button>
@@ -339,6 +339,15 @@
 <div class="game-progress-meta"><span>Прогресс уровня</span><strong id="gamification-progress-label">0%</strong></div>
 </div>
 </section>
+<article class="card weekly-diary" aria-labelledby="weekly-diary-title">
+<div class="weekly-diary-heading">
+<span class="weekly-diary-mark" aria-hidden="true">✓</span>
+<div><h2 id="weekly-diary-title">Дневник недели</h2><p id="weekly-diary-progress-text" role="status">Загружаем записи…</p></div>
+</div>
+<progress id="weekly-diary-progress" aria-labelledby="weekly-diary-title" hidden></progress>
+<p id="weekly-diary-note" class="muted" hidden></p>
+<p id="weekly-diary-previous" class="muted" hidden></p>
+</article>
 <section class="game-stats">
 <article class="game-stat-card game-stat-streak">
 <span class="game-stat-icon">♨</span>
@@ -367,11 +376,12 @@
 <h2 id="order-editor-title">Записать заказ вручную</h2>
 <form id="order-editor">
 <div class="field"><label for="order-gross">Выплата, ₽</label><input id="order-gross" type="number" inputmode="decimal" min="0.01" max="1000000" step="0.01" required></div>
-<div class="field"><label for="order-cost">Дополнительные расходы, ₽</label><input id="order-cost" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" placeholder="Не указаны"></div>
+<div class="field"><label for="order-cost">Расходы по заказу, ₽</label><input id="order-cost" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" placeholder="0, если расходов не было"></div>
 <div class="field"><label for="order-distance">Расстояние, км</label><input id="order-distance" type="number" inputmode="decimal" min="0" max="5000" step="any"></div>
-<div class="field"><label for="order-day">Дата заказа</label><input id="order-day" type="date"></div>
+<div class="field"><label for="order-day">Дата заказа</label><input aria-describedby="order-date-message" id="order-day" type="date"></div>
 <div class="field"><label for="order-started">Начало по Москве</label><input id="order-started" type="datetime-local" step="1"></div>
 <div class="field"><label for="order-completed">Завершение по Москве</label><input id="order-completed" type="datetime-local" step="1"></div>
+<p class="form-message" id="order-date-message" role="status" hidden></p>
 <fieldset id="order-demand-settings" hidden>
 <legend>Надбавка курьера</legend>
 <p class="muted" id="order-demand-message"></p>
@@ -404,6 +414,15 @@
     <h2 id="order-detail-title"></h2>
     <p class="muted" id="order-detail-meta"></p>
     <p class="muted" id="order-detail-route"></p>
+    <div class="grid2" id="order-detail-finance">
+      <div class="metric"><span class="micro">Расходы</span><b id="order-detail-expenses">—</b></div>
+      <div class="metric"><span class="micro">После расходов</span><b id="order-detail-net">—</b></div>
+    </div>
+    <div class="grid2" id="order-detail-rates" hidden>
+      <div class="metric" id="order-detail-hour-metric" hidden><span class="micro">Чистыми за час</span><b id="order-detail-hour"></b></div>
+      <div class="metric" id="order-detail-km-metric" hidden><span class="micro">Чистыми за км</span><b id="order-detail-km"></b></div>
+    </div>
+    <p class="muted" id="order-detail-finance-note" hidden></p>
     <div id="order-accounting"></div>
   </article>
 </section>

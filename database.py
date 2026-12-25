@@ -8,6 +8,7 @@ import time
 import uuid
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
+from math import isfinite
 from decimal import Decimal, InvalidOperation
 from typing import List, Dict
 import config
@@ -1118,6 +1119,7 @@ def init_db():
             promo_ambassador_user_id INTEGER,
             promo_discount_percent INTEGER,
             amount_kopeks INTEGER CHECK (amount_kopeks > 0),
+            list_price_kopeks INTEGER CHECK (list_price_kopeks > 0),
             applied_at INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
@@ -1155,6 +1157,10 @@ def init_db():
     if "amount_kopeks" not in payment_columns:
         cursor.execute(
             "ALTER TABLE yookassa_payments ADD COLUMN amount_kopeks INTEGER CHECK (amount_kopeks > 0)"
+        )
+    if "list_price_kopeks" not in payment_columns:
+        cursor.execute(
+            "ALTER TABLE yookassa_payments ADD COLUMN list_price_kopeks INTEGER CHECK (list_price_kopeks > 0)"
         )
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_yookassa_payments_user_status
@@ -1224,6 +1230,7 @@ def init_db():
             city TEXT NOT NULL DEFAULT '',
             tariff TEXT NOT NULL DEFAULT 'subscription_30',
             discount_amount_kopeks INTEGER NOT NULL DEFAULT 0,
+            discount_verified INTEGER CHECK (discount_verified IN (0, 1)),
             reward_kopeks INTEGER NOT NULL DEFAULT 0,
             status TEXT NOT NULL DEFAULT 'pending'
                 CHECK (status IN (
@@ -1239,6 +1246,11 @@ def init_db():
             UNIQUE (provider_payment_id)
         )
     """)
+    attribution_columns = {row[1] for row in cursor.execute("PRAGMA table_info(partner_attributions)")}
+    if "discount_verified" not in attribution_columns:
+        cursor.execute(
+            "ALTER TABLE partner_attributions ADD COLUMN discount_verified INTEGER CHECK (discount_verified IN (0, 1))"
+        )
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS partner_payouts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1934,20 +1946,23 @@ def record_partner_accrual(
         )
         if rule:
             reward_kopeks = int(rule["reward_kopeks"])
-            discount_percent = int(rule["discount_percent"])
             rules_snapshot = json.dumps(dict(rule), ensure_ascii=False)
         else:
             reward_kopeks = 0
-            discount_percent = int(promo["discount_percent"])
             rules_snapshot = json.dumps({
                 "missing_rule": True,
                 "city": city,
                 "tariff": "subscription_30",
                 "payment_kind": kind,
             }, ensure_ascii=False)
-        discount_amount_kopeks = (
-            payment_amount_kopeks * discount_percent // 100
+        list_price = payment["list_price_kopeks"]
+        billed = payment["amount_kopeks"]
+        discount_verified = (
+            type(list_price) is int and type(billed) is int
+            and 0 < billed <= list_price and billed == payment_amount_kopeks
         )
+        # The existing column is NOT NULL. The API reports unknown as null using this flag.
+        discount_amount_kopeks = list_price - billed if discount_verified else 0
         status = (
             "available" if city and rule else "waiting_confirmation"
         )
@@ -1955,10 +1970,10 @@ def record_partner_accrual(
             """
             INSERT INTO partner_attributions (
                 payment_ref, user_id, ambassador_user_id, promo_code,
-                city, tariff, discount_amount_kopeks, reward_kopeks,
+                city, tariff, discount_amount_kopeks, discount_verified, reward_kopeks,
                 status, rules_snapshot, provider_payment_id,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'subscription_30', ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, 'subscription_30', ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payment_ref,
@@ -1967,6 +1982,7 @@ def record_partner_accrual(
                 payment["promo_code"],
                 city,
                 discount_amount_kopeks,
+                int(discount_verified),
                 reward_kopeks,
                 status,
                 rules_snapshot,
@@ -2055,6 +2071,14 @@ def request_partner_payout(ambassador_user_id: int) -> Dict:
     return dict(payout)
 
 
+def _reported_partner_attribution(row) -> dict:
+    result = dict(row)
+    # NULL denotes a historical entry; preserve its recorded value.
+    if result["discount_verified"] == 0:
+        result["discount_amount_kopeks"] = None
+    return result
+
+
 class PartnerAccrualConflict(ValueError):
     pass
 
@@ -2092,7 +2116,7 @@ def correct_partner_accrual(
             )
         if int(old["reward_kopeks"]) == reward_kopeks:
             conn.commit()
-            result = dict(old)
+            result = _reported_partner_attribution(old)
             result["changed"] = False
             return result
 
@@ -2125,7 +2149,7 @@ def correct_partner_accrual(
             ),
         )
         conn.commit()
-    result = dict(new)
+    result = _reported_partner_attribution(new)
     result["changed"] = True
     return result
 
@@ -2184,7 +2208,7 @@ def reprocess_partner_accrual(
         )
         if not rule:
             conn.commit()
-            result = dict(old)
+            result = _reported_partner_attribution(old)
             result["applied"] = False
             result["message"] = "No applicable reward rule"
             return result
@@ -2226,7 +2250,7 @@ def reprocess_partner_accrual(
             ),
         )
         conn.commit()
-    result = dict(new)
+    result = _reported_partner_attribution(new)
     result["applied"] = True
     return result
 
@@ -2389,7 +2413,8 @@ def get_partner_dashboard(ambassador_user_id: int) -> Dict:
                 "payment_ref": row["payment_ref"],
                 "city": row["city"],
                 "status": row["status"],
-                "discount_amount_kopeks": row["discount_amount_kopeks"],
+                "discount_amount_kopeks": _reported_partner_attribution(row)["discount_amount_kopeks"],
+                "discount_verified": row["discount_verified"],
                 "reward_kopeks": row["reward_kopeks"],
                 "created_at": row["created_at"],
             }
@@ -2441,7 +2466,7 @@ def get_partner_admin_overview() -> Dict:
         manual_review = conn.execute(
             """
             SELECT payment_ref, user_id, ambassador_user_id, promo_code,
-                   city, tariff, discount_amount_kopeks, reward_kopeks,
+                   city, tariff, discount_amount_kopeks, discount_verified, reward_kopeks,
                    status, rules_snapshot, provider_payment_id, created_at,
                    updated_at
             FROM partner_attributions
@@ -2471,7 +2496,7 @@ def get_partner_admin_overview() -> Dict:
         "ambassadors": [dict(row) for row in ambassadors],
         "promo_codes": [dict(row) for row in promo_codes],
         "reward_rules": [dict(row) for row in rules],
-        "manual_review": [dict(row) for row in manual_review],
+        "manual_review": [_reported_partner_attribution(row) for row in manual_review],
         "correctable_accruals": [
             dict(row) for row in correctable_accruals
         ],
@@ -3436,6 +3461,7 @@ def start_yookassa_payment(
             amount = subscriptions.checkout_amount_kopeks(
                 selected_plan_id, promo["discount_percent"] if promo else 0,
             )
+            list_price = subscriptions.checkout_amount_kopeks(selected_plan_id)
             if amount <= 0:
                 raise ValueError("Zero amount is not supported")
             if expected_amount_kopeks is not None and amount != expected_amount_kopeks:
@@ -3489,7 +3515,7 @@ def start_yookassa_payment(
             ):
                 conn.rollback()
                 raise ValueError("Renewal plan does not match the active subscription")
-            amount = subscriptions.checkout_amount_kopeks(selected_plan_id)
+            amount = list_price = subscriptions.checkout_amount_kopeks(selected_plan_id)
             period_start = paid_until
             pending = conn.execute(
                 """
@@ -3515,9 +3541,9 @@ def start_yookassa_payment(
             INSERT INTO yookassa_payments (
                 payment_ref, user_id, kind, idempotence_key, payment_method_id,
                 period_start, plan_id, promo_code, promo_ambassador_user_id,
-                promo_discount_percent, amount_kopeks, status, created_at, updated_at
+                promo_discount_percent, amount_kopeks, list_price_kopeks, status, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
             """,
             (
                 payment_ref,
@@ -3531,6 +3557,7 @@ def start_yookassa_payment(
                 promo["ambassador_user_id"] if promo else None,
                 promo["discount_percent"] if promo else None,
                 amount,
+                list_price,
                 current_time,
                 current_time,
             ),
@@ -5473,6 +5500,68 @@ def update_work_shift(
     return updated
 
 
+def _compare_weekly_shifts(rows, pending_dates, vehicle, preferred_district, last_week, today):
+    """Compare two completed seven-day periods for one district and transport."""
+    groups = {}
+    valid_districts = set(config.MOSCOW_DISTRICTS)
+    if vehicle:
+        for row in rows:
+            district = row["district"]
+            if (
+                row["day"] >= today or row["day"] in pending_dates
+                or row["source"] == "screenshot_orders" or row["vehicle_type"] != vehicle
+                or district not in valid_districts or row["cash_expenses_known"] != 1
+                or not (row["hours_worked"] > 0 and isfinite(row["hours_worked"]))
+                or not isfinite(row["gross"] - row["expenses"])
+            ):
+                continue
+            current, previous = groups.setdefault(district, ([], []))
+            period = current if row["day"] >= last_week else previous
+            period.append(row)
+
+    def coverage(period):
+        return len({row["day"] for row in period})
+
+    comparable = {
+        district for district, periods in groups.items()
+        if all(coverage(period) >= 2 for period in periods)
+    }
+    district = None
+    if preferred_district in comparable:
+        district = preferred_district
+    elif groups:
+        def rank(name):
+            current, previous = groups[name]
+            return (
+                -min(coverage(current), coverage(previous)) if not comparable else 0,
+                -len(current) - len(previous),
+                name,
+            )
+
+        district = min(comparable or groups, key=rank)
+
+    def summarize(period):
+        hours = sum(row["hours_worked"] for row in period)
+        net = sum(row["gross"] - row["expenses"] for row in period)
+        return {
+            "shifts": len(period),
+            "hours": round(hours, 2) if period else None,
+            "net_per_hour": round(net / hours, 2) if district in comparable else None,
+        }
+
+    current, previous = groups.get(district, ([], []))
+    if not vehicle:
+        status = "profile_transport_required"
+    elif district in comparable:
+        status = "comparable"
+    else:
+        status = "insufficient_data"
+    return {
+        "status": status, "district": district,
+        "current_week": summarize(current), "previous_week": summarize(previous),
+    }
+
+
 def get_overview_insights(user_id: int, work_type: str, today: date) -> Dict:
     """Daily totals and comparable periods from closed records with explicit completeness."""
     week_start = today - timedelta(days=today.weekday())
@@ -5484,7 +5573,7 @@ def get_overview_insights(user_id: int, work_type: str, today: date) -> Dict:
         conn.execute("BEGIN")
         rows = conn.execute(
             f"""SELECT substr({SHIFT_PERIOD_SQL}, 1, 10) AS day, source, hours_worked,
-                       gross_income + tips AS gross, {cash_cost} AS expenses,
+                       district, vehicle_type, gross_income + tips AS gross, {cash_cost} AS expenses,
                        cash_expenses_known, orders_count, orders_count_known
                 FROM financial_shifts WHERE user_id = ? AND work_type = ?
                   AND substr({SHIFT_PERIOD_SQL}, 1, 10) BETWEEN ? AND ?""",
@@ -5494,10 +5583,14 @@ def get_overview_insights(user_id: int, work_type: str, today: date) -> Dict:
             """SELECT work_date AS day, COUNT(*) AS count FROM financial_orders
                WHERE user_id = ? AND work_type = ? AND accounting_status = 'needs_reconciliation'
                  AND work_date BETWEEN ? AND ? GROUP BY work_date""",
-            (user_id, work_type, week_start.isoformat(), today.isoformat()),
+            (user_id, work_type, two_weeks.isoformat(), today.isoformat()),
         ).fetchall()
-        goal = conn.execute(
-            "SELECT weekly_income_goal FROM driver_profiles WHERE user_id = ? AND work_type = ?",
+        profile = conn.execute(
+            """SELECT p.weekly_income_goal, p.vehicle_type, prefs.district
+               FROM driver_profiles p
+               LEFT JOIN courier_planner_preferences prefs ON prefs.user_id = p.user_id
+                 AND p.work_type = 'courier'
+               WHERE p.user_id = ? AND p.work_type = ?""",
             (user_id, work_type),
         ).fetchone()
 
@@ -5516,7 +5609,7 @@ def get_overview_insights(user_id: int, work_type: str, today: date) -> Dict:
         selected = [row for row in rows if start <= row["day"] < end and row["source"] != "screenshot_orders"]
         enough = bool(selected)
         hours = round(sum(row["hours_worked"] for row in selected), 2) if enough and all(
-            row["hours_worked"] > 0 for row in selected
+            row["hours_worked"] > 0 and isfinite(row["hours_worked"]) for row in selected
         ) else None
         orders = sum(row["orders_count"] for row in selected) if enough and all(
             row["orders_count_known"] == 1 for row in selected
@@ -5527,16 +5620,48 @@ def get_overview_insights(user_id: int, work_type: str, today: date) -> Dict:
         return {"shifts": len(selected), "hours": hours, "orders": orders, "net_per_hour": net_hour}
 
     now_text = today.isoformat()
+    prev_text = last_week.isoformat()
+    week_start_text = week_start.isoformat()
+    pending_by_day = {row["day"]: row["count"] for row in unresolved}
+    rows_by_day = {}
+    for row in rows:
+        rows_by_day.setdefault(row["day"], []).append(row)
+    diary_target = 3
+
+    def diary_week(start, end):
+        earned_days = []
+        for day, items in rows_by_day.items():
+            if start <= day < end:
+                result = totals(items, pending_by_day.get(day, 0))
+                net = result["net"]
+                if net is not None and isfinite(net) and (result["gross"] or result["expenses"]):
+                    earned_days.append(net)
+        earned = len(earned_days) >= diary_target
+        return {
+            "days": len(earned_days),
+            "earned": earned,
+            "recorded_net": round(sum(earned_days), 2) if earned else None,
+        }
+
     return {
-        "today": totals([row for row in rows if row["day"] == now_text],
-                        sum(row["count"] for row in unresolved if row["day"] == now_text)),
-        "week_goal": {
-            "target": int(goal[0] or 0) if goal else 0,
-            "net": totals([row for row in rows if row["day"] >= week_start.isoformat()],
-                          sum(row["count"] for row in unresolved))["net"],
+        "today": totals(rows_by_day.get(now_text, []), pending_by_day.get(now_text, 0)),
+        "weekly_diary": {
+            "target": diary_target,
+            "current": diary_week(week_start_text, (today + timedelta(days=1)).isoformat()),
+            "previous": diary_week((week_start - timedelta(days=7)).isoformat(), week_start_text),
         },
-        "current_week": closed_period(last_week.isoformat(), now_text),
-        "previous_week": closed_period(two_weeks.isoformat(), last_week.isoformat()),
+        "week_goal": {
+            "target": int(profile["weekly_income_goal"] or 0) if profile else 0,
+            "net": totals([row for row in rows if row["day"] >= week_start_text],
+                          sum(row["count"] for row in unresolved if row["day"] >= week_start_text))["net"],
+        },
+        "current_week": closed_period(prev_text, now_text),
+        "previous_week": closed_period(two_weeks.isoformat(), prev_text),
+        "shift_comparison": _compare_weekly_shifts(
+            rows, {row["day"] for row in unresolved},
+            profile["vehicle_type"] if profile else None, profile["district"] if profile else None,
+            prev_text, now_text,
+        ),
     }
 
 

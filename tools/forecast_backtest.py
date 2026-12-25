@@ -3,10 +3,11 @@
 Usage: BOT_TOKEN=test-bot-token python tools/forecast_backtest.py anonymous.json
 Input JSON: {"reports":[{district, coefficient, timestamp, user_id: "pseudonym"}],
 "shifts":[{user_key:"pseudonym",district,vehicle_type,started_at,timestamp,
-             hours_worked,gross_income,tips, ... expense fields,
+             hours_worked,gross_income,tips, cash_expenses_known, ... expense fields,
              orders_count,orders_count_known}]}
 Timestamps in Moscow local time or ISO with offset. For courier shifts, timestamp
 must be the time the final record became available, not the shift start.
+Use cash_expenses_known=false or null for unknown costs. Omitted flags retain legacy handling.
 Only aggregate results are printed; use synthetic or independently anonymized
 data, without addresses, names, real Telegram identifiers or screenshot texts.
 """
@@ -87,6 +88,8 @@ def backtest_taxi(reports):
     return metrics.result()
 
 def cash_rate(row):
+    if "cash_expenses_known" in row and row["cash_expenses_known"] != 1:
+        return None
     hours=finite(row.get("hours_worked")); gross=finite(row.get("gross_income"))
     values=[finite(row.get(k,0) or 0) for k in COST_FIELDS]
     tips=finite(row.get("tips",0) or 0)
@@ -103,7 +106,7 @@ def backtest_courier(shifts):
     for row in shifts:
         if not isinstance(row,dict) or not row.get("user_key") or row.get("district") not in DISTRICTS: continue
         start=_parse_timestamp(row.get("started_at")); available=_parse_timestamp(row.get("timestamp"))
-        if start is None or available is None or available<start or cash_rate(row) is None:continue
+        if start is None or available is None or available<start:continue
         groups[str(row["user_key"])].append((start,available,row))
     metrics={"net_income_per_hour":Metrics(),"orders_per_hour":Metrics()}
     for rows in groups.values():
@@ -111,7 +114,8 @@ def backtest_courier(shifts):
         for cutoff,_,actual_row in rows:
             vehicle=_canonical_vehicle_type(actual_row.get("vehicle_type"))
             past=[r for start,available,r in rows if start<cutoff and available<=cutoff and cutoff-timedelta(days=90)<=start]
-            forecast=build_forecast("courier",{"shifts":past,"vehicle_type":vehicle},now=cutoff)
+            forecast_rows = [row for row in past if cash_rate(row) is not None]
+            forecast=build_forecast("courier",{"shifts":forecast_rows,"vehicle_type":vehicle},now=cutoff)
             item=next((v for v in forecast.get("items",[]) if v.get("district")==actual_row["district"] and v.get("sample_count")),None)
             matched=[r for r in past if r.get("district")==actual_row["district"] and _canonical_vehicle_type(r.get("vehicle_type"))==vehicle]
             matched.sort(key=lambda r:_parse_timestamp(r["timestamp"]))
