@@ -61,9 +61,11 @@ def create_subscription_payment(
     return_url: str,
     idempotence_key: str,
     plan_id: str = "legacy",
+    *, amount_kopeks: int | None = None,
 ) -> dict:
-    price = subscriptions.plan_price(plan_id)
-    if price <= 0:
+    base = subscriptions.checkout_amount_kopeks(plan_id)
+    amount = base if amount_kopeks is None else amount_kopeks
+    if base <= 0 or type(amount) is not int or amount <= 0:
         raise ValueError("A paid subscription plan is required")
     return _request(
         "POST",
@@ -71,7 +73,7 @@ def create_subscription_payment(
         idempotence_key=idempotence_key,
         payload={
             "amount": {
-                "value": f"{price:.2f}",
+                "value": subscriptions.format_payment_amount(amount),
                 "currency": "RUB",
             },
             "capture": True,

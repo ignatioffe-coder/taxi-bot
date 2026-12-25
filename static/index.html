@@ -8,7 +8,7 @@
 <title>MOVENTA</title>
 <link href="/static/styles.css?v=202" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=208"></script>
+<script defer="" src="/static/app.js?v=212"></script>
 </head>
 <body>
 <main class="app-shell" data-active-view="overview">
@@ -376,7 +376,12 @@
 <legend>Надбавка курьера</legend>
 <p class="muted" id="order-demand-message"></p>
 <div class="field"><label for="order-demand-source">Сервис</label><select id="order-demand-source"><option value="">Не указан или другой</option><option value="yandex_pro">Яндекс Про</option></select></div>
-<div class="field"><label for="order-demand-base">Другая базовая надбавка для этого заказа, %</label><input id="order-demand-base" type="number" min="0" max="100" step="any" inputmode="decimal" placeholder="Использовать сохранённую базу"></div>
+<div class="field" id="order-demand-format-field"><label for="order-demand-format">Что означает процент на скриншоте?</label><select id="order-demand-format"><option value="">Не знаю</option><option value="demand">Только повышенный спрос</option><option value="combined">Уровень и повышенный спрос вместе</option></select></div>
+<div id="order-demand-program-fields">
+<div class="field"><label for="order-demand-program">Программа заказа</label><select id="order-demand-program"><option value="">Не знаю</option><option value="moscow_rating">Москва · рейтинг, плановый или свободный слот, кроме Ultima</option><option value="moscow_other">Москва · другая программа или Ultima</option><option value="outside_moscow">Другой регион</option></select></div>
+<div class="field" id="order-demand-level-field"><label for="order-demand-level">Уровень в неделю заказа</label><select id="order-demand-level"><option value="">Не знаю</option><option value="bronze">Бронза · 10%</option><option value="silver">Серебро · 15%</option><option value="gold">Золото · 20%</option><option value="platinum">Платина · 25%</option></select><small>Ставки московской программы действуют с 13.11.2026 по 14.01.2027 включительно.</small></div>
+</div>
+<div class="field"><label for="order-demand-base">Известная базовая надбавка для этого заказа, %</label><input id="order-demand-base" type="number" min="0" max="100" step="any" inputmode="decimal" placeholder="Если знаешь точное значение"></div>
 <div class="field"><label for="order-demand-district">Район заказа</label><select id="order-demand-district"><option value="">Район не указан</option></select></div>
 <p class="muted">Укажи район и время заказа, чтобы добавить наблюдение в личную сводку спроса.</p>
 </fieldset>
@@ -592,7 +597,7 @@
 <option value="gold">Золото · 20%</option>
 <option value="platinum">Платина · 25%</option>
 </select>
-<small class="field-hint">Эти базовые значения используются для разбора заказов Яндекс Про. Для отдельного заказа можно указать другой процент.</small>
+<small class="field-hint">Для расчёта по скриншоту курьера укажи уровень в неделю самого заказа.</small>
 </div>
 <div class="form-row">
 <div class="field"><label for="vehicle-type">Транспорт</label><select id="vehicle-type" name="vehicle_type"><option value="">Не указывать</option><option value="car">Автомобиль</option><option value="motorcycle">Мотоцикл</option><option value="bicycle">Велосипед</option><option value="scooter">Самокат</option><option value="foot">Пешком</option><option value="other">Другое</option></select></div>
@@ -803,6 +808,7 @@
 </form>
 <div class="admin-reports" id="admin-ambassadors"></div>
 <p class="eyebrow admin-reports-label">ПРОМОКОДЫ</p>
+<p class="admin-config-note">Для создания укажи Telegram ID активного партнёра из списка выше.</p>
 <form class="admin-config-form" id="admin-promo-create">
 <label class="admin-config-field">Telegram ID партнёра
               <input min="1" name="ambassador_user_id" required="" step="1" type="number"/>
@@ -815,6 +821,7 @@
 </label>
 <button class="text-button" type="submit">Создать промокод</button>
 </form>
+<p class="form-message" id="admin-promo-message" role="status" aria-atomic="true"></p>
 <div class="admin-reports" id="admin-partner-promos"></div>
 </details>
 <details class="admin-gamification-config" id="admin-partner-rule-config">
@@ -882,7 +889,7 @@
 <div aria-label="Тарифы MOVENTA" class="subscription-plans" id="subscription-plans" role="group"></div>
 <div class="subscription-price"><strong id="subscription-price-amount">299 ₽</strong><span id="subscription-period-label">за 30 дней · продление вручную</span></div>
 <p class="subscription-price-note" id="subscription-price-note">Оплата на защищённой странице ЮKassa.</p>
-<div class="field"><label for="subscription-promo-code">Промокод партнёра <span class="optional">необязательно</span></label><input autocomplete="off" id="subscription-promo-code" maxlength="40" name="promo_code" placeholder="Например, MOVENTA15" type="text"/><p class="field-hint" id="subscription-promo-preview"></p></div>
+<div class="field"><label for="subscription-promo-code">Промокод партнёра <span class="optional">необязательно</span></label><input autocomplete="off" id="subscription-promo-code" aria-describedby="subscription-promo-preview" maxlength="40" name="promo_code" placeholder="Например, MOVENTA15" type="text"/><button class="text-button" id="subscription-promo-check" type="button" hidden>Проверить промокод</button><p class="field-hint" id="subscription-promo-preview" role="status" aria-atomic="true"></p></div>
 <details class="subscription-help" id="subscription-terms">
 <summary>Условия подписки</summary>
 <ul>

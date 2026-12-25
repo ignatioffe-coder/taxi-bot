@@ -1117,6 +1117,7 @@ def init_db():
             promo_code TEXT NOT NULL DEFAULT '',
             promo_ambassador_user_id INTEGER,
             promo_discount_percent INTEGER,
+            amount_kopeks INTEGER CHECK (amount_kopeks > 0),
             applied_at INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
@@ -1150,6 +1151,10 @@ def init_db():
         cursor.execute(
             "ALTER TABLE yookassa_payments "
             "ADD COLUMN promo_discount_percent INTEGER"
+        )
+    if "amount_kopeks" not in payment_columns:
+        cursor.execute(
+            "ALTER TABLE yookassa_payments ADD COLUMN amount_kopeks INTEGER CHECK (amount_kopeks > 0)"
         )
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_yookassa_payments_user_status
@@ -3380,6 +3385,7 @@ def start_yookassa_payment(
     now: int | None = None,
     promo_code: str = "",
     plan_id: str | None = None,
+    *, expected_amount_kopeks: int | None = None,
 ) -> Dict:
     current_time = int(time.time()) if now is None else now
     if kind not in {"initial", "renewal"}:
@@ -3409,31 +3415,6 @@ def start_yookassa_payment(
         promo = None
         if kind == "initial":
             selected_plan_id = plan_id or "legacy"
-            pending = conn.execute(
-                """
-                SELECT * FROM yookassa_payments
-                WHERE user_id = ? AND kind = 'initial'
-                  AND status IN ('pending', 'waiting_for_capture')
-                ORDER BY created_at DESC LIMIT 1
-                """,
-                (user_id,),
-            ).fetchone()
-            if pending:
-                if pending["plan_id"] != selected_plan_id:
-                    conn.rollback()
-                    raise ValueError(
-                        "A pending payment already exists for another plan"
-                    )
-                if (
-                    normalized_promo_code
-                    and pending["promo_code"] != normalized_promo_code
-                ):
-                    conn.rollback()
-                    raise ValueError(
-                        "A pending payment already exists with another promo code"
-                    )
-                conn.commit()
-                return dict(pending)
             if normalized_promo_code:
                 promo = conn.execute(
                     """
@@ -3452,6 +3433,37 @@ def start_yookassa_payment(
                 if int(promo["ambassador_user_id"]) == int(user_id):
                     conn.rollback()
                     raise ValueError("A partner cannot use their own promo code")
+            amount = subscriptions.checkout_amount_kopeks(
+                selected_plan_id, promo["discount_percent"] if promo else 0,
+            )
+            if amount <= 0:
+                raise ValueError("Zero amount is not supported")
+            if expected_amount_kopeks is not None and amount != expected_amount_kopeks:
+                raise ValueError("Promo price changed")
+            pending = conn.execute(
+                """
+                SELECT * FROM yookassa_payments
+                WHERE user_id = ? AND kind = 'initial'
+                  AND status IN ('pending', 'waiting_for_capture')
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (user_id,),
+            ).fetchone()
+            if pending:
+                if pending["plan_id"] != selected_plan_id:
+                    conn.rollback()
+                    raise ValueError(
+                        "A pending payment already exists for another plan"
+                    )
+                if pending["promo_code"] != normalized_promo_code:
+                    conn.rollback()
+                    raise ValueError(
+                        "A pending payment already exists with another promo code"
+                    )
+                if subscriptions.payment_amount_kopeks(pending) != amount:
+                    raise ValueError("A pending payment already exists for another amount")
+                conn.commit()
+                return dict(pending)
             if paid_until > current_time and auto_renew:
                 conn.rollback()
                 raise ValueError("Subscription is already active with auto-renewal")
@@ -3477,6 +3489,7 @@ def start_yookassa_payment(
             ):
                 conn.rollback()
                 raise ValueError("Renewal plan does not match the active subscription")
+            amount = subscriptions.checkout_amount_kopeks(selected_plan_id)
             period_start = paid_until
             pending = conn.execute(
                 """
@@ -3502,9 +3515,9 @@ def start_yookassa_payment(
             INSERT INTO yookassa_payments (
                 payment_ref, user_id, kind, idempotence_key, payment_method_id,
                 period_start, plan_id, promo_code, promo_ambassador_user_id,
-                promo_discount_percent, status, created_at, updated_at
+                promo_discount_percent, amount_kopeks, status, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
             """,
             (
                 payment_ref,
@@ -3517,6 +3530,7 @@ def start_yookassa_payment(
                 normalized_promo_code if kind == "initial" else "",
                 promo["ambassador_user_id"] if promo else None,
                 promo["discount_percent"] if promo else None,
+                amount,
                 current_time,
                 current_time,
             ),
@@ -3591,26 +3605,22 @@ def record_yookassa_payment(
 ) -> bool:
     current_time = int(time.time()) if now is None else now
     try:
-        amount = Decimal(str(payment["amount"]["value"])).quantize(Decimal("0.01"))
+        amount = Decimal(str(payment["amount"]["value"]))
     except (KeyError, TypeError, InvalidOperation):
         return False
     metadata = payment.get("metadata") or {}
     payment_method = payment.get("payment_method") or {}
     metadata_plan_id = metadata.get("plan_id", "legacy")
-    try:
-        expected_amount = Decimal(subscriptions.plan_price(metadata_plan_id))
-    except (TypeError, ValueError):
-        return False
     expected_purpose = {
         "initial": "subscription",
         "renewal": "subscription_renewal",
     }
     if (
-        not payment.get("id")
+        not amount.is_finite()
+        or not payment.get("id")
         or payment.get("status") != "succeeded"
         or payment.get("paid") is not True
         or payment.get("currency", payment.get("amount", {}).get("currency")) != "RUB"
-        or amount != expected_amount
         or metadata.get("payment_ref") != payment_ref
         or not str(metadata.get("user_id", "")).isdigit()
     ):
@@ -3625,6 +3635,7 @@ def record_yookassa_payment(
         ).fetchone()
         if (
             not record
+            or amount != Decimal(subscriptions.payment_amount_kopeks(record)) / 100
             or int(metadata["user_id"]) != record["user_id"]
             or metadata_plan_id != record["plan_id"]
             or metadata.get("purpose") != expected_purpose[record["kind"]]
@@ -3645,78 +3656,77 @@ def record_yookassa_payment(
         if not subscription or not subscription["terms_accepted_at"]:
             conn.rollback()
             return False
-        if record["applied_at"] is not None:
-            conn.commit()
-            return record["provider_payment_id"] == payment["id"]
-
-        effective_start = max(
-            current_time,
-            record["period_start"],
-            subscription["paid_until"],
-        )
-        expires_at = effective_start + subscriptions.SUBSCRIPTION_PERIOD_SECONDS
-        saved_method_id = (
-            payment_method.get("id")
-            if (
-                config.YOOKASSA_RECURRING_ENABLED
-                and payment_method.get("saved") is True
+        if record["applied_at"] is not None and record["provider_payment_id"] != payment["id"]:
+            return False
+        if record["applied_at"] is None:
+            effective_start = max(
+                current_time,
+                record["period_start"],
+                subscription["paid_until"],
             )
-            else ""
-        )
-        if record["kind"] == "initial":
-            updated = conn.execute(
+            expires_at = effective_start + subscriptions.SUBSCRIPTION_PERIOD_SECONDS
+            saved_method_id = (
+                payment_method.get("id")
+                if (
+                    config.YOOKASSA_RECURRING_ENABLED
+                    and payment_method.get("saved") is True
+                )
+                else ""
+            )
+            if record["kind"] == "initial":
+                updated = conn.execute(
+                    """
+                    UPDATE user_subscriptions
+                    SET paid_until = ?, plan_id = ?, yookassa_payment_method_id = ?,
+                        auto_renew = ?, latest_charge_id = ?, updated_at = ?
+                    WHERE user_id = ?
+                    """,
+                    (
+                        expires_at,
+                        record["plan_id"],
+                        saved_method_id,
+                        int(bool(saved_method_id)),
+                        payment["id"],
+                        current_time,
+                        record["user_id"],
+                    ),
+                )
+            else:
+                updated = conn.execute(
+                    """
+                    UPDATE user_subscriptions
+                    SET paid_until = ?, plan_id = ?, latest_charge_id = ?, updated_at = ?
+                    WHERE user_id = ? AND auto_renew = 1
+                      AND yookassa_payment_method_id = ?
+                    """,
+                    (
+                        expires_at,
+                        record["plan_id"],
+                        payment["id"],
+                        current_time,
+                        record["user_id"],
+                        record["payment_method_id"],
+                    ),
+                )
+                if updated.rowcount != 1:
+                    conn.rollback()
+                    return False
+            conn.execute(
                 """
-                UPDATE user_subscriptions
-                SET paid_until = ?, plan_id = ?, yookassa_payment_method_id = ?,
-                    auto_renew = ?, latest_charge_id = ?, updated_at = ?
-                WHERE user_id = ?
+                UPDATE yookassa_payments
+                SET provider_payment_id = ?, status = 'succeeded', applied_at = ?,
+                    updated_at = ?
+                WHERE payment_ref = ?
                 """,
-                (
-                    expires_at,
-                    record["plan_id"],
-                    saved_method_id,
-                    int(bool(saved_method_id)),
-                    payment["id"],
-                    current_time,
-                    record["user_id"],
-                ),
+                (payment["id"], current_time, current_time, payment_ref),
             )
-        else:
-            updated = conn.execute(
-                """
-                UPDATE user_subscriptions
-                SET paid_until = ?, plan_id = ?, latest_charge_id = ?, updated_at = ?
-                WHERE user_id = ? AND auto_renew = 1
-                  AND yookassa_payment_method_id = ?
-                """,
-                (
-                    expires_at,
-                    record["plan_id"],
-                    payment["id"],
-                    current_time,
-                    record["user_id"],
-                    record["payment_method_id"],
-                ),
-            )
-            if updated.rowcount != 1:
-                conn.rollback()
-                return False
-        conn.execute(
-            """
-            UPDATE yookassa_payments
-            SET provider_payment_id = ?, status = 'succeeded', applied_at = ?,
-                updated_at = ?
-            WHERE payment_ref = ?
-            """,
-            (payment["id"], current_time, current_time, payment_ref),
-        )
         conn.commit()
     record_partner_accrual(
         payment_ref,
         payment["id"],
         int(amount * 100),
         record["kind"],
-        current_time,
+        record["applied_at"] if record["applied_at"] is not None else current_time,
     )
     return True
 
@@ -4675,7 +4685,7 @@ def revise_work_order(user_id, order_id, expected_revision, details, reviewed_ma
         else:
             work_date = _order_work_date(details, row["registered_at"])
             demand = row["courier_demand"]
-            if demand and "demand_context" in details:
+            if demand:
                 demand = json.dumps(courier_bonus.recalculate(json.loads(demand), details), ensure_ascii=False)
             if demand == row["courier_demand"] and all(row[key] == details[key] for key in ORDER_EDIT_FIELDS):
                 return {"saved": True, "order": _public_work_order(row)}
@@ -4766,7 +4776,7 @@ def update_order_candidate(user_id, candidate_id, revision, details):
         if row is None:
             return False
         data = json.loads(row[0])
-        if data.get("courier_demand") and "demand_context" in details:
+        if data.get("courier_demand"):
             data["courier_demand"] = courier_bonus.recalculate(data["courier_demand"], details)
         data.update({key: details[key] for key in ORDER_EDIT_FIELDS})
         conn.execute(
@@ -4887,7 +4897,8 @@ def _insert_confirmed_order(conn, candidate, confirmed_completed, reviewed_match
             parsed.get("order_identity"),
             parsed.get("entered_work_date"),
             parsed.get("cash_cost_kopeks"),
-            json.dumps(parsed["courier_demand"], ensure_ascii=False) if parsed.get("courier_demand") else None,
+            json.dumps(parsed["courier_demand"], ensure_ascii=False)
+            if (parsed.get("courier_demand") or {}).get("rules_version") == 2 else None,
         ),
     )
     order_id = cursor.lastrowid
@@ -7294,7 +7305,7 @@ def get_courier_ocr_demand(user_id: int, now: datetime) -> list[dict]:
     for value, observed_at in rows:
         data = json.loads(value)
         district = data["district"]
-        if data["status"] != "valid" or not district:
+        if data["status"] != "valid" or not district or data.get("program") == "outside_moscow":
             continue
         grouped.setdefault(district, []).append((data["demand_pp"], observed_at))
     return [{

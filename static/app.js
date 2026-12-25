@@ -60,6 +60,10 @@
   let coefficientMapViewportSize = "";
   let currentSubscription = null;
   let selectedPlanId = "premium";
+  let subscriptionPromoTimer;
+  let subscriptionPromoRequest;
+  let subscriptionPromoQuote;
+  let subscriptionPaymentSubmitting = false;
   let paymentBaselinePaidUntil = 0;
   let watchedDistricts = [];
   let paymentInProgress = false;
@@ -200,6 +204,7 @@
       const name = document.createElement("strong");
       name.textContent = plan.name;
       const price = document.createElement("span");
+      price.className = "subscription-plan-price";
       price.textContent = plan.price_rub ? `${plan.price_rub} ₽ / 30 дней` : "0 ₽";
       heading.append(name, price);
       const description = document.createElement("p");
@@ -220,47 +225,69 @@
         action.addEventListener("click", () => {
           selectedPlanId = plan.id;
           $("subscription-consent").checked = false;
-          updateSubscriptionSelection(access);
+          scheduleSubscriptionPromoCheck();
         });
       }
     });
     updateSubscriptionSelection(access);
   }
 
+  function currentPromoQuote() {
+    const code = $("subscription-promo-code").value.trim();
+    return subscriptionPromoQuote?.input === code && subscriptionPromoQuote.plan_id === selectedPlanId
+      ? subscriptionPromoQuote : null;
+  }
+
   function updateSubscriptionSelection(access) {
     const plans = getAvailableSubscriptionPlans(access);
     const selected = plans.find((plan) => plan.id === selectedPlanId);
     if (!selected || selected.price_rub <= 0) return;
+    const promoInput = $("subscription-promo-code");
+    const hasPromo = Boolean(promoInput.value.trim());
+    promoInput.disabled = subscriptionPaymentSubmitting;
+    $("subscription-promo-check").disabled = subscriptionPaymentSubmitting;
+    $("subscription-close").disabled = subscriptionPaymentSubmitting;
+    const quote = currentPromoQuote();
+    const base = orderCurrency.format(selected.price_rub);
+    const payable = quote ? orderCurrency.format(quote.amount_kopeks / 100) : base;
+    $("subscription-promo-check").hidden = !hasPromo;
     document.querySelectorAll(".subscription-plan").forEach((card) => {
       const isSelected = card.dataset.planId === selectedPlanId;
+      const plan = plans.find(({ id }) => id === card.dataset.planId);
+      if (!plan) return;
       card.classList.toggle("selected", isSelected);
+      card.querySelector(".subscription-plan-price").textContent = plan.price_rub
+        ? `${isSelected ? payable : orderCurrency.format(plan.price_rub)} / 30 дней` : "0 ₽";
       const action = card.querySelector(".subscription-plan-action");
+      const fixedPlan = plan.id === "free" || access.status === "paid";
+      action.disabled = fixedPlan || subscriptionPaymentSubmitting;
       action.setAttribute("aria-pressed", String(isSelected));
       if (!action.disabled) action.textContent = isSelected ? "Выбран" : "Выбрать";
     });
-    const price = selected.price_rub;
     const period = selected.period_days || 30;
     const recurringAvailable = Boolean(access.auto_renew_available);
-    $("subscription-price-amount").textContent = `${price} ₽`;
+    $("subscription-price-amount").textContent = payable;
     $("subscription-period-label").textContent =
       access.status === "paid" && access.paid_until
         ? `${period} дней после текущего периода`
         : `${period} дней · ${recurringAvailable ? "автопродление" : "продление вручную"}`;
-    $("subscription-price-note").textContent = recurringAvailable
-      ? `Первый платёж — ${price} ₽. Автопродление списывает эту сумму раз в 30 дней; его можно отключить в профиле.`
-      : `Разовая оплата ${price} ₽ через защищённую страницу ЮKassa. Автоматических списаний нет.`;
+    $("subscription-price-note").textContent = hasPromo && !quote
+      ? "Показана цена без промокода. Для оплаты дождись подтверждения кода или очисти поле."
+      : recurringAvailable
+        ? `Первый платёж — ${payable}. Автопродление — ${base} раз в 30 дней. Его можно отключить в профиле.`
+        : `Разовая оплата ${payable} через защищённую страницу ЮKassa. Автоматических списаний нет.`;
     $("subscription-renewal-term").textContent = recurringAvailable
-      ? `${selected.name} стоит ${price} ₽ за 30 дней. Подтверждая оплату, я соглашаюсь сохранить способ оплаты и разрешить списания этой суммы раз в 30 дней.`
-      : `${selected.name} стоит ${price} ₽ за 30 дней. Оплата разовая; новый период оформляется вручную.`;
+      ? `${selected.name} стоит ${base} за 30 дней. Подтверждая оплату, я соглашаюсь сохранить способ оплаты и разрешить списания этой суммы раз в 30 дней.`
+      : `${selected.name} стоит ${payable} за 30 дней. Оплата разовая. Новый период оформляется вручную.`;
     $("subscription-cancel-term").hidden = !recurringAvailable;
     $("subscription-consent-detail").textContent = recurringAvailable
-      ? `подтверждаю тариф ${selected.name} за ${price} ₽ и условия автопродления.`
-      : `подтверждаю разовую оплату тарифа ${selected.name} за ${price} ₽.`;
+      ? `подтверждаю первый платёж ${payable} за тариф ${selected.name} и автопродление за ${base}.`
+      : `подтверждаю разовую оплату тарифа ${selected.name} за ${payable}.`;
     $("subscribe-button-label").textContent =
-      access.status === "paid" ? `Продлить ${selected.name}` : `Оформить ${selected.name}`;
+      `${access.status === "paid" ? "Продлить" : "Оформить"} ${selected.name} · ${payable}`;
     $("subscribe-button").disabled =
-      !access || (access.status === "paid" && access.auto_renew)
-      || !$("subscription-consent").checked;
+      (hasPromo && !quote) || subscriptionPaymentSubmitting || paymentInProgress
+      || (access.status === "paid" && access.auto_renew) || !$("subscription-consent").checked;
     $("subscribe-button").hidden = access.status === "paid" && access.auto_renew;
     $("subscription-consent").closest(".subscription-consent").hidden =
       access.status === "paid" && access.auto_renew;
@@ -278,6 +305,7 @@
         : "На Free доступны профиль, дневник смен и базовая статистика.";
     renderSubscriptionPlans(access);
     openSubscriptionDialog();
+    scheduleSubscriptionPromoCheck();
   }
 
   function renderProfileSubscription(access) {
@@ -333,6 +361,12 @@
         "Автопродление уже включено. Управляй подпиской в профиле.",
       "A pending payment already exists for another plan":
         "Уже создан неоплаченный счёт на другой тариф. Заверши его или дождись истечения, затем повтори попытку.",
+      "A previous payment requires support verification":
+        "Статус прежнего счёта требует проверки. Обратись в /paysupport перед повторной оплатой.",
+      "A pending payment already exists for another amount":
+        "Уже есть неоплаченный счёт на другую сумму. Дождись истечения счёта. Если он не исчезает, обратись в /paysupport.",
+      "Promo price changed":
+        "Цена по промокоду изменилась. Проверь новую сумму и подтверди оплату заново.",
       "A pending payment already exists with another promo code":
         "Уже создан неоплаченный счёт с другим промокодом. Заверши его или дождись истечения, затем повтори попытку.",
       "An active subscription can only be extended on its current plan":
@@ -594,12 +628,27 @@
     );
   }
 
-  async function savePartnerAdminAction(payload) {
+  async function savePartnerAdminAction(payload, signal) {
     const response = await fetch("/api/admin/partners", {
       method: "POST",
+      signal,
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    if (!response.ok && payload.action === "create_promo") {
+      const { error: reason } = await response.json().catch(() => ({}));
+      const messages = {
+        inactive_partner: "Укажи Telegram ID активного партнёра из списка выше.",
+        duplicate_promo: "Этот промокод уже существует.",
+        invalid_promo: "Проверь Telegram ID, длину промокода и процент скидки.",
+      };
+      const access = {
+        401: "Не удалось подтвердить вход. Открой Mini App заново из Telegram.",
+        403: "У этого аккаунта нет доступа к созданию промокодов.",
+      };
+      throw new Error(access[response.status] || messages[reason]
+        || "Сервер не подтвердил создание. Проверь список промокодов перед повтором.");
+    }
     if (!response.ok) {
       throw new Error((await response.text()) || "Не удалось сохранить партнёра.");
     }
@@ -1616,6 +1665,8 @@
   }
 
   function closeSubscriptionDialog() {
+    if (subscriptionPaymentSubmitting) return;
+    cancelSubscriptionPromoCheck();
     $("subscription-screen").hidden = true;
     shell.inert = false;
     subscriptionTrigger?.focus();
@@ -3908,29 +3959,72 @@
     }
     paymentInProgress = false;
     paymentBaselinePaidUntil = 0;
+    updateSubscriptionSelection(currentSubscription || {});
     $("subscription-message").textContent =
       "Если платёж прошёл, дождись подтверждения ЮKassa и обнови профиль.";
   }
 
-  $("subscription-promo-code").addEventListener("change", async () => {
-    const code = $("subscription-promo-code").value.trim();
-    $("subscription-promo-preview").textContent = "";
+  function cancelSubscriptionPromoCheck() {
+    window.clearTimeout(subscriptionPromoTimer);
+    subscriptionPromoRequest?.abort();
+    subscriptionPromoRequest = null;
+    subscriptionPromoQuote = null;
+  }
+
+  function scheduleSubscriptionPromoCheck(delay = 220) {
+    cancelSubscriptionPromoCheck();
+    const input = $("subscription-promo-code");
+    const status = $("subscription-promo-preview");
+    const code = input.value.trim();
+    const plan = selectedPlanId;
+    if (code) $("subscription-consent").checked = false;
+    updateSubscriptionSelection(currentSubscription || {});
+    status.textContent = code ? "Проверяем промокод…" : "";
     if (!code) return;
-    try {
-      const response = await api("/api/subscription/promo-preview", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ promo_code: code }),
-      });
-      const preview = await response.json();
-      $("subscription-promo-preview").textContent = preview.valid
-        ? `Скидка по промокоду: ${preview.discount_percent}%`
-        : preview.reason || "Промокод недействителен";
-    } catch (error) {
-      $("subscription-promo-preview").textContent =
-        error.message || "Не удалось проверить промокод";
-    }
+    subscriptionPromoTimer = window.setTimeout(async () => {
+      const controller = new AbortController();
+      subscriptionPromoRequest = controller;
+      const timeout = window.setTimeout(() => controller.abort(), 12000);
+      const isCurrent = () => subscriptionPromoRequest === controller
+        && input.value.trim() === code && selectedPlanId === plan;
+      try {
+        const preview = await (await api("/api/subscription/promo-preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ promo_code: code, plan_id: plan }),
+          signal: controller.signal,
+        })).json();
+        if (!isCurrent()) return;
+        if (preview.valid && preview.plan_id === plan
+            && Number.isSafeInteger(preview.amount_kopeks) && preview.amount_kopeks > 0) {
+          subscriptionPromoQuote = { ...preview, input: code };
+          status.textContent = `Промокод подтверждён. Скидка ${preview.discount_percent}%.`;
+          updateSubscriptionSelection(currentSubscription || {});
+        } else {
+          const messages = {
+            "A partner cannot use their own promo code": "Партнёр не может применить свой промокод.",
+            "Zero amount is not supported": "Этот промокод обнуляет цену. Оплата на 0 ₽ недоступна.",
+          };
+          status.textContent = messages[preview.reason] || "Промокод не найден или отключён.";
+        }
+      } catch (error) {
+        if (isCurrent()) {
+          status.textContent = error.status === 401
+            ? "Открой Mini App заново из Telegram, чтобы проверить промокод."
+            : "Не удалось проверить промокод. Проверь подключение и повтори проверку.";
+        }
+      } finally {
+        window.clearTimeout(timeout);
+        if (subscriptionPromoRequest === controller) subscriptionPromoRequest = null;
+      }
+    }, delay);
+  }
+
+  $("subscription-promo-code").addEventListener("input", () => {
+    $("subscription-consent").checked = false;
+    scheduleSubscriptionPromoCheck();
   });
+  $("subscription-promo-check").addEventListener("click", () => scheduleSubscriptionPromoCheck(0));
 
   $("subscription-consent").addEventListener("change", (event) => {
     updateSubscriptionSelection(currentSubscription || {});
@@ -3939,7 +4033,13 @@
     $("subscription-terms").open = true;
   });
   async function startSubscriptionPayment(button) {
-    button.disabled = true;
+    const code = $("subscription-promo-code").value.trim();
+    const quote = currentPromoQuote();
+    if (button.disabled || (code && !quote)) return;
+    subscriptionPaymentSubmitting = true;
+    updateSubscriptionSelection(currentSubscription || {});
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 35000);
     paymentBaselinePaidUntil =
       Number(currentSubscription && currentSubscription.paid_until) || 0;
     $("subscription-message").textContent = "Переходим к защищённой оплате ЮKassa…";
@@ -3950,8 +4050,10 @@
         body: JSON.stringify({
           accept_terms: $("subscription-consent").checked,
           plan_id: selectedPlanId,
-          promo_code: $("subscription-promo-code").value.trim(),
+          promo_code: quote?.code || "",
+          ...(quote && { expected_amount_kopeks: quote.amount_kopeks }),
         }),
+        signal: controller.signal,
       })).json();
       paymentInProgress = true;
       $("subscription-message").textContent =
@@ -3965,6 +4067,10 @@
       paymentBaselinePaidUntil = 0;
       if (error.status !== 409) showError(error);
       $("subscription-message").textContent = error.message || "Не удалось создать счёт.";
+      if (code && [400, 409].includes(error.status)) scheduleSubscriptionPromoCheck();
+    } finally {
+      window.clearTimeout(timeout);
+      subscriptionPaymentSubmitting = false;
       updateSubscriptionSelection(currentSubscription || {});
     }
   }
@@ -4026,13 +4132,17 @@
     const statuses = {
       unknown_source: "Уточни сервис, если это заказ Яндекс Про.",
       unknown_bonus: "На скриншотах не найден процент надбавки.",
-      unknown_base: "Укажи базовую надбавку для этого заказа.",
+      unknown_base: "Укажи уровень в неделю заказа или известную базовую надбавку.",
+      unknown_format: "Уточни, что означает распознанный процент.",
+      unknown_program: "Укажи подходящую программу или известную базовую надбавку.",
+      unknown_date: "Укажи дату заказа по Москве.",
       below_base: "Распознанная надбавка ниже базы. Наблюдение исключено.",
       conflicting_ocr: "Распознанные проценты расходятся. Наблюдение исключено.",
       valid: `Надбавка за спрос · ${demand.demand_pp} п. п.`,
     };
     const parts = [
       demand.ocr_total_percent == null ? "" : `Распознано всего ${demand.ocr_total_percent}%.`,
+      demand.ocr_ambiguous_percent == null ? "" : `Надбавка без разбивки · ${demand.ocr_ambiguous_percent}%.`,
       demand.ocr_demand_percent == null ? "" : `Распознанная надбавка за спрос ${demand.ocr_demand_percent}%.`,
       demand.base_percent == null ? "" : `Используемая база ${demand.base_percent}%.`,
       statuses[demand.status],
@@ -4063,11 +4173,17 @@
       $(id).value = (record[key] || "").replace(" ", "T");
     }
     const demand = record.courier_demand;
-    $("order-demand-settings").hidden = !demand;
-    if (demand) {
+    $("order-demand-settings").hidden = demand?.rules_version !== 2;
+    if (demand?.rules_version === 2) {
       $("order-demand-message").textContent = orderDemandDescription(demand);
       $("order-demand-source").value = demand.source === "yandex_pro" ? demand.source : "";
       $("order-demand-base").value = demand.base_override ?? "";
+      $("order-demand-format").value = demand.format || "";
+      $("order-demand-program").value = demand.program || "";
+      $("order-demand-level").value = demand.order_level || "";
+      $("order-demand-format-field").hidden = demand.ocr_ambiguous_percent == null
+        || demand.ocr_total_percent != null || demand.ocr_demand_percent != null;
+      updateOrderDemandFields();
       const district = $("order-demand-district");
       district.disabled = true;
       plannerDistricts().then((names) => {
@@ -4087,6 +4203,17 @@
     $("order-save").textContent = mode === "candidate" ? "Подтвердить заказ" : "Сохранить заказ";
   }
 
+  function updateOrderDemandFields() {
+    const demand = orderEditor.record?.courier_demand;
+    const combined = demand?.ocr_demand_percent == null
+      && (demand?.ocr_total_percent != null || $("order-demand-format").value === "combined");
+    $("order-demand-program-fields").hidden = !combined;
+    $("order-demand-level-field").hidden = $("order-demand-program").value !== "moscow_rating";
+    $("order-demand-base").closest(".field").hidden = !combined;
+  }
+  $("order-demand-format").addEventListener("change", updateOrderDemandFields);
+  $("order-demand-program").addEventListener("change", updateOrderDemandFields);
+
   function readOrderEditor() {
     const optional = (id) => $(id).value === "" ? null : $(id).valueAsNumber;
     const details = {
@@ -4097,10 +4224,13 @@
       started_at: $("order-started").value || null,
       completed_at: $("order-completed").value || null,
     };
-    if (orderEditor.record?.courier_demand) {
+    if (orderEditor.record?.courier_demand?.rules_version === 2) {
       details.demand_context = {
         source: $("order-demand-source").value || null,
         base_override: optional("order-demand-base"),
+        format: $("order-demand-format").value || null,
+        program: $("order-demand-program").value || null,
+        order_level: $("order-demand-level").value || null,
       };
       if (!$("order-demand-district").disabled) {
         details.demand_context.district = $("order-demand-district").value || null;
@@ -5237,26 +5367,66 @@
       button.disabled = false;
     }
   });
-  $("admin-promo-create").addEventListener("submit", async (event) => {
+  const adminPromoForm = $("admin-promo-create");
+  const adminPromoMessage = $("admin-promo-message");
+  const promoValidationMessages = {
+    ambassador_user_id: "Укажи Telegram ID активного партнёра из списка выше.",
+    code: "Введи промокод длиной от 3 до 40 символов.",
+    discount_percent: "Введи целое число от 0 до 100 для скидки.",
+  };
+  adminPromoForm.addEventListener("invalid", (event) => {
+    adminPromoMessage.textContent = promoValidationMessages[event.target.name] || "Проверь поля формы.";
+  }, true);
+  adminPromoForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const button = form.querySelector('button[type="submit"]');
-    button.disabled = true;
-    $("admin-message").textContent = "";
+    if (button.disabled) return;
+    const partnerId = Number(form.elements.ambassador_user_id.value);
+    const code = form.elements.code.value.trim();
+    const length = Array.from(code.toUpperCase()).length;
+    if (!Number.isSafeInteger(partnerId) || partnerId < 1) {
+      adminPromoMessage.textContent = promoValidationMessages.ambassador_user_id;
+      return;
+    }
+    if (length < 3 || length > 40) {
+      adminPromoMessage.textContent = promoValidationMessages.code;
+      return;
+    }
+    const discount = Number(form.elements.discount_percent.value);
+    for (const field of form.elements) field.disabled = true;
+    adminPromoMessage.textContent = "Создаём промокод…";
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
     try {
-      await savePartnerAdminAction({
+      const { promo } = await savePartnerAdminAction({
         action: "create_promo",
-        ambassador_user_id: Number(form.elements.ambassador_user_id.value),
-        code: form.elements.code.value,
-        discount_percent: Number(form.elements.discount_percent.value),
-      });
+        ambassador_user_id: partnerId,
+        code,
+        discount_percent: discount,
+      }, controller.signal);
+      window.clearTimeout(timeout);
       form.reset();
-      $("admin-message").textContent = "Промокод создан.";
-      await loadAdminPanel();
+      dirtyForms.delete(form);
+      adminPromoMessage.textContent = `Промокод ${promo.code} создан.`;
+      try {
+        const overview = await (await api("/api/admin/partners")).json();
+        renderPartnerManagement(overview);
+      } catch {
+        adminPromoMessage.textContent += " Не удалось обновить список. Нажми «Обновить» в админ-панели.";
+      }
     } catch (error) {
-      $("admin-message").textContent = error.message || "Не удалось создать промокод.";
+      const unconfirmed = " Проверь список промокодов перед повтором.";
+      if (error.name === "AbortError" || controller.signal.aborted) {
+        adminPromoMessage.textContent = "Сервер не ответил вовремя." + unconfirmed;
+      } else if (error instanceof TypeError) {
+        adminPromoMessage.textContent = "Не удалось установить связь с MOVENTA." + unconfirmed;
+      } else {
+        adminPromoMessage.textContent = error.message || "Не удалось создать промокод.";
+      }
     } finally {
-      button.disabled = false;
+      window.clearTimeout(timeout);
+      for (const field of form.elements) field.disabled = false;
     }
   });
   $("admin-partner-promos").addEventListener("submit", async (event) => {

@@ -872,7 +872,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         await self.complete_onboarding(headers=foreign, work_type="courier")
         profile = database.get_driver_profile(123456, "courier")
         database.save_driver_profile(123456, {**profile, "base_bonus_level": "bronze"})
-        now = database.get_moscow_time()
+        now = datetime(2027, 1, 14, 14, 0)
         observed = (now - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
         chat = {"id": 123456, "type": "private"}
         user = {"id": 123456, "is_bot": False, "first_name": "Synthetic"}
@@ -907,7 +907,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         def recognize(data):
             caption = {
                 b"earnings": f"Яндекс Про\nСтатус: Завершён\nОплата за заказ: 540 ₽\nЗавершение: {observed}",
-                b"bonus": "Общая надбавка: 25%\nРасстояние: 4 км",
+                b"bonus": "+25%\nРасстояние: 4 км",
             }[data]
             if os.getenv("MOVENTA_TEST_REAL_OCR") == "1":
                 from PIL import Image, ImageDraw, ImageFont
@@ -919,7 +919,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 return real_ocr(buffer.getvalue())
             return {"available": True, "confidence": 0.99, "text": caption}
 
-        with patch.object(config, "LEGAL_DOCUMENTS_DIR", self.temp_dir.name), patch.object(
+        with patch.object(config, "get_moscow_time", return_value=now), patch.object(
+            database, "get_moscow_time", return_value=now,
+        ), patch.object(config, "LEGAL_DOCUMENTS_DIR", self.temp_dir.name), patch.object(
             types.Message, "answer", new_callable=AsyncMock,
         ) as answer, patch.object(types.Message, "edit_text", new_callable=AsyncMock), patch.object(
             types.CallbackQuery, "answer", new_callable=AsyncMock,
@@ -972,14 +974,16 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             with closing(sqlite3.connect(config.DB_PATH)) as conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM work_order_candidates").fetchone()[0], 1)
             draft = await (await self.client.get(draft_path, headers=headers)).json()
-            self.assertEqual(draft["courier_demand"]["ocr_total_percent"], 25)
-            self.assertEqual(draft["courier_demand"]["demand_pp"], 15)
+            self.assertEqual(draft["courier_demand"]["ocr_ambiguous_percent"], 25)
+            self.assertIsNone(draft["courier_demand"]["demand_pp"])
             self.assertEqual((await self.client.get(draft_path, headers=foreign)).status, 403)
             district = config.MOSCOW_DISTRICTS[0]
             details = {"gross_payment_amount_kopeks": draft["gross_payment_amount_kopeks"],
                        "completed_at": observed, "distance_km": 4,
-                       "demand_context": {"district": district}, "revision": draft["revision"]}
-            for bad in ({"base_override": -1}, {"district": "Unknown"}, {"demand_pp": 100}):
+                       "demand_context": {"district": district, "format": "combined",
+                                          "program": "moscow_rating", "order_level": "bronze"}, "revision": draft["revision"]}
+            for bad in ({"base_override": -1}, {"district": "Unknown"}, {"demand_pp": 100},
+                        {"order_level": []}, {"program": "unknown"}, {"format": "guess"}):
                 rejected = await self.client.patch(draft_path, headers=headers,
                                                    json={**details, "demand_context": bad})
                 self.assertEqual(rejected.status, 400)
@@ -1008,8 +1012,27 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             result = (await revised.json())["order"]
             self.assertEqual(result["gross_payment_amount_kopeks"], 54000)
             self.assertEqual(database.get_courier_ocr_demand(123456, now)[0]["median_pp"], 0)
+            moved = await self.client.patch(order_path, headers=headers, json={
+                **details, "completed_at": "2027-01-15 00:00:00", "revision": result["revision"],
+                "demand_context": {"base_override": None},
+            })
+            self.assertEqual(moved.status, 400)  # Future order time is rejected at the API.
+            outside = await self.client.patch(order_path, headers=headers, json={
+                **details, "revision": result["revision"],
+                "demand_context": {"program": "outside_moscow", "base_override": 10},
+            })
+            self.assertEqual(outside.status, 200)
+            outside_order = (await outside.json())["order"]
+            self.assertEqual(outside_order["courier_demand"]["demand_pp"], 15)
+            self.assertEqual(database.get_courier_ocr_demand(123456, now), [])
+            restored = await self.client.patch(order_path, headers=headers, json={
+                **details, "revision": outside_order["revision"],
+                "demand_context": {"program": "moscow_rating", "base_override": None},
+            })
+            self.assertEqual(restored.status, 200)
+            self.assertEqual(database.get_courier_ocr_demand(123456, now)[0]["median_pp"], 15)
             cancelled = await self.client.delete(order_path, headers=headers, json={
-                "confirm": True, "revision": result["revision"],
+                "confirm": True, "revision": (await restored.json())["order"]["revision"],
             })
             self.assertEqual(cancelled.status, 200)
             self.assertEqual(database.get_courier_ocr_demand(123456, now), [])
@@ -2326,17 +2349,38 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.assertEqual(added.status, 200)
-        created = await self.client.post(
-            "/api/admin/partners",
-            headers=admin_headers,
-            json={
-                "action": "create_promo",
-                "ambassador_user_id": 987654,
-                "code": "MANAGE15",
-                "discount_percent": 15,
-            },
-        )
+        endpoint = "/api/admin/partners"
+        promo = {
+            "action": "create_promo", "ambassador_user_id": 987654,
+            "code": "MANAGE15", "discount_percent": 15,
+        }
+        unauthorized = await self.client.post(endpoint, json=promo)
+        self.assertEqual(unauthorized.status, 401)
+        forbidden = await self.client.post(endpoint, headers=headers, json=promo)
+        self.assertEqual(forbidden.status, 403)
+        for changes, reason in (
+            ({"ambassador_user_id": 987655}, "inactive_partner"),
+            ({"code": " a "}, "invalid_promo"),
+            ({"discount_percent": 101}, "invalid_promo"),
+        ):
+            rejected = await self.client.post(endpoint, headers=admin_headers, json={**promo, **changes})
+            self.assertEqual(rejected.status, 400)
+            self.assertEqual((await rejected.json())["error"], reason)
+
+        created = await self.client.post(endpoint, headers=admin_headers, json=promo)
         self.assertEqual(created.status, 200)
+        duplicate = await self.client.post(endpoint, headers=admin_headers, json={
+            **promo, "code": " manage15 ", "discount_percent": 20,
+        })
+        self.assertEqual(duplicate.status, 409)
+        self.assertEqual((await duplicate.json())["error"], "duplicate_promo")
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT code, discount_percent FROM partner_promo_codes"
+            ).fetchall(), [("MANAGE15", 15)])
+            self.assertEqual(conn.execute(
+                "SELECT count(*) FROM partner_admin_actions WHERE entity_type = 'promo_code'"
+            ).fetchone(), (1,))
 
         response = await self.client.get(
             "/api/admin/partners",
@@ -3798,6 +3842,200 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(access["payment_method_saved"])
         self.assertFalse(access["auto_renew_available"])
         self.assertEqual(database.get_due_yookassa_subscriptions(), [])
+
+    async def test_discounted_checkout_snapshot_provider_and_activation(self):
+        import database
+        import yookassa
+
+        admin = config.ADMIN_IDS[0]
+        partner = 867520
+        database.assign_ambassador(partner, admin)
+        for code, percent in (("ТЕСТ15", 15), ("НОЛЬ", 0), ("ПОЛНЫЙ", 100)):
+            database.create_partner_promo_code(partner, code, percent, admin)
+        database.save_partner_reward_rule(None, partner, "Москва", "subscription_30",
+                                          15, 7000, True, False, None, None, True, admin)
+        endpoint = "/api/subscription/payment"
+        preview = "/api/subscription/promo-preview"
+        webhook = "/api/yookassa/webhook"
+        for user_id, plan, kopeks, rubles in (
+            (867521, "premium", 25415, "254.15"), (867522, "pro", 42415, "424.15"),
+        ):
+            headers = {"X-Telegram-Init-Data": signed_init_data(
+                {"id": user_id}, config.BOT_TOKEN, int(time.time())
+            )}
+            await self.complete_onboarding(headers)
+            with closing(sqlite3.connect(self.db_path)) as conn, conn:
+                conn.execute(
+                    "INSERT INTO driver_profiles (user_id, work_type, city, updated_at) "
+                    "VALUES (?, 'taxi', 'Москва', '2027-01-01') "
+                    "ON CONFLICT(user_id, work_type) DO UPDATE SET city = excluded.city",
+                    (user_id,),
+                )
+            quote = await self.client.post(preview, headers=headers, json={"plan_id": plan, "promo_code": " тест15 "})
+            self.assertEqual((await quote.json())["amount_kopeks"], kopeks)
+            zero = await self.client.post(preview, headers=headers, json={"plan_id": plan, "promo_code": "НОЛЬ"})
+            self.assertEqual((await zero.json())["amount_kopeks"], subscriptions.plan_price(plan) * 100)
+            free = await self.client.post(preview, headers=headers, json={"plan_id": plan, "promo_code": "ПОЛНЫЙ"})
+            self.assertFalse((await free.json())["valid"])
+            provider_id = f"synthetic-{user_id}"
+            attempts = []
+            provider_payment = {}
+
+            def send(method, path, *, payload=None, idempotence_key=None):
+                if method == "GET":
+                    return provider_payment
+                self.assertEqual((method, path), ("POST", "/payments"))
+                attempts.append((idempotence_key, payload))
+                if len(attempts) == 1:
+                    raise yookassa.YooKassaError("Synthetic timeout")
+                provider_payment.update(
+                    id=provider_id, status="pending", amount=payload["amount"], metadata=payload["metadata"],
+                    confirmation={"confirmation_url": "https://example.invalid/checkout"},
+                )
+                if len(attempts) == 2:
+                    return {**provider_payment, "amount": {"value": "299.00", "currency": "RUB"}}
+                return provider_payment
+
+            body = {"accept_terms": True, "plan_id": plan, "promo_code": " тест15 ",
+                    "expected_amount_kopeks": kopeks}
+            with patch("yookassa.is_configured", return_value=True), patch("yookassa._request", side_effect=send):
+                for promo, status in (("UNKNOWN", 400), ("ПОЛНЫЙ", 400)):
+                    response = await self.client.post(endpoint, headers=headers, json={**body, "promo_code": promo})
+                    self.assertEqual(response.status, status)
+                stale = await self.client.post(endpoint, headers=headers, json={**body, "expected_amount_kopeks": kopeks + 1})
+                self.assertEqual(stale.status, 409)
+                self.assertEqual(attempts, [])
+                for _ in range(2):
+                    failed = await self.client.post(endpoint, headers=headers, json=body)
+                    self.assertEqual(failed.status, 502)
+                self.assertIsNone(database.get_pending_yookassa_payment(user_id)["provider_payment_id"])
+                created = await self.client.post(endpoint, headers=headers, json=body)
+                self.assertEqual(created.status, 200)
+                payment_ref = (await created.json())["payment_ref"]
+                repeated = await self.client.post(endpoint, headers=headers, json=body)
+                self.assertEqual((await repeated.json())["payment_ref"], payment_ref)
+                self.assertEqual(len(attempts), 3)
+                self.assertEqual(attempts[0], attempts[1])
+                self.assertEqual(attempts[1], attempts[2])
+                self.assertEqual(attempts[0][1]["amount"], {"value": rubles, "currency": "RUB"})
+                snapshot = database.get_yookassa_payment(payment_ref)
+                self.assertEqual((snapshot["amount_kopeks"], snapshot["promo_code"]), (kopeks, "ТЕСТ15"))
+                self.assertFalse(database.record_yookassa_payment(payment_ref, {
+                    **provider_payment, "status": "succeeded", "paid": True,
+                    "amount": {"value": "299.00", "currency": "RUB"},
+                }))
+
+                notification = {"event": "payment.succeeded", "object": {"id": provider_id}}
+                provider_payment.update(status="succeeded", paid=True)
+                actual = provider_payment["amount"]
+                provider_payment["amount"] = {"value": "299.00", "currency": "RUB"}
+                mismatch = await self.client.post(webhook, json=notification)
+                self.assertEqual(mismatch.status, 502)
+                self.assertNotEqual(database.get_subscription_access(user_id)["status"], "paid")
+                provider_payment["amount"] = actual
+                activated = await self.client.post(webhook, json=notification)
+                self.assertEqual(activated.status, 200)
+                paid_until = database.get_subscription_access(user_id)["paid_until"]
+                repeat = await self.client.post(webhook, json=notification)
+                self.assertEqual(repeat.status, 200)
+                self.assertEqual(database.get_subscription_access(user_id)["paid_until"], paid_until)
+                with closing(sqlite3.connect(self.db_path)) as conn:
+                    self.assertEqual(conn.execute(
+                        "SELECT discount_amount_kopeks, reward_kopeks FROM partner_attributions WHERE payment_ref = ?",
+                        (payment_ref,),
+                    ).fetchall(), [(kopeks * 15 // 100, 7000)])
+
+    async def test_zero_percent_promo_checks_current_status_and_parallel_checkout(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        admin = config.ADMIN_IDS[0]
+        partner = 867525
+        database.assign_ambassador(partner, admin)
+        database.create_partner_promo_code(partner, "ZERO", 0, admin)
+        body = {"accept_terms": True, "plan_id": "premium", "promo_code": "zero",
+                "expected_amount_kopeks": 29900}
+        endpoint = "/api/subscription/payment"
+        quote = await self.client.post("/api/subscription/promo-preview", headers=headers, json=body)
+        self.assertTrue((await quote.json())["valid"])
+
+        provider_calls = []
+
+        def provider(method, path, *, payload=None, idempotence_key=None):
+            if method == "POST":
+                provider_calls.append((idempotence_key, payload))
+            _, sent = provider_calls[0]
+            return {"id": "synthetic-zero", "status": "pending", "metadata": sent["metadata"],
+                    "amount": sent["amount"],
+                    "confirmation": {"confirmation_url": "https://example.invalid/checkout"}}
+
+        with patch("yookassa.is_configured", return_value=True), patch("yookassa._request", side_effect=provider):
+            database.update_partner_promo_code("ZERO", 0, False, admin, "Synthetic disabled code")
+            self.assertEqual((await self.client.post(endpoint, headers=headers, json=body)).status, 400)
+            database.update_partner_promo_code("ZERO", 0, True, admin, "Synthetic enabled code")
+            database.assign_ambassador(partner, admin, False)
+            self.assertEqual((await self.client.post(endpoint, headers=headers, json=body)).status, 400)
+            self.assertEqual(provider_calls, [])
+            database.assign_ambassador(partner, admin, True)
+            responses = await asyncio.gather(*(
+                self.client.post(endpoint, headers=headers, json=body) for _ in range(2)
+            ))
+            self.assertEqual([response.status for response in responses], [200, 200])
+            refs = [(await response.json())["payment_ref"] for response in responses]
+            self.assertEqual(len(set(refs)), 1)
+            self.assertTrue(all(call == provider_calls[0] for call in provider_calls))
+            self.assertEqual(provider_calls[0][1]["amount"], {"value": "299.00", "currency": "RUB"})
+            row = database.get_yookassa_payment(refs[0])
+            self.assertEqual((row["amount_kopeks"], row["promo_discount_percent"]), (29900, 0))
+
+    async def test_legacy_pending_promo_keeps_its_original_amount(self):
+        import database
+
+        user_id = 123456
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        admin = config.ADMIN_IDS[0]
+        database.assign_ambassador(867530, admin)
+        database.create_partner_promo_code(867530, "OLD15", 15, admin)
+        database.save_yookassa_terms(user_id)
+        old = database.start_yookassa_payment(user_id, promo_code="OLD15", plan_id="premium")
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("UPDATE yookassa_payments SET amount_kopeks = NULL WHERE payment_ref = ?", (old["payment_ref"],))
+        with patch("yookassa.is_configured", return_value=True), patch(
+            "yookassa._request",
+        ) as provider_request:
+            response = await self.client.post("/api/subscription/payment", headers=headers, json={
+                "accept_terms": True, "plan_id": "premium", "promo_code": "OLD15", "expected_amount_kopeks": 25415,
+            })
+            self.assertEqual(response.status, 409)
+            self.assertEqual(await response.text(), "A previous payment requires support verification")
+            provider_request.assert_not_called()
+            self.assertIsNone(database.get_yookassa_payment(old["payment_ref"])["provider_payment_id"])
+        database.update_yookassa_payment(old["payment_ref"], "old-test-payment", "pending",
+                                        "https://example.invalid/old-checkout")
+        provider = {
+            "id": "old-test-payment", "status": "pending", "paid": False,
+            "metadata": {"payment_ref": old["payment_ref"], "user_id": str(user_id),
+                         "purpose": "subscription", "plan_id": "premium"},
+            "amount": {"value": "299.00", "currency": "RUB"},
+        }
+        with patch("yookassa.is_configured", return_value=True), patch(
+            "yookassa.get_payment", return_value=provider,
+        ), patch("yookassa.create_subscription_payment") as create:
+            response = await self.client.post("/api/subscription/payment", headers=headers, json={
+                "accept_terms": True, "plan_id": "premium", "promo_code": "OLD15", "expected_amount_kopeks": 25415,
+            })
+            self.assertEqual(response.status, 409)
+            create.assert_not_called()
+            snapshot = database.get_yookassa_payment(old["payment_ref"])
+            self.assertEqual((snapshot["amount_kopeks"], snapshot["status"]), (None, "pending"))
+            provider.update(status="succeeded", paid=True)
+            existing = await self.client.post("/api/yookassa/webhook", json={
+                "event": "payment.succeeded", "object": {"id": provider["id"]},
+            })
+            self.assertEqual(existing.status, 200)
+            self.assertEqual(database.get_subscription_access(user_id)["status"], "paid")
 
     def test_yookassa_initial_payment_does_not_request_method_saving(self):
         import yookassa

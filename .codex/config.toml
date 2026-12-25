@@ -1,0 +1,3 @@
+[agents]
+max_concurrent_threads_per_session = 2
+max_depth = 1 # Enforced by V1. V2 ignores this key. See AGENTS.md.

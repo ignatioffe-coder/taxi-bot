@@ -560,16 +560,12 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     work_type = await asyncio.to_thread(database.get_active_work_profile, user.id)
     if work_type not in {"taxi", "courier"}:
         work_type = "taxi"
-    profile = await asyncio.to_thread(
-        database.get_driver_profile,
-        user.id,
-        work_type,
-    )
     if work_type == "courier":
         parsed["courier_demand"] = courier_bonus.snapshot(
-            [result["text"] for result in available_ocr], parsed, profile.get("base_bonus_level")
+            [result["text"] for result in available_ocr], parsed
         )
     else:
+        profile = await asyncio.to_thread(database.get_driver_profile, user.id, work_type)
         parsed = await asyncio.to_thread(
             screenshot_orders.classify_bonus_for_profile, parsed, profile.get("base_bonus_level"),
         )
@@ -617,7 +613,7 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     )
     preview = _order_confirmation_text(parsed)
     if parsed.get("courier_demand") is not None:
-        preview += ("\n\nВ редакторе можно уточнить источник, базовую надбавку и район заказа. "
+        preview += ("\n\nВ редакторе можно уточнить формат процента, программу, уровень и район заказа. "
                     "Для личной сводки спроса нужны район и время заказа.")
     preview = preview.replace(
         "Заказ успешно добавлен!",

@@ -17,6 +17,7 @@ from urllib.parse import parse_qsl
 
 from aiohttp import web
 
+import courier_bonus
 import config
 import crowd_signals
 import database
@@ -1188,7 +1189,7 @@ def _order_details(payload: dict, *, require_date: bool = False) -> dict:
         raise web.HTTPBadRequest(text="Check the order date and times")
     if "demand_context" in payload:
         context = payload["demand_context"]
-        if not isinstance(context, dict) or set(context) - {"source", "district", "base_override"}:
+        if not isinstance(context, dict) or set(context) - {"source", "district", "base_override", "program", "format", "order_level"}:
             raise web.HTTPBadRequest(text="Invalid OCR observation details")
         if "source" in context and context["source"] not in (None, "yandex_pro"):
             raise web.HTTPBadRequest(text="Invalid OCR source")
@@ -1198,6 +1199,12 @@ def _order_details(payload: dict, *, require_date: bool = False) -> dict:
         base = context.get("base_override")
         if base is not None and (type(base) not in (int, float) or not 0 <= base <= 100):
             raise web.HTTPBadRequest(text="Base bonus must be between 0 and 100 percent")
+        for key, options in (
+            ("program", courier_bonus.PROGRAMS), ("format", courier_bonus.FORMATS),
+            ("order_level", courier_bonus.BASE_LEVELS),
+        ):
+            if context.get(key) is not None and (not isinstance(context[key], str) or context[key] not in options):
+                raise web.HTTPBadRequest(text="Invalid courier programme, format or level")
         details["demand_context"] = context
     return details
 
@@ -1685,7 +1692,16 @@ async def preview_partner_promo(request: web.Request) -> web.Response:
         payload = await request.json()
     except (json.JSONDecodeError, web.HTTPException):
         raise web.HTTPBadRequest(text="Request body must be valid JSON")
-    promo_code = payload.get("promo_code", "") if isinstance(payload, dict) else ""
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Invalid promo payload")
+    promo_code = payload.get("promo_code", "")
+    plan_id = payload.get("plan_id", "premium")
+    if not isinstance(plan_id, str) or plan_id not in {"premium", "pro", "legacy"}:
+        raise web.HTTPBadRequest(text="Choose a paid subscription plan")
+    if plan_id == "legacy":
+        access = await asyncio.to_thread(database.get_subscription_access, user["id"])
+        if access["status"] != "paid" or access["plan_id"] != "legacy":
+            raise web.HTTPBadRequest(text="Choose Premium or Pro")
     if not isinstance(promo_code, str) or len(promo_code) > 40:
         raise web.HTTPBadRequest(text="Invalid promo code")
     preview = await asyncio.to_thread(
@@ -1693,7 +1709,14 @@ async def preview_partner_promo(request: web.Request) -> web.Response:
         promo_code,
         user["id"],
     )
-    return web.json_response(preview)
+    if preview["valid"]:
+        base = subscriptions.checkout_amount_kopeks(plan_id)
+        amount = subscriptions.checkout_amount_kopeks(plan_id, preview["discount_percent"])
+        if amount <= 0:
+            preview = {"valid": False, "reason": "Zero amount is not supported"}
+        else:
+            preview.update(plan_id=plan_id, amount_kopeks=amount, base_amount_kopeks=base)
+    return web.json_response(preview, headers={"Cache-Control": "no-store"})
 
 
 async def get_partner_dashboard(request: web.Request) -> web.Response:
@@ -1780,7 +1803,7 @@ async def admin_partner(request: web.Request) -> web.Response:
             or not isinstance(code, str)
             or not isinstance(discount_percent, int)
         ):
-            raise web.HTTPBadRequest(text="Invalid promo payload")
+            return web.json_response({"error": "invalid_promo"}, status=400)
         try:
             result = await asyncio.to_thread(
                 database.create_partner_promo_code,
@@ -1789,8 +1812,13 @@ async def admin_partner(request: web.Request) -> web.Response:
                 discount_percent,
                 admin["id"],
             )
-        except (ValueError, sqlite3.IntegrityError) as exc:
-            raise web.HTTPBadRequest(text=str(exc))
+        except ValueError as exc:
+            error = "inactive_partner" if str(exc) == "Promo code requires an active ambassador" else "invalid_promo"
+            return web.json_response({"error": error}, status=400)
+        except sqlite3.IntegrityError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
+                raise
+            return web.json_response({"error": "duplicate_promo"}, status=409)
         return web.json_response({"saved": True, "promo": result})
     if action == "update_promo":
         code = payload.get("code")
@@ -1988,7 +2016,7 @@ def _yookassa_payment_matches_order(
     amount = payment.get("amount") or {}
     plan_id = local_payment.get("plan_id")
     try:
-        expected_amount = f"{subscriptions.plan_price(plan_id):.2f}"
+        expected_amount = subscriptions.format_payment_amount(subscriptions.payment_amount_kopeks(local_payment))
     except (TypeError, ValueError):
         return False
     expected_purpose = (
@@ -2013,7 +2041,11 @@ async def _refresh_conflicting_yookassa_payment(user_id: int) -> bool:
         database.get_pending_yookassa_payment,
         user_id,
     )
-    if not local_payment or not local_payment.get("provider_payment_id"):
+    if not local_payment:
+        return False
+    if not local_payment.get("provider_payment_id"):
+        if local_payment.get("amount_kopeks") is None:
+            raise web.HTTPConflict(text="A previous payment requires support verification")
         return False
 
     provider_payment_id = local_payment["provider_payment_id"]
@@ -2088,6 +2120,10 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
     promo_code = payload.get("promo_code", "")
     if not isinstance(promo_code, str) or len(promo_code) > 40:
         raise web.HTTPBadRequest(text="Invalid promo code")
+    promo_code = promo_code.strip()
+    expected_amount = payload.get("expected_amount_kopeks")
+    if expected_amount is not None and (type(expected_amount) is not int or expected_amount <= 0):
+        raise web.HTTPBadRequest(text="Invalid quoted amount")
     if promo_code:
         promo_preview = await asyncio.to_thread(
             database.get_partner_promo_preview,
@@ -2096,6 +2132,8 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
         )
         if not promo_preview["valid"]:
             raise web.HTTPBadRequest(text=promo_preview["reason"])
+        if promo_preview["discount_percent"] == 100:
+            raise web.HTTPBadRequest(text="Zero amount is not supported")
 
     if access["status"] == "paid" and access["auto_renew"]:
         raise web.HTTPConflict(text="Your subscription is already active")
@@ -2112,11 +2150,13 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
             None,
             promo_code,
             plan_id,
+            expected_amount_kopeks=expected_amount,
         )
     except ValueError as exc:
         if str(exc) not in {
             "A pending payment already exists for another plan",
             "A pending payment already exists with another promo code",
+            "A pending payment already exists for another amount",
         }:
             raise web.HTTPConflict(text=str(exc))
         if not await _refresh_conflicting_yookassa_payment(user["id"]):
@@ -2129,6 +2169,7 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
                 None,
                 promo_code,
                 plan_id,
+                expected_amount_kopeks=expected_amount,
             )
         except ValueError as retry_exc:
             raise web.HTTPConflict(text=str(retry_exc))
@@ -2187,10 +2228,12 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
                 None,
                 promo_code,
                 plan_id,
+                expected_amount_kopeks=expected_amount,
             )
         except ValueError as exc:
             raise web.HTTPConflict(text=str(exc))
 
+    amount = subscriptions.payment_amount_kopeks(local_payment)
     try:
         payment = await asyncio.to_thread(
             yookassa.create_subscription_payment,
@@ -2199,6 +2242,7 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
             f"{config.WEBAPP_URL}/?payment=return",
             local_payment["idempotence_key"],
             local_payment["plan_id"],
+            amount_kopeks=amount,
         )
     except yookassa.YooKassaError as exc:
         logger.warning(
@@ -2212,6 +2256,9 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
             )
         raise web.HTTPBadGateway(text="Не удалось создать платёж ЮKassa.")
 
+    if local_payment["promo_code"] and (not payment.get("id") or not _yookassa_payment_matches_order(payment, local_payment)):
+        logger.error("YooKassa promo payment does not match the stored order")
+        raise web.HTTPBadGateway(text="Не удалось проверить сумму платежа.")
     confirmation_url = (payment.get("confirmation") or {}).get("confirmation_url", "")
     if not isinstance(confirmation_url, str) or urlparse(confirmation_url).scheme != "https":
         logger.error("YooKassa returned an invalid confirmation URL")

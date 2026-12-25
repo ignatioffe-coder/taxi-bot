@@ -77,6 +77,21 @@ def plan_price(plan_id: str) -> int:
     return plan["price_rub"]
 
 
+def checkout_amount_kopeks(plan_id: str, discount_percent: int = 0) -> int:
+    return plan_price(plan_id) * (100 - discount_percent)
+
+
+def payment_amount_kopeks(payment) -> int:
+    # Old invoices predate the amount column and were issued at the base price.
+    amount = payment["amount_kopeks"] if "amount_kopeks" in payment.keys() else None
+    return checkout_amount_kopeks(payment["plan_id"]) if amount is None else amount
+
+
+def format_payment_amount(amount_kopeks: int) -> str:
+    rubles, kopeks = divmod(amount_kopeks, 100)
+    return f"{rubles}.{kopeks:02d}"
+
+
 def plan_features(plan_id: str) -> tuple[str, ...]:
     """Return server-enforced features for a plan."""
     plan = PLANS.get(plan_id)

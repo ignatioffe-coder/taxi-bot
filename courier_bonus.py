@@ -1,81 +1,101 @@
-"""Personal observations from courier payout screenshots. Never adjusts cash totals."""
+"""Personal courier demand observations. Payouts are recorded separately."""
 
-import math
+from datetime import date
 import re
 
 from screenshot_orders import BASE_LEVELS
 
-_PERCENT = re.compile(r"(?<![\d.,])(-?\d{1,3}(?:[.,]\d{1,2})?)\s*(?:%|процент)", re.IGNORECASE)
+# Yandex Pro Moscow courier rating programme, excluding Ultima, on planned and free slots.
+PROGRAM_START = date(2026, 11, 13)
+PROGRAM_END = date(2027, 1, 14)
+PROGRAMS = ("moscow_rating", "moscow_other", "outside_moscow")
+FORMATS = ("combined", "demand")
+_PERCENT = re.compile(r"(?<![\d.,])(-?\d{1,3}(?:[.,]\d{1,2})?)\s*(?:%|процент)")
+_DEMAND = re.compile(r"(?:доплат\w*|надбав\w*|бонус\w*)\s+за\s+(?:(?:повышенн\w*|высок\w*)\s+)?спрос|повышенн\w*\s+спрос|^\s*спрос\s*[:+]")
+_COMBINED = re.compile(r"(?:доплат\w*|надбав\w*)\s+за\s+уровень\s+и\s+(?:повышенн\w*\s+)?спрос")
+_BASE = re.compile(r"базов\w*\s+(?:доплат\w*|надбав\w*)|(?:доплат\w*|надбав\w*)\s+за\s+уровень")
+_OTHER = re.compile(r"базов|уровн|бронз|серебр|золот|платин|проч|друг|персональн")
+_AMBIGUOUS = re.compile(r"доплат|надбав|бонус")
 
 
-def _percent(value):
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and 0 <= value <= 300:
-        return float(value)
-    return None
-
-
-def snapshot(ocr_texts, parsed, level):
-    """Capture OCR evidence before generic bonus classification can consume it."""
-    totals, increments = set(), set()
+def snapshot(ocr_texts, parsed):
+    """Capture numeric OCR evidence while keeping unlabelled percentages unclassified."""
+    percents = {kind: set() for kind in ("total", "demand", "ambiguous", "base")}
     for text in ocr_texts:
         for line in text.lower().splitlines():
-            match = _PERCENT.search(line)
-            if not match:
+            matches = _PERCENT.findall(line)
+            if _COMBINED.search(line):
+                kind = "total"
+            elif _DEMAND.search(line):
+                kind = "demand"
+            elif _BASE.search(line):
+                kind = "base"
+            elif not _OTHER.search(line) and ("+" in line or _AMBIGUOUS.search(line)):
+                kind = "ambiguous"
+            else:
                 continue
-            value = float(match[1].replace(",", "."))
-            if "спрос" in line:
-                increments.add(value)
-            elif re.search(r"доплат|надбав|бонус", line) and not re.search(
-                r"базов|уровн|бронз|серебр|золот|платин|проч|друг|персональн", line
-            ):
-                totals.add(value)
-    base_from_ocr = _percent(parsed.get("base_level_bonus_percent"))
-    profile_base = BASE_LEVELS.get(level or "", (None, None))[0]
+            percents[kind].update(float(number.replace(",", ".")) for number in matches)
     value = {
+        "rules_version": 2,
         "source": parsed.get("aggregator"),
         "ocr_source": parsed.get("aggregator"),
-        "ocr_total_percent": next(iter(totals)) if len(totals) == 1 else None,
-        "ocr_demand_percent": next(iter(increments)) if len(increments) == 1 else None,
-        "ocr_conflict": len(totals) > 1 or len(increments) > 1,
-        "ocr_total_candidates": sorted(totals) if len(totals) > 1 else [],
-        "ocr_demand_candidates": sorted(increments) if len(increments) > 1 else [],
-        "level": level if profile_base is not None else None,
-        "snapshot_base": base_from_ocr if base_from_ocr is not None else profile_base,
-        "snapshot_base_source": "ocr" if base_from_ocr is not None else "profile" if profile_base is not None else None,
-        "base_override": None, "district": None,
+        "ocr_ultima": any(re.search(r"\b(?:ultima|ультима)\b", text, re.I) for text in ocr_texts),
+        "ocr_conflict": any(len(percents[kind]) > 1 for kind in ("total", "demand", "base")),
+        "base_override": None, "district": None, "program": None, "order_level": None, "format": None,
     }
-    return recalculate(value)
+    for kind, numbers in percents.items():
+        value[f"ocr_{kind}_percent"] = next(iter(numbers)) if len(numbers) == 1 else None
+        value[f"ocr_{kind}_candidates"] = sorted(numbers) if len(numbers) > 1 else []
+    return recalculate(value, parsed)
 
 
-def recalculate(value, changes=None):
-    value = dict(value)
-    edits = (changes or {}).get("demand_context", {})
-    if "district" in edits:
-        value["district"] = edits["district"]
-    if "base_override" in edits:
-        value["base_override"] = edits["base_override"]
-    if "source" in edits:
-        value["source"] = edits["source"]
-    total, explicit = value["ocr_total_percent"], value["ocr_demand_percent"]
+def recalculate(value, details):
+    # Previously confirmed observations remain as recorded.
+    if value.get("rules_version") != 2:
+        return value
+    value = {**value, **details.get("demand_context", {})}
+    stamp = details.get("completed_at") or details.get("started_at") or details.get("entered_work_date")
+    day = date.fromisoformat(stamp[:10]) if stamp else None
+    total, demand = value["ocr_total_percent"], value["ocr_demand_percent"]
+    ambiguous = value["ocr_ambiguous_percent"]
+    if total is None and demand is None and ambiguous is not None:
+        if value["format"] == "combined":
+            total = ambiguous
+        elif value["format"] == "demand":
+            demand = ambiguous
+
     base = value["base_override"]
-    if base is None:
-        base = value["snapshot_base"]
-    value.update(base_percent=base, base_source="manual" if value["base_override"] is not None
-                 else value["snapshot_base_source"], demand_pp=None)
+    base_source = "manual" if base is not None else None
+    in_program = (value["program"] == "moscow_rating" and not value["ocr_ultima"]
+                  and day is not None and PROGRAM_START <= day <= PROGRAM_END)
+    if base is None and total is not None:
+        if value["ocr_base_percent"] is not None and 0 <= value["ocr_base_percent"] <= 100:
+            base, base_source = value["ocr_base_percent"], "ocr"
+        elif in_program and value["order_level"] in BASE_LEVELS:
+            base, base_source = BASE_LEVELS[value["order_level"]][0], "program"
+    value.update(order_date=day.isoformat() if day else None, base_percent=base,
+                 base_source=base_source, demand_pp=None)
     if value["source"] != "yandex_pro":
         status = "unknown_source"
-    elif value["ocr_conflict"] or any(item is not None and _percent(item) is None for item in (total, explicit)):
+    elif any(n is not None and not 0 <= n <= 300 for n in (total, demand)):
         status = "conflicting_ocr"
-    elif total is None and explicit is None:
-        status = "unknown_bonus"
+    elif value["ocr_demand_candidates"]:
+        status = "conflicting_ocr"
+    elif demand is not None:
+        status = "valid"
+        value["demand_pp"] = demand
+    elif value["ocr_conflict"] or (total is None and value["ocr_ambiguous_candidates"]):
+        status = "conflicting_ocr"
+    elif total is None:
+        status = "unknown_format" if ambiguous is not None else "unknown_bonus"
+    elif day is None:
+        status = "unknown_date"
     elif base is None:
-        status = "unknown_base"
-    elif total is not None and total < base:
+        status = "unknown_base" if in_program else "unknown_program"
+    elif total < base:
         status = "below_base"
-    elif explicit is not None and total is not None and abs(explicit - (total - base)) > 0.02:
-        status = "conflicting_ocr"
     else:
         status = "valid"
-        value["demand_pp"] = round(explicit if explicit is not None else total - base, 2)
+        value["demand_pp"] = round(total - base, 2)
     value["status"] = status
     return value
