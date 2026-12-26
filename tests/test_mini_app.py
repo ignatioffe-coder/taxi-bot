@@ -1251,7 +1251,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
         def recognize(data):
             caption = {
-                b"earnings": f"Яндекс Про\nСтатус: Завершён\nОплата за заказ: 540 ₽\nЗавершение: {observed}\nОткуда: TEST-PRIVATE-PICKUP",
+                b"earnings": f"Яндекс Про\nСтатус: Завершён\nОплата за заказ: 540 ₽\nЗавершение: {observed}\nОткуда: район {config.MOSCOW_DISTRICTS[0]}\nTEST-PRIVATE-PICKUP",
                 b"bonus": "+25%\nРасстояние: 4 км\nКуда: TEST-DELIVERY-RECIPIENT",
             }[data]
             if os.getenv("MOVENTA_TEST_REAL_OCR") == "1":
@@ -1325,6 +1325,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("TEST-PRIVATE-PICKUP", json.dumps(draft))
             self.assertNotIn("TEST-DELIVERY-RECIPIENT", json.dumps(draft))
             self.assertIsNone(draft["courier_demand"]["district"])
+            self.assertEqual(draft["pickup_suggestion"], config.MOSCOW_DISTRICTS[0])
             self.assertEqual(draft["courier_demand"]["ocr_ambiguous_percent"], 25)
             self.assertIsNone(draft["courier_demand"]["demand_pp"])
             self.assertEqual((await self.client.get(draft_path, headers=foreign)).status, 403)
@@ -1349,7 +1350,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             profile = database.get_driver_profile(123456, "courier")
             database.save_driver_profile(123456, {**profile, "base_bonus_level": "platinum"})
             self.assertEqual(database.get_courier_ocr_demand(123456, now)[0]["median_pp"], 15)
-            self.assertEqual(saved["courier_demand"]["district_source"], "manual_pickup")
+            self.assertEqual(saved["courier_demand"]["district_source"], "ocr_pickup_confirmed")
             legacy = dict(saved["courier_demand"], destination_address="TEST-RECIPIENT")
             legacy.pop("district_source")
             with sqlite3.connect(config.DB_PATH) as conn:

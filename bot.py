@@ -564,6 +564,8 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
         parsed["courier_demand"] = courier_bonus.snapshot(
             [result["text"] for result in available_ocr], parsed
         )
+        if len(available_ocr) == len(messages):
+            parsed["pickup_suggestion"] = courier_bonus.suggest_pickup_district(available_ocr)
     else:
         profile = await asyncio.to_thread(database.get_driver_profile, user.id, work_type)
         parsed = await asyncio.to_thread(

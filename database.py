@@ -4517,6 +4517,9 @@ def _safe_ocr_candidate(data):
         result["user_level_at_order"] = data["user_level_at_order"]
     result["field_confidence"] = _ocr_confidence(data.get("field_confidence"))
     result["courier_demand"] = courier_bonus.safe_observation(data.get("courier_demand"))
+    suggestion = data.get("pickup_suggestion")
+    if suggestion in config.MOSCOW_DISTRICTS:
+        result["pickup_suggestion"] = suggestion
     identity = data.get("order_identity")
     if (isinstance(identity, str) and len(identity) == 64
             and all(char in "0123456789abcdef" for char in identity)):
@@ -4851,7 +4854,8 @@ def order_candidate_for_review(user_id, candidate_id):
     parsed = _safe_ocr_candidate(_ocr_json_object(candidate["parsed_data"]))
     return {"id": candidate_id, "work_type": candidate["work_type"], "revision": candidate["revision"],
             "work_date": _order_work_date(parsed, candidate["created_at"]),
-            "courier_demand": parsed.get("courier_demand"), **_order_edits(parsed)}
+            "courier_demand": parsed.get("courier_demand"),
+            "pickup_suggestion": parsed.get("pickup_suggestion"), **_order_edits(parsed)}
 
 
 def update_order_candidate(user_id, candidate_id, revision, details):
@@ -4866,7 +4870,11 @@ def update_order_candidate(user_id, candidate_id, revision, details):
             return False
         data = _safe_ocr_candidate(_ocr_json_object(row[0]))
         if data.get("courier_demand"):
-            data["courier_demand"] = courier_bonus.recalculate(data["courier_demand"], details)
+            demand = courier_bonus.recalculate(data["courier_demand"], details)
+            context = details.get("demand_context", {})
+            if data.get("pickup_suggestion") and context.get("district") == data["pickup_suggestion"]:
+                demand["district_source"] = courier_bonus.OCR_PICKUP_SOURCE
+            data["courier_demand"] = demand
         data.update({key: details[key] for key in ORDER_EDIT_FIELDS})
         conn.execute(
             """UPDATE work_order_candidates SET parsed_data = ?, revision = revision + 1

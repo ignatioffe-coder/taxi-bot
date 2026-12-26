@@ -20,6 +20,30 @@ _OTHER = re.compile(r"базов|уровн|бронз|серебр|золот|�
 _AMBIGUOUS = re.compile(r"доплат|надбав|бонус")
 OCR_KINDS = ("total", "demand", "ambiguous", "base")
 PICKUP_SOURCE = "manual_pickup"
+OCR_PICKUP_SOURCE = "ocr_pickup_confirmed"
+_PICKUP_LINE = re.compile(r"^(?:откуда|забрать|точка [аa])(?:\s*[:—–-]\s*(.*)|\s*)$", re.I)
+_DISTRICT_LINE = re.compile(r"^(?:(?:район|р-н)\s*:?\s*)?(.+)$", re.I)
+
+
+def suggest_pickup_district(results):
+    """Only use exact catalog labels adjacent to an explicit pickup label."""
+    known = {name.casefold().replace("ё", "е"): name for name in config.MOSCOW_DISTRICTS}
+    matches = set()
+    for result in results:
+        lines = result.get("text", "").splitlines()
+        for index, line in enumerate(lines):
+            pickup = _PICKUP_LINE.fullmatch(line.strip())
+            if not pickup:
+                continue
+            if result.get("confidence", 0) < 0.80:
+                return None
+            value = pickup.group(1) or (lines[index + 1].strip() if index + 1 < len(lines) else "")
+            district = _DISTRICT_LINE.fullmatch(value.strip())
+            name = known.get(district.group(1).casefold().replace("ё", "е")) if district else None
+            if name is None:
+                return None
+            matches.add(name)
+    return next(iter(matches)) if len(matches) == 1 else None
 STATUSES = ("valid", "unknown_source", "conflicting_ocr", "unknown_format", "unknown_bonus",
             "unknown_date", "unknown_base", "unknown_program", "below_base")
 
@@ -37,12 +61,12 @@ def safe_observation(value):
         ("source", ("yandex_pro",)), ("ocr_source", ("yandex_pro",)),
         ("program", PROGRAMS), ("format", FORMATS), ("order_level", tuple(BASE_LEVELS)),
         ("status", STATUSES), ("base_source", ("manual", "ocr", "program")),
-        ("district_source", (PICKUP_SOURCE,)),
+        ("district_source", (PICKUP_SOURCE, OCR_PICKUP_SOURCE)),
     ):
         item = value.get(field)
         safe[field] = item if item in allowed else None
     district = value.get("district")
-    if (safe["district_source"] != PICKUP_SOURCE or not isinstance(district, str)
+    if (safe["district_source"] is None or not isinstance(district, str)
             or district not in config.MOSCOW_DISTRICTS):
         district = None
         safe["district_source"] = None
@@ -100,8 +124,10 @@ def recalculate(value, details):
     if value.get("rules_version") != 2:
         return value
     context = details.get("demand_context", {})
-    value = {**safe_observation(value), **context}
-    if "district" in context:
+    safe = safe_observation(value)
+    safe_district = safe["district"]
+    value = {**safe, **context}
+    if "district" in context and context["district"] != safe_district:
         value["district_source"] = PICKUP_SOURCE if context["district"] else None
     stamp = details.get("completed_at") or details.get("started_at") or details.get("entered_work_date")
     day = date.fromisoformat(stamp[:10]) if stamp else None

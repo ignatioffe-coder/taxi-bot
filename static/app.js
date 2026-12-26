@@ -4722,6 +4722,11 @@
         district.replaceChildren(new Option("Район не указан", ""));
         names.forEach((name) => district.add(new Option(name, name)));
         district.value = demand.district || "";
+        if (mode === "candidate" && !demand.district && names.includes(record.pickup_suggestion)) {
+          const option = Array.from(district.options).find((item) => item.value === record.pickup_suggestion);
+          option.textContent = `Подтвердить: ${record.pickup_suggestion}`;
+          $("order-demand-message").textContent += ` Предложение по скриншоту: ${record.pickup_suggestion}. Выбери район забора.`;
+        }
         district.disabled = false;
       }).catch(() => {
         if (orderEditor.record === record) {
