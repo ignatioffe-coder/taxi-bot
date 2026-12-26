@@ -1280,6 +1280,158 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM xp_events WHERE event_key = ?",
                                          (f"work_order:{order['id']}",)).fetchone()[0], 1)
 
+    async def test_rewards_follow_eligible_orders_and_claim_once_per_account(self):
+        import uuid
+        import database
+
+        endpoint = "/api/rewards"
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        self.assertEqual((await self.client.get(endpoint)).status, 401)
+        await self.client.get("/api/profile", headers=headers)
+        self.assertEqual((await self.client.get(endpoint, headers=headers)).status, 403)
+        await self.complete_onboarding(work_type="taxi")
+
+        async def snapshot():
+            response = await self.client.get(endpoint, headers=headers)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+            return await response.json()
+
+        empty = {"count": 0, "target": 15, "award": 1000, "price": 1000, "balance": 0,
+                 "claimed_at": None, "redeemed_at": None, "frame_enabled": False, "suspended": False}
+        self.assertEqual(await snapshot(), empty)
+        for enabled in (True, 1):
+            response = await self.client.post(endpoint + "/frame", headers=headers, json={"enabled": enabled})
+            self.assertEqual(response.status, 409 if enabled is True else 400)
+
+        today = database.get_moscow_time().date()
+        shift_id = database.add_work_shift(123456, "taxi", None, 500, 0, 0, 0, 0, 0, 1,
+                                           orders_count=30, orders_count_known=True)
+        candidate = database.create_work_order_candidate(
+            123456, "courier", "a" * 64, {"status": "completed", "gross_payment_amount_kopeks": 12345}, 441,
+        )
+        self.assertTrue(candidate["candidate_id"])
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.executemany(
+                """INSERT INTO work_orders (user_id, work_type, status, gross_payment_amount_kopeks,
+                                            verification_status, registered_at, work_date)
+                   VALUES (123456, 'courier', ?, ?, 'confirmed', ?, ?)""",
+                [(status, gross, today.isoformat(), today.isoformat())
+                 for status, gross in (("unknown", 10000), ("completed", 0))],
+            )
+        self.assertEqual(await snapshot(), empty)
+
+        async def submit(index):
+            payload = {"request_key": str(uuid.uuid4()), "completed": True,
+                       "work_type": "taxi" if index % 2 == 0 else "courier",
+                       "entered_work_date": (today - timedelta(days=index)).isoformat(),
+                       "gross_payment_amount_kopeks": 10000 + index}
+            response = await self.client.post("/api/orders/manual", headers=headers, json=payload)
+            self.assertEqual(response.status, 200, await response.text())
+            return payload, (await response.json())["order"]
+
+        records = [await submit(index) for index in range(15)]
+        self.assertEqual((await snapshot())["count"], 14)
+        hold = await self.client.post(endpoint + "/claim", headers=headers)
+        self.assertEqual(hold.status, 409)
+        self.assertEqual(await hold.json(), {"reason": "not_enough_orders"})
+        path = f"/api/orders/{records[0][1]['id']}"
+        response = await self.client.post(path + "/reconcile", headers=headers,
+                                          json={"mode": "included", "shift_id": shift_id, "revision": 0})
+        self.assertEqual(response.status, 200)
+        retry = await self.client.post("/api/orders/manual", headers=headers, json=records[0][0])
+        self.assertEqual((await retry.json())["order"]["id"], records[0][1]["id"])
+        self.assertEqual((await snapshot())["count"], 15)
+        self.assertEqual((await self.client.post(endpoint + "/redeem", headers=headers)).status, 409)
+
+        async def repeat(action):
+            responses = await asyncio.gather(*(
+                self.client.post(endpoint + "/" + action, headers=headers) for _ in range(3)
+            ))
+            self.assertTrue(all(response.status == 200 for response in responses))
+            results = [await response.json() for response in responses]
+            self.assertTrue(all(result == results[0] for result in results))
+            return results[0]
+
+        claimed = await repeat("claim")
+        self.assertEqual(claimed["balance"], 1000)
+        self.assertIsNotNone(datetime.fromisoformat(claimed["claimed_at"]).utcoffset())
+        redeemed = await repeat("redeem")
+        self.assertEqual(redeemed["claimed_at"], claimed["claimed_at"])
+        self.assertIsNotNone(datetime.fromisoformat(redeemed["redeemed_at"]).utcoffset())
+        self.assertEqual(redeemed["balance"], 0)
+        self.assertTrue(redeemed["frame_enabled"])
+        self.assertEqual(await snapshot(), redeemed)
+
+        async def set_frame(enabled):
+            response = await self.client.post(endpoint + "/frame", headers=headers, json={"enabled": enabled})
+            self.assertEqual(response.status, 200)
+            self.assertIs((await response.json())["frame_enabled"], enabled)
+
+        await set_frame(False)
+        self.assertFalse((await repeat("redeem"))["frame_enabled"])
+        await set_frame(True)
+
+        payload, order = records[1]
+        path = f"/api/orders/{order['id']}"
+        edited = await self.client.patch(path, headers=headers,
+                                         json={**payload, "revision": 0, "gross_payment_amount_kopeks": 9999})
+        self.assertEqual(edited.status, 200)
+        self.assertEqual(await snapshot(), redeemed)
+        for _ in range(2):
+            cancelled = await self.client.delete(path, headers=headers, json={"confirm": True, "revision": 1})
+            self.assertEqual(cancelled.status, 200)
+        suspended = {**redeemed, "count": 14, "suspended": True, "frame_enabled": False}
+        self.assertEqual(await snapshot(), suspended)
+        self.assertEqual((await self.client.post(endpoint + "/frame", headers=headers, json={"enabled": True})).status, 409)
+        self.assertEqual((await self.client.post(endpoint + "/claim", headers=headers)).status, 409)
+        await submit(15)
+        self.assertEqual(await snapshot(), redeemed)
+
+        other_headers = {"X-Telegram-Init-Data": signed_init_data(
+            {"id": 654321}, config.BOT_TOKEN, int(time.time())
+        )}
+        await self.complete_onboarding(headers=other_headers, work_type="courier")
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("UPDATE user_subscriptions SET plan_id = ?, paid_until = ? WHERE user_id = ?",
+                         ("premium", int(time.time()) + 86400, 654321))
+        response = await self.client.get(endpoint + "?user_id=123456", headers=other_headers)
+        self.assertEqual(await response.json(), empty)
+        response = await self.client.post(endpoint + "/claim", headers=other_headers, json={"user_id": 123456})
+        self.assertEqual(response.status, 409)
+        path = "/api/privacy/export"
+        response = await self.client.get(path, headers=other_headers)
+        self.assertEqual((await response.json())["order_rewards"], [])
+        response = await self.client.get(path, headers=headers)
+        exported = (await response.json())["order_rewards"]
+        self.assertEqual(len(exported), 1)
+        self.assertEqual(exported[0]["claimed_at"], redeemed["claimed_at"])
+        self.assertEqual(exported[0]["redeemed_at"], redeemed["redeemed_at"])
+        response = await self.client.post("/api/privacy/delete", headers=headers, json={"confirm": True})
+        self.assertEqual(response.status, 200)
+        await self.complete_onboarding()
+        self.assertEqual(await snapshot(), empty)
+        response = await self.client.get(path, headers=headers)
+        self.assertEqual((await response.json())["order_rewards"], [])
+
+    async def test_rewards_recheck_account_after_concurrent_deletion(self):
+        import database
+
+        await self.complete_onboarding()
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        original = database.order_reward_snapshot
+
+        def delete_before_write(user_id, action, enabled):
+            database.delete_user_data(user_id)
+            return original(user_id, action, enabled)
+
+        with patch.object(database, "order_reward_snapshot", side_effect=delete_before_write):
+            response = await self.client.post("/api/rewards/frame", headers=headers, json={"enabled": False})
+        self.assertEqual(response.status, 403)
+        data = database.export_user_data(123456)
+        self.assertEqual(data["order_rewards"], [])
+        self.assertIsNone(data["user"])
+
     async def test_order_candidate_editor_reviews_matches_and_keeps_order_private(self):
         from pathlib import Path
         import database

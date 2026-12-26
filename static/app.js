@@ -1739,6 +1739,10 @@
     if (view === "shiftplanner") loadCourierPlanner(plannerDay, true);
     if (view === "overview") { loadCourierPlanner(); loadOverviewInsights(); }
     if (view === "gamification") loadOverviewInsights();
+    if (["overview", "gamification", "profile"].includes(view)) {
+      loadRewards();
+      loadJourney();
+    }
     if (view === "goals") loadDiaryGoals().catch(showError);
     window.scrollTo({ top: 0, behavior: "instant" });
     if (view !== "overview") $("page-title").focus({ preventScroll: true });
@@ -3213,6 +3217,433 @@
       container.appendChild(row);
     });
   }
+
+  const journeyChapters = {
+    start: ["Старт", "Первые шаги", "✦"],
+    income: ["Доход", "Знай свой доход", "◈"],
+    city: ["Город", "Город в движении", "◇"],
+    rhythm: ["Ритм", "Свой ритм", "◌"],
+  };
+  const journeyRoles = { all: "", taxi: "Такси", courier: "Курьер" };
+  const journeyLabels = {
+    progress: "В процессе", ready: "Можно забрать", claimed: "Знак получен", suspended: "Приостановлено",
+  };
+  let journeyState = null;
+  let journeyRequest = 0;
+  let journeyBusy = false;
+  let journeyChapter = "start";
+  let journeyTab = "missions";
+  let journeyNearest = null;
+  let journeyAnimated = null;
+
+  function renderRewardProfile() {
+    const identity = $("profile-identity");
+    if (!identity) return;
+    const frame = journeyState?.frame_id;
+    const amber = !frame && Boolean(rewardsState?.frame_enabled);
+    identity.classList.toggle("profile-amber", amber);
+    if (frame) identity.dataset.journeyFrame = frame;
+    else delete identity.dataset.journeyFrame;
+    const mark = $("profile-rewards-mark");
+    mark.hidden = !frame && !amber;
+    mark.textContent = frame ? journeyChapters[frame][2] : "✦";
+    mark.setAttribute("aria-label", frame
+      ? "Рамка " + journeyState.frames.find((item) => item.id === frame).title : "Рамка Янтарь");
+  }
+
+  function journeyElement(tag, content = "", className = "") {
+    const element = document.createElement(tag);
+    element.textContent = content;
+    if (className) element.className = className;
+    return element;
+  }
+
+  function journeyAction(label, action, id, primary = false) {
+    const button = journeyElement("button", label, primary ? "primary-button" : "text-button");
+    button.type = "button";
+    button.dataset.journeyAction = action;
+    button.dataset.journeyId = id;
+    button.disabled = journeyBusy;
+    return button;
+  }
+
+  function renderJourneyMissions(state) {
+    const list = $("journey-cards");
+    $("journey-city").hidden = journeyChapter !== "city";
+    if (journeyChapter === "city") {
+      $("journey-city-note").textContent = state.districts.length
+        ? "Районы, которые ты отметил в завершённых сменах."
+        : "Когда отметишь район в записи смены, здесь появится открытка.";
+      $("journey-city-stamps").replaceChildren(...state.districts.map((district) =>
+        journeyElement("li", "◇  " + district)));
+    }
+    const open = new Set([...list.querySelectorAll("details[open]")].map((item) => item.dataset.mission));
+    const filter = $("journey-filter").value;
+    const missions = state.missions.filter((item) => item.chapter === journeyChapter
+      && (filter === "all" || item.state === filter || (filter === "claimed" && item.state === "suspended")));
+    list.replaceChildren();
+    if (!missions.length) list.append(journeyElement("p", "В этой главе пока нет заданий с таким статусом.", "muted"));
+    for (const mission of missions) {
+      const card = journeyElement("details", "", "journey-card");
+      card.dataset.mission = mission.id;
+      card.dataset.state = mission.state;
+      card.open = open.has(mission.id);
+      if (journeyAnimated === mission.id) card.classList.add("journey-earned");
+      const summary = journeyElement("summary");
+      const icon = journeyElement("span", journeyChapters[mission.chapter][2], "journey-sigil");
+      icon.setAttribute("aria-hidden", "true");
+      const heading = journeyElement("div");
+      const title = journeyElement("h4", mission.title);
+      title.id = "journey-mission-" + mission.id;
+      const status = [
+        journeyRoles[mission.role], journeyLabels[mission.state],
+        Math.min(mission.progress, mission.target) + " из " + mission.target,
+        state.selected_id === mission.id ? "Выбрано" : "",
+      ].filter(Boolean);
+      heading.append(title, journeyElement("small", status.join(" · ")));
+      summary.append(icon, heading);
+      const bar = journeyElement("progress");
+      bar.max = mission.target;
+      bar.value = Math.min(mission.progress, mission.target);
+      bar.setAttribute("aria-labelledby", title.id);
+      card.append(summary, bar, journeyElement("p", mission.description));
+      if (mission.selectable === false && mission.state === "progress") {
+        card.append(journeyElement("p", "Задание доступно после добавления профиля этой роли."));
+      }
+      if (mission.state === "suspended") {
+        card.append(journeyElement("p", "Условие сейчас выполнено не полностью. Знак вернётся после восстановления данных."));
+      }
+      const actions = journeyElement("div", "", "journey-actions");
+      if (mission.state === "ready" && mission.selectable !== false) {
+        actions.append(journeyAction("Забрать знак", "claim", mission.id, true));
+      }
+      if (mission.selectable !== false && (mission.state === "progress" || mission.state === "ready")) {
+        const selected = state.selected_id === mission.id;
+        actions.append(journeyAction(selected ? "Убрать из цели" : "Выбрать цель", "select", selected ? "default" : mission.id));
+      }
+      if (actions.childElementCount) card.append(actions);
+      list.append(card);
+    }
+  }
+
+  function renderJourneyCollection(state) {
+    const frames = $("journey-frames");
+    const badges = $("journey-badges");
+    frames.replaceChildren();
+    badges.replaceChildren();
+    for (const frame of state.frames) {
+      const card = journeyElement("article", "", "journey-card");
+      const active = frame.id === state.frame_id;
+      card.append(journeyElement("h4", journeyChapters[frame.chapter][2] + "  " + frame.title),
+        journeyElement("p", active ? "Выбрана в профиле"
+          : frame.unlocked ? "Доступна"
+            : "Знаки главы «" + journeyChapters[frame.chapter][1] + "» · " + frame.progress + " из " + frame.required));
+      if (frame.unlocked) {
+        card.append(journeyAction(active ? "Снять рамку" : "Выбрать рамку", "equip", active ? "default" : frame.id));
+      }
+      frames.append(card);
+    }
+    const earned = state.missions.filter((item) => item.claimed_at)
+      .sort((left, right) => right.claimed_at.localeCompare(left.claimed_at));
+    if (!earned.length) badges.append(journeyElement("p", "Забери первый знак в разделе «Миссии».", "muted"));
+    for (const mission of earned) {
+      const card = journeyElement("article", "", "journey-card");
+      card.dataset.state = mission.state;
+      const date = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeZone: "Europe/Moscow" })
+        .format(new Date(mission.claimed_at));
+      card.append(journeyElement("h4", journeyChapters[mission.chapter][2] + "  " + mission.title),
+        journeyElement("p", date + " · " + journeyLabels[mission.state]));
+      badges.append(card);
+    }
+  }
+
+  function renderJourney() {
+    if (!$("journey-hub")) return;
+    renderRewardProfile();
+    const state = journeyState;
+    $("journey-body").hidden = $("journey-level").hidden = $("journey-overview").hidden = !state;
+    if (!state) return;
+    const active = state.missions.filter((item) => item.state === "claimed").length;
+    const bar = $("journey-level-progress");
+    bar.max = Math.max(1, state.missions.length);
+    bar.value = active;
+    $("journey-level-label").textContent = "Знаки маршрута · " + active + " из " + bar.max;
+    $("journey-badge-count").textContent = active ? "· " + active : "";
+    const actionable = state.missions.filter((item) => item.state === "ready"
+      || (item.state === "progress" && item.selectable !== false));
+    journeyNearest = actionable.find((item) => item.id === state.selected_id)
+      || actionable.find((item) => item.state === "ready")
+      || actionable.reduce((best, item) => !best || item.progress / item.target > best.progress / best.target ? item : best, null);
+    $("journey-nearest").hidden = !journeyNearest;
+    $("journey-overview").textContent = journeyNearest ? "Цель · " + journeyNearest.title : "Коллекция · " + active + " знаков";
+    if (journeyNearest) {
+      $("journey-nearest-title").textContent = (journeyNearest.id === state.selected_id ? "Моя цель · " : "Ближайшая цель · ") + journeyNearest.title;
+      $("journey-nearest-detail").textContent = journeyLabels[journeyNearest.state] + " · "
+        + Math.min(journeyNearest.progress, journeyNearest.target) + " из " + journeyNearest.target;
+    }
+    $("journey-week-detail").textContent = state.weekly.net === null
+      ? "Добавь выручку и расходы за день, чтобы увидеть итог недели. Нулевые расходы тоже можно указать."
+      : "Сумма по дням с заполненным учётом: " + orderCurrency.format(state.weekly.net)
+        + ". Учтено дней: " + state.weekly.days + ". Неделя по Москве.";
+    $("journey-missions").hidden = journeyTab !== "missions";
+    $("journey-collection").hidden = journeyTab !== "collection";
+    $("journey-hub").querySelectorAll("[data-journey-tab]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.journeyTab === journeyTab));
+    });
+    const chapterButtons = $("journey-chapters");
+    chapterButtons.replaceChildren();
+    for (const [chapter, [label, full, symbol]] of Object.entries(journeyChapters)) {
+      const chapterStates = state.missions.filter((item) => item.chapter === chapter);
+      const completed = chapterStates.filter((item) => item.state === "claimed").length;
+      const button = journeyAction("", "chapter", chapter);
+      button.className = "";
+      button.setAttribute("aria-label", full + ", " + completed + " из " + chapterStates.length);
+      button.setAttribute("aria-pressed", String(chapter === journeyChapter));
+      const icon = journeyElement("span", symbol, "journey-chapter-symbol");
+      icon.setAttribute("aria-hidden", "true");
+      button.append(icon, journeyElement("span", label), journeyElement("small", completed + "/" + chapterStates.length));
+      chapterButtons.append(button);
+    }
+    if (journeyTab === "missions") renderJourneyMissions(state);
+    else renderJourneyCollection(state);
+  }
+
+  async function loadJourney() {
+    if (journeyBusy || !$("journey-hub")) return;
+    const status = $("journey-status");
+    $("journey-retry").hidden = true;
+    if (!hasTelegramAuth) {
+      status.textContent = "Открой MOVENTA в Telegram, чтобы увидеть маршрут.";
+      return;
+    }
+    const number = ++journeyRequest;
+    try {
+      const state = await (await api("/api/rewards/journey")).json();
+      if (number !== journeyRequest) return;
+      journeyState = state;
+      renderJourney();
+      status.textContent = "";
+    } catch {
+      if (number !== journeyRequest) return;
+      journeyState = null;
+      renderJourney();
+      status.textContent = "Маршрут пока недоступен.";
+      $("journey-retry").hidden = false;
+    }
+  }
+
+  async function changeJourney(action, id) {
+    if (journeyBusy || rewardsBusy || !journeyState) return;
+    journeyBusy = true;
+    ++rewardsRequest;
+    const number = ++journeyRequest;
+    const status = $("journey-status");
+    const deadline = new AbortController();
+    const timeout = window.setTimeout(() => deadline.abort(), 15000);
+    renderJourney();
+    status.textContent = "Сохраняем…";
+    try {
+      const state = await (await api("/api/rewards/journey/" + action, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }), signal: deadline.signal,
+      })).json();
+      if (number !== journeyRequest) return;
+      journeyState = state;
+      if (action === "equip" && state.frame_id && rewardsState) {
+        rewardsState = { ...rewardsState, frame_enabled: false };
+        renderRewards();
+      }
+      journeyAnimated = action === "claim" ? id : null;
+      status.textContent = { select: "Цель обновлена.", claim: "Знак добавлен в коллекцию.", equip: "Оформление обновлено." }[action];
+    } catch (error) {
+      if (number !== journeyRequest) return;
+      journeyBusy = false;
+      await loadJourney();
+      status.textContent = error.status === 409 ? "Условия изменились. Проверь прогресс."
+        : "Не удалось подтвердить действие. Обнови маршрут.";
+      if ($("journey-retry")) $("journey-retry").hidden = false;
+    } finally {
+      window.clearTimeout(timeout);
+      journeyBusy = false;
+      renderJourney();
+      journeyAnimated = null;
+      if (shell.dataset.activeView === "gamification") {
+        const card = [...($("journey-cards")?.children || [])].find((item) => item.dataset.mission === id);
+        (card?.querySelector("summary") || $("journey-status"))?.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  $("journey-status").tabIndex = -1;
+  $("journey-hub").addEventListener("click", (event) => {
+    const tab = event.target.closest("[data-journey-tab]");
+    if (tab) { journeyTab = tab.dataset.journeyTab; renderJourney(); return; }
+    const button = event.target.closest("[data-journey-action]");
+    if (!button) return;
+    const { journeyAction: action, journeyId: id } = button.dataset;
+    if (action === "chapter") {
+      journeyChapter = id;
+      renderJourney();
+      $("journey-chapters").querySelector('[aria-pressed="true"]')?.focus();
+    } else changeJourney(action, id);
+  });
+  $("journey-filter").addEventListener("change", renderJourney);
+  $("journey-retry").addEventListener("click", loadJourney);
+  $("journey-find").addEventListener("click", () => {
+    if (!journeyNearest) return;
+    const { id, chapter } = journeyNearest;
+    journeyTab = "missions";
+    journeyChapter = chapter;
+    $("journey-filter").value = "all";
+    renderJourney();
+    const card = [...$("journey-cards").children].find((item) => item.dataset.mission === id);
+    if (card) {
+      card.open = true;
+      card.querySelector("summary").focus();
+    }
+  });
+
+  let rewardsState = null;
+  let rewardsRequest = 0;
+  let rewardsBusy = false;
+
+  function renderRewards() {
+    if (!$("rewards-title")) return;
+    const state = rewardsState;
+    const claim = $("rewards-claim");
+    const prize = $("rewards-prize-action");
+    const overview = $("rewards-overview");
+    const frameEnabled = Boolean(state?.frame_enabled);
+    renderRewardProfile();
+    claim.hidden = !state || Boolean(state.claimed_at) || state.count < state.target;
+    claim.disabled = rewardsBusy;
+    for (const id of ["rewards-progress-box", "rewards-history", "rewards-prize", "rewards-overview"]) {
+      $(id).hidden = !state;
+    }
+    const format = (number) => number.toLocaleString("ru-RU");
+    $("rewards-balance").textContent = state ? format(state.balance) : "—";
+    if (!state) return;
+
+    const bar = $("rewards-progress");
+    const count = Math.min(state.count, state.target);
+    const canClaim = !state.claimed_at && count === state.target;
+    const progress = count + " из " + state.target;
+    bar.max = state.target;
+    bar.value = count;
+    $("rewards-count").textContent = progress;
+    $("rewards-award").textContent = "+" + format(state.award) + " баллов";
+    $("rewards-state").textContent = state.suspended ? "Приостановлено"
+      : state.claimed_at ? "Получено" : canClaim ? "Можно забрать" : "В процессе";
+    overview.textContent = state.suspended ? "Награда приостановлена · " + progress
+      : canClaim ? "Награды · можно забрать баллы"
+        : state.claimed_at ? "Награды · " + format(state.balance) + " баллов" : "Награды · " + progress;
+
+    const prizeLabel = $("rewards-prize-state");
+    prizeLabel.textContent = state.suspended ? "Вернётся при 15 учтённых заказах"
+      : state.redeemed_at ? (frameEnabled ? "Активна в профиле" : "В коллекции")
+        : "Оформление профиля · " + format(state.price) + " баллов";
+    prize.textContent = state.redeemed_at ? (frameEnabled ? "Выключить рамку" : "Включить рамку")
+      : "Активировать за " + format(state.price) + " баллов";
+    prize.disabled = rewardsBusy || state.suspended || (!state.redeemed_at && state.balance < state.price);
+
+    const history = $("rewards-history-list");
+    history.replaceChildren();
+    for (const [date, text] of [
+      [state.redeemed_at, "−" + format(state.price) + " · Рамка «Янтарь»"],
+      [state.claimed_at, "+" + format(state.award) + " · 15 учтённых заказов"],
+    ]) {
+      if (!date) continue;
+      const item = document.createElement("li");
+      const time = document.createElement("time");
+      time.dateTime = date;
+      time.textContent = new Intl.DateTimeFormat("ru-RU", {
+        dateStyle: "medium", timeZone: "Europe/Moscow",
+      }).format(new Date(date));
+      item.textContent = text;
+      item.append(time);
+      history.append(item);
+    }
+    history.hidden = !history.childElementCount;
+    $("rewards-history-empty").hidden = !history.hidden;
+  }
+
+  async function loadRewards() {
+    if (rewardsBusy || !$("rewards-title")) return;
+    const request = ++rewardsRequest;
+    const message = $("rewards-message");
+    const retry = $("rewards-retry");
+    retry.hidden = true;
+    if (!hasTelegramAuth) {
+      message.textContent = "Открой MOVENTA в Telegram, чтобы увидеть награды.";
+      return;
+    }
+    try {
+      const state = await (await api("/api/rewards")).json();
+      if (request !== rewardsRequest) return;
+      rewardsState = state;
+      renderRewards();
+      message.textContent = "";
+    } catch (error) {
+      if (request !== rewardsRequest) return;
+      rewardsState = null;
+      renderRewards();
+      message.textContent = "Не удалось загрузить награды.";
+      retry.hidden = false;
+    }
+  }
+
+  async function changeReward(action, payload = {}) {
+    if (!rewardsState || rewardsBusy || journeyBusy) return;
+    rewardsBusy = true;
+    ++journeyRequest;
+    const request = ++rewardsRequest;
+    const message = $("rewards-message");
+    const focused = document.activeElement;
+    renderRewards();
+    message.textContent = "Сохраняем…";
+    const timer = new AbortController();
+    const timeout = window.setTimeout(() => timer.abort(), 15000);
+    try {
+      const response = await api("/api/rewards/" + action, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload), signal: timer.signal,
+      });
+      const state = await response.json();
+      if (request !== rewardsRequest) return;
+      const activated = state.frame_enabled && (action === "frame" || (action === "redeem" && !rewardsState.redeemed_at));
+      rewardsState = state;
+      if (activated && journeyState) {
+        journeyState = { ...journeyState, frame_id: null };
+        renderJourney();
+      }
+      message.textContent = action === "claim" ? "Баллы получены."
+        : action === "redeem" && state.frame_enabled ? "Рамка добавлена и включена в профиле."
+          : "Оформление обновлено.";
+    } catch (error) {
+      if (request !== rewardsRequest) return;
+      rewardsBusy = false;
+      await loadRewards();
+      if (!$("rewards-retry")) return;
+      message.textContent = error.status === 409 ? "Состояние изменилось. Проверь прогресс и попробуй ещё раз."
+        : "Не удалось подтвердить действие. Обнови награды и проверь результат.";
+      $("rewards-retry").hidden = false;
+    } finally {
+      window.clearTimeout(timeout);
+      rewardsBusy = false;
+      renderRewards();
+      if (focused?.hidden && shell.dataset.activeView === "gamification") {
+        $("rewards-title").focus();
+      }
+    }
+  }
+
+  $("rewards-retry").addEventListener("click", loadRewards);
+  $("rewards-claim").addEventListener("click", () => changeReward("claim"));
+  $("rewards-prize-action").addEventListener("click", () => {
+    if (!rewardsState) return;
+    if (rewardsState.redeemed_at) changeReward("frame", { enabled: !rewardsState.frame_enabled });
+    else changeReward("redeem");
+  });
 
   async function loadGamification() {
     if (!hasTelegramAuth) return;
@@ -5073,6 +5504,8 @@
   }
 
   function loadHomePanels() {
+    loadRewards();
+    loadJourney();
     renderMyShift();
     loadOverviewInsights();
     loadActiveShift().catch(() => {
@@ -5883,6 +6316,9 @@
           });
           document.querySelectorAll(".onboarding-screen, .subscription-screen")
             .forEach((screen) => { screen.hidden = true; });
+          ++rewardsRequest;
+          ++journeyRequest;
+          rewardsState = journeyState = null;
           const shell = document.querySelector(".app-shell");
           shell.replaceChildren();
           const message = document.createElement("section");
@@ -6275,6 +6711,8 @@
     $("shift-history").innerHTML = notice;
     $("finance-chart").innerHTML = notice;
     loadOverviewInsights();
+    loadRewards();
+    loadJourney();
     loadScreenshotOrders();
   }
   const refreshVisibleMarketStats = () => {

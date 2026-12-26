@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation
 from typing import List, Dict
 import config
 import courier_bonus
+import rewards_journey
 from statistics import median
 import subscriptions
 
@@ -24,6 +25,9 @@ DOCUMENT_FIELDS = {
     "taxi_permit_expiry": ("taxi_permit", "Разрешение такси"),
 }
 REMINDER_OFFSETS = (7, 1, 0)
+ORDER_REWARD_TARGET = 15
+ORDER_REWARD_POINTS = 1000
+PROFILE_FRAME_COST = 1000
 NOTIFICATION_BOOLEAN_FIELDS = (
     "demand_changes",
     "promising_areas",
@@ -787,6 +791,29 @@ def init_db():
             current_days INTEGER NOT NULL DEFAULT 0,
             longest_days INTEGER NOT NULL DEFAULT 0,
             last_activity_date TEXT NOT NULL DEFAULT ''
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS order_rewards (
+            user_id INTEGER PRIMARY KEY,
+            claimed_at TEXT NOT NULL,
+            redeemed_at TEXT,
+            frame_enabled INTEGER NOT NULL DEFAULT 0 CHECK (frame_enabled IN (0, 1))
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS reward_journey_claims (
+            user_id INTEGER NOT NULL,
+            mission_id TEXT NOT NULL,
+            claimed_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, mission_id)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS reward_journey_preferences (
+            user_id INTEGER PRIMARY KEY,
+            selected_id TEXT,
+            frame_id TEXT
         )
     """)
     cursor.execute("""
@@ -7771,6 +7798,178 @@ def get_courier_planner_shifts(user_id: int, district: str, vehicle_type: str, s
     return [dict(row) for row in rows]
 
 
+class OrderRewardConflict(ValueError):
+    """The account is not eligible for the requested reward action."""
+
+
+class OrderRewardAccountUnavailable(Exception):
+    """The user account was disabled or removed before reward processing."""
+
+
+def order_reward_snapshot(user_id: int, action: str | None = None, enabled: bool = False) -> Dict:
+    """Read eligibility and update this account's one-time reward atomically."""
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE" if action else "BEGIN")
+        if not conn.execute(
+            """SELECT 1 FROM users WHERE user_id = ? AND COALESCE(is_active, 1) = 1
+               AND onboarding_complete = 1 AND trim(preferred_name) <> ''""",
+            (user_id,),
+        ).fetchone():
+            raise OrderRewardAccountUnavailable()
+        count = conn.execute(
+            """SELECT COUNT(*) FROM financial_orders WHERE user_id = ?
+               AND status = 'completed' AND gross_payment_amount_kopeks > 0
+               AND accounting_status IN ('counted', 'included')""",
+            (user_id,),
+        ).fetchone()[0]
+        claimed_at, redeemed_at, frame_enabled = conn.execute(
+            "SELECT claimed_at, redeemed_at, frame_enabled FROM order_rewards WHERE user_id = ?",
+            (user_id,),
+        ).fetchone() or (None, None, False)
+        eligible = count >= ORDER_REWARD_TARGET
+        if action in ("claim", "redeem") and not eligible:
+            raise OrderRewardConflict("not_enough_orders")
+        if action == "claim" and claimed_at is None:
+            claimed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            conn.execute(
+                "INSERT INTO order_rewards (user_id, claimed_at) VALUES (?, ?)",
+                (user_id, claimed_at),
+            )
+        if action == "redeem":
+            if claimed_at is None:
+                raise OrderRewardConflict("reward_not_claimed")
+            if redeemed_at is None:
+                redeemed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                frame_enabled = True
+                conn.execute(
+                    "UPDATE order_rewards SET redeemed_at = ?, frame_enabled = 1 WHERE user_id = ?",
+                    (redeemed_at, user_id),
+                )
+                conn.execute("UPDATE reward_journey_preferences SET frame_id = NULL WHERE user_id = ?", (user_id,))
+        if action == "frame":
+            if enabled and (redeemed_at is None or not eligible):
+                raise OrderRewardConflict("frame_unavailable")
+            if redeemed_at is not None and enabled != frame_enabled:
+                conn.execute(
+                    "UPDATE order_rewards SET frame_enabled = ? WHERE user_id = ?",
+                    (enabled, user_id),
+                )
+                frame_enabled = enabled
+            if enabled:
+                conn.execute("UPDATE reward_journey_preferences SET frame_id = NULL WHERE user_id = ?", (user_id,))
+
+        balance = 0
+        if claimed_at and eligible:
+            balance = ORDER_REWARD_POINTS - (PROFILE_FRAME_COST if redeemed_at else 0)
+        return {
+            "count": count,
+            "target": ORDER_REWARD_TARGET,
+            "award": ORDER_REWARD_POINTS,
+            "price": PROFILE_FRAME_COST,
+            "balance": balance,
+            "claimed_at": claimed_at,
+            "redeemed_at": redeemed_at,
+            "frame_enabled": bool(eligible and frame_enabled),
+            "suspended": bool(claimed_at and not eligible),
+        }
+
+
+def _journey_progress(conn, user_id, today):
+    """Use the same reconciliation and cash-expense data as the work journal."""
+    orders = conn.execute(
+        """SELECT work_date AS day, accounting_status, source, cash_cost_kopeks, distance_km
+           FROM financial_orders WHERE user_id = ?
+               AND status = 'completed' AND gross_payment_amount_kopeks > 0""",
+        (user_id,),
+    )
+    cash_cost = " + ".join(field for field in SHIFT_EXPENSES if field != "depreciation_cost")
+    shifts = conn.execute(
+        f"""SELECT substr({SHIFT_PERIOD_SQL}, 1, 10) AS day, source, work_type, district, vehicle_type,
+                   gross_income + tips AS gross, {cash_cost} AS expenses, cash_expenses_known,
+                   hours_worked, orders_count, orders_count_known
+            FROM financial_shifts WHERE user_id = ?""",
+        (user_id,),
+    )
+    profiles = conn.execute(
+        "SELECT work_type, weekly_income_goal FROM driver_profiles WHERE user_id = ?", (user_id,)
+    ).fetchall()
+    has_goal = any(row["weekly_income_goal"] > 0 for row in profiles) or bool(conn.execute(
+        "SELECT 1 FROM work_goals WHERE user_id = ? AND active = 1 AND target_value > 0", (user_id,)
+    ).fetchone())
+    planner = conn.execute(
+        "SELECT district, vehicle_type FROM courier_planner_preferences WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    known_districts = set(config.MOSCOW_DISTRICTS)
+    has_plan = bool(planner and planner["district"] in known_districts and planner["vehicle_type"])
+    progress, weekly, districts = rewards_journey.journal_progress(
+        today, orders, shifts, has_goal, has_plan, known_districts
+    )
+    return progress, weekly, {row["work_type"] for row in profiles}, districts
+
+
+def reward_journey_snapshot(user_id: int, action: str | None = None, item_id: str | None = None) -> Dict:
+    """Evaluate claims and preferences together with their evidence in one SQLite transaction."""
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE" if action else "BEGIN")
+        if not conn.execute(
+            """SELECT 1 FROM users WHERE user_id = ? AND COALESCE(is_active, 1) = 1
+               AND onboarding_complete = 1 AND trim(preferred_name) <> ''""",
+            (user_id,),
+        ).fetchone():
+            raise OrderRewardAccountUnavailable()
+        progress, weekly, profiles, districts = _journey_progress(conn, user_id, get_moscow_time().date())
+        claims = dict(conn.execute(
+            "SELECT mission_id, claimed_at FROM reward_journey_claims WHERE user_id = ?", (user_id,)
+        ))
+        selected_id, frame_id = conn.execute(
+            "SELECT selected_id, frame_id FROM reward_journey_preferences WHERE user_id = ?", (user_id,)
+        ).fetchone() or (None, None)
+
+        missions = rewards_journey.mission_snapshot(progress, claims, profiles)
+        if action == "select" and item_id == "default":
+            selected_id = None
+        elif action in {"claim", "select"}:
+            mission = next((entry for entry in missions if entry["id"] == item_id), None)
+            if mission is None or not mission["selectable"]:
+                raise OrderRewardConflict("mission_unavailable")
+            if action == "select":
+                selected_id = item_id
+            elif mission["state"] not in {"ready", "claimed"}:
+                raise OrderRewardConflict("mission_not_ready")
+            elif mission["state"] == "ready":
+                claimed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                conn.execute(
+                    "INSERT INTO reward_journey_claims (user_id, mission_id, claimed_at) VALUES (?, ?, ?)",
+                    (user_id, item_id, claimed_at),
+                )
+                mission.update(claimed_at=claimed_at, state="claimed")
+        if action == "claim" and selected_id == item_id:
+            selected_id = None
+            conn.execute("UPDATE reward_journey_preferences SET selected_id = NULL WHERE user_id = ?", (user_id,))
+
+        frames = rewards_journey.frame_snapshot(missions)
+        available_frames = {frame["id"] for frame in frames if frame["unlocked"]}
+        if action == "equip":
+            if item_id != "default" and item_id not in available_frames:
+                raise OrderRewardConflict("frame_unavailable")
+            frame_id = None if item_id == "default" else item_id
+            if frame_id:
+                conn.execute("UPDATE order_rewards SET frame_enabled = 0 WHERE user_id = ?", (user_id,))
+        if action in {"select", "equip"}:
+            conn.execute(
+                """INSERT INTO reward_journey_preferences (user_id, selected_id, frame_id)
+                   VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET
+                   selected_id = excluded.selected_id, frame_id = excluded.frame_id""",
+                (user_id, selected_id, frame_id),
+            )
+        return {
+            "missions": missions, "selected_id": selected_id, "frames": frames,
+            "frame_id": frame_id if frame_id in available_frames else None, "weekly": weekly,
+            "districts": districts,
+        }
+
+
 def export_user_data(user_id: int) -> Dict:
     """Return records owned by one Telegram user for a personal data export."""
     table_queries = {
@@ -7800,6 +7999,9 @@ def export_user_data(user_id: int) -> Dict:
         "activity_streaks": ("activity_streaks", "user_id"),
         "xp_events": ("xp_events", "user_id"),
         "achievements": ("user_achievements", "user_id"),
+        "order_rewards": ("order_rewards", "user_id"),
+        "reward_journey_claims": ("reward_journey_claims", "user_id"),
+        "reward_journey_preferences": ("reward_journey_preferences", "user_id"),
         "task_progress": ("gamification_task_progress", "user_id"),
         "task_events": ("gamification_task_events", "user_id"),
         "shift_edit_history": ("work_shift_edit_log", "user_id"),
@@ -7877,7 +8079,8 @@ def delete_user_data(user_id: int) -> None:
         "yookassa_payments", "notifications",
         "notification_preferences",
         "work_goals", "active_work_shifts", "activity_streaks",
-        "xp_events", "user_achievements", "gamification_task_progress",
+        "xp_events", "user_achievements", "order_rewards", "gamification_task_progress",
+        "reward_journey_claims", "reward_journey_preferences",
         "gamification_task_events", "work_shift_edit_log", "news_submissions",
     )
     with closing(sqlite3.connect(config.DB_PATH)) as conn:

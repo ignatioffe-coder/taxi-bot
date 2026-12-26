@@ -823,6 +823,55 @@ async def get_gamification(request: web.Request) -> web.Response:
     return web.json_response(summary)
 
 
+async def rewards(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    action = request.match_info.get("action")
+    enabled = False
+    if action == "frame":
+        payload = await _order_json(request)
+        if set(payload) != {"enabled"} or not isinstance(payload["enabled"], bool):
+            raise web.HTTPBadRequest(text="Expected a frame preference")
+        enabled = payload["enabled"]
+    headers = {"Cache-Control": "no-store"}
+    try:
+        result = await asyncio.to_thread(database.order_reward_snapshot, user["id"], action, enabled)
+    except database.OrderRewardAccountUnavailable:
+        raise web.HTTPForbidden(text="This account is unavailable", headers=headers)
+    except database.OrderRewardConflict as exc:
+        return web.json_response({"reason": str(exc)}, status=409, headers=headers)
+    return web.json_response(result, headers=headers)
+
+
+async def reward_journey_cache_control(request: web.Request, response: web.StreamResponse) -> None:
+    if request.path == "/api/rewards/journey" or request.path.startswith("/api/rewards/journey/"):
+        response.headers["Cache-Control"] = "no-store"
+
+
+async def reward_journey(request: web.Request) -> web.Response:
+    user = await _onboarded_user(request)
+    action = request.match_info.get("action")
+    item_id = None
+    if action:
+        if request.content_type != "application/json":
+            raise web.HTTPBadRequest(text="A JSON object is required")
+        try:
+            # Preserve the top-level pairs so repeated keys cannot hide extra input.
+            payload = await request.json(loads=lambda raw: json.loads(raw, object_pairs_hook=tuple))
+        except (json.JSONDecodeError, UnicodeError, RecursionError):
+            raise web.HTTPBadRequest(text="A JSON object is required")
+        if (not isinstance(payload, tuple) or len(payload) != 1 or payload[0][0] != "id"
+                or not isinstance(payload[0][1], str) or not 1 <= len(payload[0][1]) <= 64):
+            raise web.HTTPBadRequest(text="Expected one journey item id")
+        item_id = payload[0][1]
+    try:
+        result = await asyncio.to_thread(database.reward_journey_snapshot, user["id"], action, item_id)
+    except database.OrderRewardAccountUnavailable:
+        raise web.HTTPForbidden(text="This account is unavailable")
+    except database.OrderRewardConflict as exc:
+        return web.json_response({"reason": str(exc)}, status=409)
+    return web.json_response(result)
+
+
 async def record_gamification_action(request: web.Request) -> web.Response:
     await _onboarded_user(request)
     raise web.HTTPBadRequest(
@@ -2980,6 +3029,11 @@ def create_app() -> web.Application:
     app.router.add_post("/api/goals/deactivate", deactivate_work_goal)
     app.router.add_get("/api/gamification", get_gamification)
     app.router.add_post("/api/gamification/action", record_gamification_action)
+    app.router.add_get("/api/rewards", rewards)
+    app.router.add_post("/api/rewards/{action:claim|redeem|frame}", rewards)
+    app.on_response_prepare.append(reward_journey_cache_control)
+    app.router.add_get("/api/rewards/journey", reward_journey)
+    app.router.add_post("/api/rewards/journey/{action:select|claim|equip}", reward_journey)
     app.router.add_get("/api/reports", get_driver_reports)
     app.router.add_post("/api/reports", submit_driver_report)
     app.router.add_get("/api/news", get_news)
