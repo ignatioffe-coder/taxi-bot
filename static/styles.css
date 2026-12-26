@@ -1382,3 +1382,76 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .finance-cost-coverage { font-size: 13px; line-height: 1.5; margin: 12px 0 0; }
 .finance-cost-actions { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 4px; }
 .finance-cost-actions button { min-height: 44px; margin: 0; }
+
+/* Keep the primary paths short at mobile sizes without compressing the font. */
+.compact-stack { display: grid; gap: 8px; }
+#view-overview.view.active, #view-diary.view.active, #view-districts.view.active,
+#view-profile.view.active, #view-gamification.view.active, #view-diary .finance-panel { gap: 8px; }
+#view-overview .location, .compact-quick-actions button, .compact-more { min-height: 44px; }
+#view-overview #my-shift-today, #view-diary .hero { padding: 12px; }
+#my-shift-today .line, #finance-summary .hero .line { margin-block: 8px; }
+#my-shift-today .metric, #finance-summary .hero .metric { padding-block: 6px; }
+#my-shift-today #my-shift-goal:empty { display: none; }
+#my-shift-next { margin-top: 8px; }
+.compact-quick-actions .action, .compact-quick-actions .secondary { min-width: 0; padding: 6px 9px; margin: 0; }
+.compact-quick-actions button span.icon { flex: 0 0 19px; }
+#view-overview .now-decision-card, #overview-shift-mount .active-shift-card { padding: 11px 12px; }
+#view-overview .now-decision-card h2 { margin-top: 4px; }
+#view-overview .now-decision-card .ghost { min-height: 44px; padding-block: 0; }
+#view-overview #overview-gamification { padding: 8px 12px; }
+#view-overview #overview-gamification .gamification-open-button { min-height: 44px; }
+.compact-disclosure { padding: 0 12px; }
+.compact-disclosure > summary, .compact-map-legend > summary {
+  min-height: 44px; padding-block: 11px; cursor: pointer; font-weight: 650;
+}
+.compact-disclosure > summary .micro { margin-inline-start: 5px; }
+.compact-disclosure[open] { padding-bottom: 10px; }
+.compact-disclosure > .compact-stack > * { margin: 0; }
+.compact-section-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.compact-section-head h2 { margin: 0; font-size: 16px; }
+.compact-section-head .text-button { margin: 0; min-height: 44px; }
+.compact-history { padding: 6px 12px 10px; }
+.compact-history-links { display: flex; gap: 8px; }
+.compact-preview-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center;
+  gap: 8px; padding: 8px 0; font-size: 13px;
+}
+.compact-preview-row + .compact-preview-row { border-top: 1px solid var(--line); }
+.compact-preview-row > span { min-width: 0; overflow-wrap: anywhere; }
+.compact-preview-row > small { color: var(--muted); }
+#finance-trends > .list { margin-top: 8px; }
+.finance-tabs button, .period-switch button, .reference-map-tabs button, .horizon-switch button,
+#map-manual-district, .reference-location-button, #view-districts .list .item,
+#screenshot-orders-list .order-row { min-height: 44px; }
+#view-districts > :is(.map-card, .location-context, #map-filters, .action, .list) { order: 0; }
+#view-districts #forecast-chip { display: inline-block; margin: 0 0 6px; }
+#view-districts .map-card:has(#forecast-chip:not([hidden])) #map-report-count { top: 38px; }
+#map-filters .forecast-controls { margin-bottom: 6px; }
+#map-filters .map-tools-row { flex-wrap: wrap; gap: 5px 8px; }
+#coefficient-map { height: clamp(300px, 53vh, 430px); height: clamp(300px, 53dvh, 430px); }
+.compact-map-legend summary { color: var(--muted); font-size: 13px; }
+.compact-profile-group h2 { font-size: 14px; color: var(--muted); margin: 2px 0 5px; }
+.compact-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; gap: 0; }
+.compact-menu > .item {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px; padding: 9px 7px;
+  min-width: 0; min-height: 60px; text-align: left; align-items: center; border: 0; border-radius: 0;
+}
+.compact-menu > .item:nth-child(even) { border-left: 1px solid var(--line); }
+.compact-menu > .item:nth-child(n+3) { border-top: 1px solid var(--line); }
+.compact-menu .itemicon { width: 27px; height: 27px; }
+.compact-menu .item b { overflow-wrap: anywhere; font-size: 13px; }
+.compact-menu .item .micro { display: none; }
+.compact-menu .item > .icon:last-child { display: none; }
+#progress-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; }
+#progress-tabs button { min-height: 44px; padding: 5px 2px; }
+#progress-tabs button[aria-pressed="true"] { border-color: #fbb47a; background: #513420; color: #fff0de; }
+#progress-tabs button:focus-visible, .compact-disclosure > summary:focus-visible {
+  outline: 2px solid #ffc683; outline-offset: 2px;
+}
+#view-gamification .journey-hub, #view-gamification .rewards-hub { margin: 0; }
+#view-gamification .journey-hero { padding: 13px 15px; }
+#view-gamification .journey-level { margin-top: 9px; }
+#view-gamification .journey-card { padding-block: 4px; }
+#view-gamification .journey-card[open] { padding-bottom: 9px; }
+#journey-frames { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#journey-frames .journey-card h4 { margin-top: 5px; }

@@ -3001,6 +3001,32 @@
     return `${prefix}${Math.round(abs)}`;
   }
 
+  function renderFinancePreview(shifts) {
+    const container = $("finance-preview");
+    container.replaceChildren();
+    if (!shifts.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-note";
+      empty.textContent = "Записей за этот период пока нет.";
+      container.append(empty);
+      return;
+    }
+    for (const shift of shifts.slice(0, 3)) {
+      const row = document.createElement("div");
+      row.className = "compact-preview-row";
+      const title = document.createElement("span");
+      title.textContent = shift.source === "screenshot_orders" ? "Заказы за день" : shift.district || "Смена";
+      const day = document.createElement("small");
+      day.textContent = formatDate(shift.work_date || shift.started_at || shift.timestamp);
+      const value = document.createElement("strong");
+      const amount = shift.gross_income + shift.tips;
+      value.textContent = orderCurrency.format(amount);
+      value.setAttribute("aria-label", "Выручка " + value.textContent);
+      row.append(title, day, value);
+      container.append(row);
+    }
+  }
+
   function renderShifts(container, shifts, emptyMessage, editable = false) {
     container.replaceChildren();
     if (!shifts.length) {
@@ -3364,8 +3390,18 @@
     }
   }
 
+  function renderProgressTabs() {
+    $("journey-hub").hidden = !["missions", "collection"].includes(journeyTab);
+    $("progress-rewards").hidden = journeyTab !== "rewards";
+    $("progress-levels").hidden = journeyTab !== "levels";
+    $("progress-tabs").querySelectorAll("[data-journey-tab]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.journeyTab === journeyTab));
+    });
+  }
+
   function renderJourney() {
     if (!$("journey-hub")) return;
+    renderProgressTabs();
     renderRewardProfile();
     const state = journeyState;
     $("journey-body").hidden = $("journey-level").hidden = $("journey-overview").hidden = !state;
@@ -3381,7 +3417,8 @@
     journeyNearest = actionable.find((item) => item.id === state.selected_id)
       || actionable.find((item) => item.state === "ready")
       || actionable.reduce((best, item) => !best || item.progress / item.target > best.progress / best.target ? item : best, null);
-    $("journey-nearest").hidden = !journeyNearest;
+    $("journey-nearest").hidden = !journeyNearest || journeyTab !== "missions";
+    $("journey-week").hidden = journeyTab !== "missions";
     $("journey-overview").textContent = journeyNearest ? "Цель · " + journeyNearest.title : "Коллекция · " + active + " знаков";
     if (journeyNearest) {
       $("journey-nearest-title").textContent = (journeyNearest.id === state.selected_id ? "Моя цель · " : "Ближайшая цель · ") + journeyNearest.title;
@@ -3394,9 +3431,11 @@
         + ". Учтено дней: " + state.weekly.days + ". Неделя по Москве.";
     $("journey-missions").hidden = journeyTab !== "missions";
     $("journey-collection").hidden = journeyTab !== "collection";
-    $("journey-hub").querySelectorAll("[data-journey-tab]").forEach((button) => {
-      button.setAttribute("aria-pressed", String(button.dataset.journeyTab === journeyTab));
-    });
+    if (journeyTab === "collection") {
+      renderJourneyCollection(state);
+      return;
+    }
+    if (journeyTab !== "missions") return;
     const chapterButtons = $("journey-chapters");
     chapterButtons.replaceChildren();
     for (const [chapter, [label, full, symbol]] of Object.entries(journeyChapters)) {
@@ -3411,8 +3450,7 @@
       button.append(icon, journeyElement("span", label), journeyElement("small", completed + "/" + chapterStates.length));
       chapterButtons.append(button);
     }
-    if (journeyTab === "missions") renderJourneyMissions(state);
-    else renderJourneyCollection(state);
+    renderJourneyMissions(state);
   }
 
   async function loadJourney() {
@@ -3482,9 +3520,13 @@
   }
 
   $("journey-status").tabIndex = -1;
-  $("journey-hub").addEventListener("click", (event) => {
+  $("progress-tabs").addEventListener("click", (event) => {
     const tab = event.target.closest("[data-journey-tab]");
-    if (tab) { journeyTab = tab.dataset.journeyTab; renderJourney(); return; }
+    if (!tab) return;
+    journeyTab = tab.dataset.journeyTab;
+    renderJourney();
+  });
+  $("journey-hub").addEventListener("click", (event) => {
     const button = event.target.closest("[data-journey-action]");
     if (!button) return;
     const { journeyAction: action, journeyId: id } = button.dataset;
@@ -3845,6 +3887,8 @@
     return profile;
   }
 
+  const orderHistoryLimits = new Map();
+
   async function loadScreenshotOrders() {
     const request = ++ordersRequest;
     const container = $("screenshot-orders-list");
@@ -3875,7 +3919,7 @@
         container.appendChild(empty);
         return;
       }
-      orders.forEach((order) => {
+      function makeOrderRow(order) {
         const row = document.createElement("button");
         row.type = "button";
         row.className = "shift-row order-row";
@@ -3908,8 +3952,31 @@
         money.append(net);
         row.append(info, money);
         row.addEventListener("click", () => showOrderDetail(order).catch(showError));
-        container.appendChild(row);
-      });
+        return row;
+      }
+      const key = workType + ":" + selectedPeriod;
+      const size = 12;
+      let shown = Math.min(orders.length, orderHistoryLimits.get(key) || size);
+      container.append(...orders.slice(0, shown).map(makeOrderRow));
+      if (shown < orders.length) {
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "text-button compact-more";
+        function labelMore() {
+          more.textContent = "Показать ещё · " + shown + " из " + orders.length;
+        }
+        labelMore();
+        more.addEventListener("click", () => {
+          const next = orders.slice(shown, shown + size).map(makeOrderRow);
+          more.before(...next);
+          shown += next.length;
+          orderHistoryLimits.set(key, shown);
+          if (shown === orders.length) more.remove();
+          else labelMore();
+          next[0]?.focus();
+        });
+        container.append(more);
+      }
     } catch (error) {
       if (request !== ordersRequest) return;
       container.replaceChildren();
@@ -5182,12 +5249,18 @@
   $("finance-retry").addEventListener("click", () => loadDashboard().catch(showError));
   $("finance-cost-actions").addEventListener("click", (event) => {
     const button = event.target.closest("[data-cost-tab]");
-    if (!button) return;
-    financeTab = button.dataset.costTab;
+    if (button) openFinanceTab(button.dataset.costTab);
+  });
+  document.querySelectorAll("[data-finance-jump]").forEach((button) => {
+    button.addEventListener("click", () => openFinanceTab(button.dataset.financeJump));
+  });
+
+  function openFinanceTab(tab) {
+    financeTab = tab;
     renderFinanceTab();
     if (financeTab === "orders") loadScreenshotOrders();
-    $("finance-tabs").querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
-  });
+    $("finance-tabs").querySelector('[aria-pressed="true"]')?.focus();
+  }
 
   const plannerEndpoint = "/api/courier/shift-planner";
   const plannerHour = (hour) => String(hour).padStart(2, "0") + ":00";
@@ -5608,6 +5681,7 @@
       $("finance-cost-coverage").textContent = "Обновляем финансы…";
       $("finance-cost-actions").hidden = true;
       $("finance-chart").replaceChildren();
+      $("finance-preview").replaceChildren();
       $("recent-shifts").replaceChildren();
       $("shift-history").replaceChildren();
     }
@@ -5704,6 +5778,7 @@
     renderCourierOcrObservations("courier-ocr-observations", data.courier_order_demand);
     renderCourierOcrObservations("courier-ocr-order-stats", data.courier_order_demand);
     renderRecommendations(data.forecast);
+    renderFinancePreview(data.summary.recent_shifts);
     renderShifts($("recent-shifts"), data.summary.recent_shifts, "За этот период смен ещё нет. Добавь первую в разделе «Смена».", true);
     renderShifts(
       $("shift-history"),
