@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 os.environ.setdefault("BOT_TOKEN", "test-bot-token")
 
 import config
+import courier_bonus
 import subscriptions
 import screenshot_orders
 from aiohttp import web
@@ -102,13 +103,38 @@ class ScreenshotOrderParserTests(unittest.TestCase):
         self.assertEqual(parsed["started_at"], "2026-12-19 10:15:00")
         self.assertEqual(parsed["completed_at"], "2026-12-19 10:45:00")
 
+    def test_address_labels_never_generate_pickup_or_persist_raw_ocr(self):
+        for text in (
+            "Откуда: TEST-PRIVATE-PICKUP\nКуда: TEST-RECIPIENT",
+            "Куда\nTEST-RECIPIENT\nОткуда\nTEST-PRIVATE-PICKUP",
+            "Откуда\nКуда: TEST-RECIPIENT",
+            "TEST-PRIVATE-PICKUP\nTEST-RECIPIENT",
+        ):
+            with self.subTest(text=text):
+                parsed = screenshot_orders.parse_order_text(text + "\nОплата за заказ: 300 ₽")
+                self.assertEqual(parsed["gross_payment_amount_kopeks"], 30000)
+                self.assertFalse({"origin_address", "destination_address", "ocr_text"} & parsed.keys())
+                observation = courier_bonus.snapshot([text], parsed)
+                self.assertIsNone(observation["district"])
+                self.assertIsNone(observation["district_source"])
+                self.assertNotIn("TEST-", json.dumps(observation))
+
+    def test_ocr_processing_error_never_returns_exception_text(self):
+        with patch.object(screenshot_orders, "pytesseract", object()), patch.object(
+            screenshot_orders, "prepare_image", side_effect=ValueError("TEST-PRIVATE-RECIPIENT")
+        ):
+            result = screenshot_orders.run_ocr(b"synthetic")
+        self.assertFalse(result["available"])
+        self.assertEqual(result["text"], "")
+        self.assertNotIn("TEST-", json.dumps(result))
+
     def test_parses_real_first_screenshot_layout(self):
         parsed = screenshot_orders.parse_order_text(
             """
             Откуда
-            проспект Вернадского, 6
+            TEST-PRIVATE-PICKUP, 6
             Куда
-            улица Строителей, 13к2
+            TEST-PRIVATE-RECIPIENT, 13к2
             Платная доставка
             119,00 ₽
             Оплата за заказ
@@ -125,8 +151,7 @@ class ScreenshotOrderParserTests(unittest.TestCase):
             Завершён
             """
         )
-        self.assertEqual(parsed["origin_address"], "проспект Вернадского, 6")
-        self.assertEqual(parsed["destination_address"], "улица Строителей, 13к2")
+        self.assertFalse({"origin_address", "destination_address", "ocr_text"} & parsed.keys())
         self.assertEqual(parsed["paid_delivery_kopeks"], 11900)
         self.assertEqual(parsed["gross_payment_amount_kopeks"], 11100)
         self.assertEqual(parsed["base_cost_kopeks"], 9250)
@@ -249,7 +274,7 @@ class ScreenshotOrderParserTests(unittest.TestCase):
             screenshot_orders.merge_order_parses([top, bottom]),
             "bronze",
         )
-        self.assertEqual(merged["origin_address"], "улица Ленина, 10")
+        self.assertFalse({"origin_address", "destination_address", "ocr_text"} & merged.keys())
         self.assertEqual(merged["external_order_number"], "TEST-100")
         self.assertEqual(merged["gross_payment_amount_kopeks"], 11100)
         self.assertEqual(merged["base_level_bonus_amount_kopeks"], 925)
@@ -1071,8 +1096,17 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         parsed = screenshot_orders.parse_order_text(
             "Статус: Завершён\nОплата за заказ: 1000 ₽\nРасстояние: 10 км"
         )
-        parsed.update(origin_address="TEST-HOUSE", ocr_text="TEST-PHONE", external_order_number="TEST-ORDER")
+        parsed.update(origin_address="TEST-HOUSE", destination_address="TEST-RECIPIENT",
+                      ocr_text="TEST-PHONE", external_order_number="TEST-ORDER")
+        parsed["field_confidence"]["TEST-RECIPIENT"] = 0.9
+        parsed["courier_demand"] = dict(courier_bonus.snapshot([], parsed), district="Арбат",
+                                        destination_address="TEST-RECIPIENT")
         candidate = database.create_work_order_candidate(123456, "courier", "1"*64, parsed, 800)
+        with sqlite3.connect(config.DB_PATH) as conn:
+            raw = conn.execute("SELECT parsed_data FROM work_order_candidates WHERE id=?",
+                               (candidate["candidate_id"],)).fetchone()[0]
+        self.assertNotIn("TEST-", raw)
+        self.assertIsNone(json.loads(raw)["courier_demand"]["district"])
         results = await asyncio.gather(*(
             asyncio.to_thread(database.confirm_work_order_candidate, candidate["candidate_id"], 123456)
             for _ in range(5)
@@ -1217,8 +1251,8 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
         def recognize(data):
             caption = {
-                b"earnings": f"Яндекс Про\nСтатус: Завершён\nОплата за заказ: 540 ₽\nЗавершение: {observed}",
-                b"bonus": "+25%\nРасстояние: 4 км",
+                b"earnings": f"Яндекс Про\nСтатус: Завершён\nОплата за заказ: 540 ₽\nЗавершение: {observed}\nОткуда: TEST-PRIVATE-PICKUP",
+                b"bonus": "+25%\nРасстояние: 4 км\nКуда: TEST-DELIVERY-RECIPIENT",
             }[data]
             if os.getenv("MOVENTA_TEST_REAL_OCR") == "1":
                 from PIL import Image, ImageDraw, ImageFont
@@ -1283,8 +1317,14 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             draft_path = f"/api/order-candidates/{candidate_id}"
             await upload("allowed", 7)
             with closing(sqlite3.connect(config.DB_PATH)) as conn:
-                self.assertEqual(conn.execute("SELECT count(*) FROM work_order_candidates").fetchone()[0], 1)
+                stored_drafts = conn.execute("SELECT parsed_data FROM work_order_candidates").fetchall()
+                self.assertEqual(len(stored_drafts), 1)
+                self.assertNotIn("TEST-PRIVATE-PICKUP", stored_drafts[0][0])
+                self.assertNotIn("TEST-DELIVERY-RECIPIENT", stored_drafts[0][0])
             draft = await (await self.client.get(draft_path, headers=headers)).json()
+            self.assertNotIn("TEST-PRIVATE-PICKUP", json.dumps(draft))
+            self.assertNotIn("TEST-DELIVERY-RECIPIENT", json.dumps(draft))
+            self.assertIsNone(draft["courier_demand"]["district"])
             self.assertEqual(draft["courier_demand"]["ocr_ambiguous_percent"], 25)
             self.assertIsNone(draft["courier_demand"]["demand_pp"])
             self.assertEqual((await self.client.get(draft_path, headers=foreign)).status, 403)
@@ -1293,7 +1333,8 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                        "completed_at": observed, "distance_km": 4,
                        "demand_context": {"district": district, "format": "combined",
                                           "program": "moscow_rating", "order_level": "bronze"}, "revision": draft["revision"]}
-            for bad in ({"base_override": -1}, {"district": "Unknown"}, {"demand_pp": 100},
+            for bad in ({"base_override": -1}, {"district": "TEST-RECIPIENT"},
+                        {"destination_address": "TEST-RECIPIENT"}, {"demand_pp": 100},
                         {"order_level": []}, {"program": "unknown"}, {"format": "guess"}):
                 rejected = await self.client.patch(draft_path, headers=headers,
                                                    json={**details, "demand_context": bad})
@@ -1308,6 +1349,18 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             profile = database.get_driver_profile(123456, "courier")
             database.save_driver_profile(123456, {**profile, "base_bonus_level": "platinum"})
             self.assertEqual(database.get_courier_ocr_demand(123456, now)[0]["median_pp"], 15)
+            self.assertEqual(saved["courier_demand"]["district_source"], "manual_pickup")
+            legacy = dict(saved["courier_demand"], destination_address="TEST-RECIPIENT")
+            legacy.pop("district_source")
+            with sqlite3.connect(config.DB_PATH) as conn:
+                conn.execute("UPDATE work_orders SET courier_demand=? WHERE id=?", (json.dumps(legacy), saved["id"]))
+            self.assertEqual(database.get_courier_ocr_demand(123456, now), [])
+            exposed = (await (await self.client.get(f"/api/orders/{saved['id']}", headers=headers)).json())["order"]
+            self.assertIsNone(exposed["courier_demand"]["district"])
+            self.assertNotIn("TEST-RECIPIENT", json.dumps(exposed))
+            with sqlite3.connect(config.DB_PATH) as conn:
+                conn.execute("UPDATE work_orders SET courier_demand=? WHERE id=?",
+                             (json.dumps(saved["courier_demand"]), saved["id"]))
             self.assertEqual(database.get_courier_ocr_demand(654321, now), [])
             self.assertEqual(database.get_courier_ocr_demand(123456, now + timedelta(hours=73)), [])
             dashboard = await self.client.get("/api/dashboard?work_type=courier", headers=headers)

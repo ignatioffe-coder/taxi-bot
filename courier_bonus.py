@@ -3,6 +3,8 @@
 from datetime import date
 import re
 
+import config
+
 from screenshot_orders import BASE_LEVELS
 
 # Yandex Pro Moscow courier rating programme, excluding Ultima, on planned and free slots.
@@ -16,11 +18,55 @@ _COMBINED = re.compile(r"(?:доплат\w*|надбав\w*)\s+за\s+урове
 _BASE = re.compile(r"базов\w*\s+(?:доплат\w*|надбав\w*)|(?:доплат\w*|надбав\w*)\s+за\s+уровень")
 _OTHER = re.compile(r"базов|уровн|бронз|серебр|золот|платин|проч|друг|персональн")
 _AMBIGUOUS = re.compile(r"доплат|надбав|бонус")
+OCR_KINDS = ("total", "demand", "ambiguous", "base")
+PICKUP_SOURCE = "manual_pickup"
+STATUSES = ("valid", "unknown_source", "conflicting_ocr", "unknown_format", "unknown_bonus",
+            "unknown_date", "unknown_base", "unknown_program", "below_base")
+
+
+def _number(value):
+    return value if type(value) in (int, float) and -1000 <= value <= 1000 else None
+
+
+def safe_observation(value):
+    """Normalize data at storage, history, export and forecast boundaries."""
+    if not isinstance(value, dict) or value.get("rules_version") != 2:
+        return None
+    safe = {"rules_version": 2}
+    for field, allowed in (
+        ("source", ("yandex_pro",)), ("ocr_source", ("yandex_pro",)),
+        ("program", PROGRAMS), ("format", FORMATS), ("order_level", tuple(BASE_LEVELS)),
+        ("status", STATUSES), ("base_source", ("manual", "ocr", "program")),
+        ("district_source", (PICKUP_SOURCE,)),
+    ):
+        item = value.get(field)
+        safe[field] = item if item in allowed else None
+    district = value.get("district")
+    if (safe["district_source"] != PICKUP_SOURCE or not isinstance(district, str)
+            or district not in config.MOSCOW_DISTRICTS):
+        district = None
+        safe["district_source"] = None
+    safe["district"] = district
+    for field in ("ocr_ultima", "ocr_conflict"):
+        safe[field] = value.get(field) is True
+    for field in ("base_override", "base_percent", "demand_pp"):
+        safe[field] = _number(value.get(field))
+    for kind in OCR_KINDS:
+        safe[f"ocr_{kind}_percent"] = _number(value.get(f"ocr_{kind}_percent"))
+        candidates = value.get(f"ocr_{kind}_candidates")
+        safe[f"ocr_{kind}_candidates"] = ([n for item in candidates if (n := _number(item)) is not None]
+                                          if isinstance(candidates, list) else [])
+    try:
+        safe["order_date"] = date.fromisoformat(value.get("order_date")).isoformat()
+    except (TypeError, ValueError):
+        safe["order_date"] = None
+    return safe
+
 
 
 def snapshot(ocr_texts, parsed):
     """Capture numeric OCR evidence while keeping unlabelled percentages unclassified."""
-    percents = {kind: set() for kind in ("total", "demand", "ambiguous", "base")}
+    percents = {kind: set() for kind in OCR_KINDS}
     for text in ocr_texts:
         for line in text.lower().splitlines():
             matches = _PERCENT.findall(line)
@@ -53,7 +99,10 @@ def recalculate(value, details):
     # Previously confirmed observations remain as recorded.
     if value.get("rules_version") != 2:
         return value
-    value = {**value, **details.get("demand_context", {})}
+    context = details.get("demand_context", {})
+    value = {**safe_observation(value), **context}
+    if "district" in context:
+        value["district_source"] = PICKUP_SOURCE if context["district"] else None
     stamp = details.get("completed_at") or details.get("started_at") or details.get("entered_work_date")
     day = date.fromisoformat(stamp[:10]) if stamp else None
     total, demand = value["ocr_total_percent"], value["ocr_demand_percent"]
@@ -98,4 +147,4 @@ def recalculate(value, details):
         status = "valid"
         value["demand_pp"] = round(total - base, 2)
     value["status"] = status
-    return value
+    return safe_observation(value)

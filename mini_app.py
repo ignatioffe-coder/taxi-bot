@@ -1193,6 +1193,8 @@ def _reviewed_order_matches(payload: dict) -> tuple[int, ...]:
 
 
 def _order_details(payload: dict, *, require_date: bool = False) -> dict:
+    if {"origin_address", "destination_address", "recipient_address", "ocr_text"} & payload.keys():
+        raise web.HTTPBadRequest(text="Use only the pickup district, without addresses or OCR text")
     details = {key: payload.get(key) for key in database.ORDER_EDIT_FIELDS}
     for key, minimum in (("gross_payment_amount_kopeks", 1), ("cash_cost_kopeks", 0)):
         value = details[key]

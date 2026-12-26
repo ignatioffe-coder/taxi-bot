@@ -137,8 +137,8 @@ def run_ocr(image_bytes: bytes) -> dict[str, Any]:
             "confidence": round(max(0.0, min(1.0, average_confidence)), 3),
             "error": "",
         }
-    except Exception as exc:
-        return {"available": False, "text": "", "error": str(exc)}
+    except Exception:
+        return {"available": False, "text": "", "error": "OCR processing failed"}
 
 
 def _to_kopeks(value: str) -> int | None:
@@ -201,26 +201,6 @@ def _labeled_money(text: str, patterns: tuple[str, ...]) -> tuple[int | None, fl
                             amount = _to_kopeks(raw_amount)
                         if amount is not None:
                             return amount, 0.76
-    return None, 0.0
-
-
-def _extract_address(text: str, labels: tuple[str, ...]) -> tuple[str | None, float]:
-    lines = text.splitlines()
-    for index, line in enumerate(lines):
-        lowered = line.lower()
-        if any(re.search(label, lowered, re.IGNORECASE) for label in labels):
-            candidate = re.sub(
-                r"(?i)^(?:адрес\s+(?:отправления|назначения)|откуда|куда|отправление|назначение)\s*[:\-]?\s*",
-                "",
-                line,
-                count=1,
-            ).strip()
-            if len(candidate) >= 4:
-                return candidate, 0.86
-            if index + 1 < len(lines):
-                candidate = lines[index + 1].strip()
-                if len(candidate) >= 4:
-                    return candidate, 0.78
     return None, 0.0
 
 
@@ -362,15 +342,6 @@ def parse_order_text(text: str) -> dict[str, Any]:
     if weight_kg is None:
         weight_kg = _labeled_decimal(text, r"(?:вес|масса)")
 
-    origin_address, origin_confidence = _extract_address(
-        text,
-        (r"^адрес\s*отправления", r"^откуда(?:\s*[:\-]?)?$", r"^отправление"),
-    )
-    destination_address, destination_confidence = _extract_address(
-        text,
-        (r"^адрес\s*назначения", r"^куда(?:\s*[:\-]?)?$", r"^назначение"),
-    )
-
     order_number_match = ORDER_NUMBER_PATTERN.search(text)
     order_number = order_number_match.group(1) if order_number_match else None
 
@@ -441,8 +412,6 @@ def parse_order_text(text: str) -> dict[str, Any]:
         "unidentified_bonus_amount_kopeks": 0.76 if unidentified_bonus_amount is not None else 0.0,
         "distance": 0.95 if distance_km is not None else 0.0,
         "weight": 0.95 if weight_kg is not None else 0.0,
-        "origin_address": round(origin_confidence, 3),
-        "destination_address": round(destination_confidence, 3),
         "order_number": 0.92 if order_number else 0.0,
         "status": round(status_confidence, 3),
         "started_at": 0.92 if started_at else 0.0,
@@ -456,8 +425,6 @@ def parse_order_text(text: str) -> dict[str, Any]:
         "external_order_number": order_number,
         "aggregator": "yandex_pro" if re.search(r"\bяндекс\s*про\b", lowered) else None,
         "status": status,
-        "origin_address": origin_address,
-        "destination_address": destination_address,
         "distance_km": distance_km,
         "weight_kg": weight_kg,
         "started_at": started_at,
@@ -476,7 +443,6 @@ def parse_order_text(text: str) -> dict[str, Any]:
         "user_level_at_order": user_level_at_order,
         "confidence": round(key_confidence, 3),
         "field_confidence": confidences,
-        "ocr_text": text,
     }
 
 
@@ -556,8 +522,6 @@ def merge_order_parses(parsed_orders: list[dict[str, Any]]) -> dict[str, Any]:
     fields = (
         "external_order_number",
         "status",
-        "origin_address",
-        "destination_address",
         "aggregator",
         "distance_km",
         "weight_kg",
@@ -582,8 +546,8 @@ def merge_order_parses(parsed_orders: list[dict[str, Any]]) -> dict[str, Any]:
         "distance_km": "distance",
         "weight_kg": "weight",
     }
-    merged = dict(parsed_orders[0])
-    merged_confidence = dict(merged.get("field_confidence", {}))
+    merged = {}
+    merged_confidence = {}
     conflicts = []
 
     for field in fields:
@@ -623,9 +587,6 @@ def merge_order_parses(parsed_orders: list[dict[str, Any]]) -> dict[str, Any]:
             merged.get("unidentified_bonus_amount_kopeks"),
         )
         if amount is not None
-    )
-    merged["ocr_text"] = "\n\n".join(
-        item.get("ocr_text", "") for item in parsed_orders if item.get("ocr_text")
     )
     merged["confidence"] = float(merged_confidence.get("gross_payment", 0))
     if conflicts:

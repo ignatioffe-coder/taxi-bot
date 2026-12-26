@@ -4476,6 +4476,54 @@ def get_user_stats(user_id: int) -> Dict:
     return dict(row) if row else {}
 
 
+OCR_NUMERIC_FIELDS = (
+    "distance_km", "weight_kg", "gross_payment_amount_kopeks", "base_cost_kopeks",
+    "paid_delivery_kopeks", "base_level_bonus_percent", "base_level_bonus_amount_kopeks",
+    "high_demand_bonus_percent", "high_demand_bonus_amount_kopeks",
+    "other_bonus_amount_kopeks", "unidentified_bonus_amount_kopeks",
+    "unidentified_bonus_percent", "total_bonus_amount_kopeks", "cash_cost_kopeks", "confidence",
+)
+
+
+def _ocr_json_object(raw):
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _ocr_confidence(value):
+    allowed = (*OCR_NUMERIC_FIELDS, "gross_payment", "base_cost", "paid_delivery",
+               "distance", "weight", "status", "started_at", "completed_at")
+    if not isinstance(value, dict):
+        return {}
+    return {key: item for key, item in value.items() if key in allowed
+            and type(item) in (int, float) and 0 <= item <= 1}
+
+
+def _safe_ocr_candidate(data):
+    result = {key: value for key in OCR_NUMERIC_FIELDS if key in data
+              and ((value := data[key]) is None or (type(value) in (int, float) and 0 <= value <= 10**12))}
+    for key, form in (("started_at", "%Y-%m-%d %H:%M:%S"), ("completed_at", "%Y-%m-%d %H:%M:%S"),
+                      ("entered_work_date", "%Y-%m-%d")):
+        try:
+            result[key] = datetime.strptime(data.get(key), form).strftime(form)
+        except (TypeError, ValueError):
+            result[key] = None
+    if data.get("status") in ("completed", "cancelled"):
+        result["status"] = data["status"]
+    if data.get("user_level_at_order") in tuple(courier_bonus.BASE_LEVELS):
+        result["user_level_at_order"] = data["user_level_at_order"]
+    result["field_confidence"] = _ocr_confidence(data.get("field_confidence"))
+    result["courier_demand"] = courier_bonus.safe_observation(data.get("courier_demand"))
+    identity = data.get("order_identity")
+    if (isinstance(identity, str) and len(identity) == 64
+            and all(char in "0123456789abcdef" for char in identity)):
+        result["order_identity"] = identity
+    return result
+
+
 def create_work_order_candidate(
     user_id: int,
     work_type: str,
@@ -4489,18 +4537,12 @@ def create_work_order_candidate(
     expires_at = (now + timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
     now_text = now.strftime("%Y-%m-%d %H:%M:%S")
     uploaded_at = created_at or now_text
-    fields = {
-        "status", "distance_km", "weight_kg", "started_at", "completed_at",
-        "gross_payment_amount_kopeks", "base_cost_kopeks", "paid_delivery_kopeks",
-        "base_level_bonus_percent", "base_level_bonus_amount_kopeks",
-        "high_demand_bonus_percent", "high_demand_bonus_amount_kopeks",
-        "other_bonus_amount_kopeks", "unidentified_bonus_amount_kopeks",
-        "unidentified_bonus_percent", "total_bonus_amount_kopeks", "user_level_at_order",
-        "confidence", "field_confidence", "courier_demand",
-    }
     order_number = parsed_data.get("external_order_number")
     aggregator = parsed_data.get("aggregator")
-    parsed_data = {name: value for name, value in parsed_data.items() if name in fields}
+    parsed_data = _safe_ocr_candidate(parsed_data)
+    parsed_data.pop("order_identity", None)
+    if observation := parsed_data["courier_demand"]:
+        observation.update(district=None, district_source=None)
     if config.OCR_ORDER_ID_KEY and order_number and aggregator == "yandex_pro":
         key = json.dumps([user_id, work_type, aggregator, order_number.casefold()])
         parsed_data["order_identity"] = hmac.new(
@@ -4670,7 +4712,7 @@ def _order_history(conn, before, after, action):
     def snapshot(row):
         values = {key: row[key] for key in ORDER_HISTORY_FIELDS}
         if values["courier_demand"]:
-            values["courier_demand"] = json.loads(values["courier_demand"])
+            values["courier_demand"] = courier_bonus.safe_observation(_ocr_json_object(values["courier_demand"]))
         return json.dumps(values, ensure_ascii=False)
     conn.execute(
         """INSERT INTO work_order_history
@@ -4689,8 +4731,18 @@ def list_order_history(user_id, order_id):
                FROM work_order_history WHERE user_id = ? AND order_id = ?
                ORDER BY revision DESC""", (user_id, order_id),
         ).fetchall()
-    return [{**dict(row), "before_data": json.loads(row["before_data"]),
-             "after_data": json.loads(row["after_data"])} for row in rows]
+    return [_public_order_history(row) for row in rows]
+
+
+def _public_order_history(row):
+    result = dict(row)
+    for key in ("before_data", "after_data"):
+        data = _ocr_json_object(result[key])
+        snapshot = {field: data[field] for field in ORDER_HISTORY_FIELDS if field in data}
+        if "courier_demand" in snapshot:
+            snapshot["courier_demand"] = courier_bonus.safe_observation(snapshot["courier_demand"])
+        result[key] = snapshot
+    return result
 
 
 def revise_work_order(user_id, order_id, expected_revision, details, reviewed_matches=()):
@@ -4723,7 +4775,7 @@ def revise_work_order(user_id, order_id, expected_revision, details, reviewed_ma
             work_date = _order_work_date(details, row["registered_at"])
             demand = row["courier_demand"]
             if demand:
-                demand = json.dumps(courier_bonus.recalculate(json.loads(demand), details), ensure_ascii=False)
+                demand = json.dumps(courier_bonus.recalculate(courier_bonus.safe_observation(_ocr_json_object(demand)) or {}, details), ensure_ascii=False)
             if demand == row["courier_demand"] and all(row[key] == details[key] for key in ORDER_EDIT_FIELDS):
                 return {"saved": True, "order": _public_work_order(row)}
             identity_fields = ("gross_payment_amount_kopeks", "started_at", "completed_at",
@@ -4796,7 +4848,7 @@ def order_candidate_for_review(user_id, candidate_id):
     candidate = get_work_order_candidate(candidate_id, user_id)
     if candidate is None:
         return None
-    parsed = json.loads(candidate["parsed_data"])
+    parsed = _safe_ocr_candidate(_ocr_json_object(candidate["parsed_data"]))
     return {"id": candidate_id, "work_type": candidate["work_type"], "revision": candidate["revision"],
             "work_date": _order_work_date(parsed, candidate["created_at"]),
             "courier_demand": parsed.get("courier_demand"), **_order_edits(parsed)}
@@ -4812,7 +4864,7 @@ def update_order_candidate(user_id, candidate_id, revision, details):
         ).fetchone()
         if row is None:
             return False
-        data = json.loads(row[0])
+        data = _safe_ocr_candidate(_ocr_json_object(row[0]))
         if data.get("courier_demand"):
             data["courier_demand"] = courier_bonus.recalculate(data["courier_demand"], details)
         data.update({key: details[key] for key in ORDER_EDIT_FIELDS})
@@ -4845,7 +4897,7 @@ def _insert_confirmed_order(conn, candidate, confirmed_completed, reviewed_match
     candidate_id = candidate["id"]
     if candidate["status"] != "pending" or candidate["expires_at"] < config.moscow_time_str():
         return None, "candidate_not_found"
-    parsed = json.loads(candidate["parsed_data"])
+    parsed = _safe_ocr_candidate(_ocr_json_object(candidate["parsed_data"]))
     gross = parsed.get("gross_payment_amount_kopeks")
     if gross is None or gross <= 0:
         return None, "missing_payment"
@@ -5032,8 +5084,10 @@ def _public_work_order(row) -> dict:
                   "order_identity", "xp_pending"):
         result.pop(field, None)
     result.pop("manual_request_key", None)
-    if result.get("courier_demand"):
-        result["courier_demand"] = json.loads(result["courier_demand"])
+    result["courier_demand"] = courier_bonus.safe_observation(
+        _ocr_json_object(result.get("courier_demand")))
+    result["field_confidence"] = json.dumps(
+        _ocr_confidence(_ocr_json_object(result.get("field_confidence"))), ensure_ascii=False)
     result["work_date_source"] = (
         "entered" if result.get("entered_work_date")
         else "recognized" if result.get("started_at") or result.get("completed_at") else "upload"
@@ -7445,11 +7499,11 @@ def get_courier_ocr_demand(user_id: int, now: datetime) -> list[dict]:
         ).fetchall()
     grouped = {}
     for value, observed_at in rows:
-        data = json.loads(value)
-        district = data["district"]
-        if data["status"] != "valid" or not district or data.get("program") == "outside_moscow":
+        data = courier_bonus.safe_observation(_ocr_json_object(value))
+        if (not data or data["status"] != "valid" or not data["district"]
+                or data["demand_pp"] is None or data.get("program") == "outside_moscow"):
             continue
-        grouped.setdefault(district, []).append((data["demand_pp"], observed_at))
+        grouped.setdefault(data["district"], []).append((data["demand_pp"], observed_at))
     return [{
         "district": district, "orders": len(samples), "days": len({stamp[:10] for _, stamp in samples}),
         "median_pp": median(value for value, _ in samples), "latest_at": samples[0][1],
@@ -8011,6 +8065,13 @@ def export_user_data(user_id: int) -> Dict:
             ).fetchall()
             if key == "orders":
                 result[key] = [_public_work_order(row) for row in rows]
+            elif key == "order_history":
+                result[key] = []
+                for row in rows:
+                    event = _public_order_history(row)
+                    for field in ("before_data", "after_data"):
+                        event[field] = json.dumps(event[field], ensure_ascii=False)
+                    result[key].append(event)
             elif key == "order_candidates":
                 result[key] = [
                     {field: row[field] for field in ("id", "work_type", "status", "created_at", "expires_at")}

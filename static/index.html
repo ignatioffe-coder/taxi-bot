@@ -509,7 +509,7 @@
 <div class="field" id="order-demand-level-field"><label for="order-demand-level">Уровень в неделю заказа</label><select id="order-demand-level"><option value="">Не знаю</option><option value="bronze">Бронза · 10%</option><option value="silver">Серебро · 15%</option><option value="gold">Золото · 20%</option><option value="platinum">Платина · 25%</option></select><small>Ставки московской программы действуют с 13.11.2026 по 14.01.2027 включительно.</small></div>
 </div>
 <div class="field"><label for="order-demand-base">Известная базовая надбавка для этого заказа, %</label><input id="order-demand-base" type="number" min="0" max="100" step="any" inputmode="decimal" placeholder="Если знаешь точное значение"></div>
-<div class="field"><label for="order-demand-district">Район заказа</label><select id="order-demand-district"><option value="">Район не указан</option></select></div>
+<div class="field"><label for="order-demand-district">Район забора</label><select id="order-demand-district" aria-describedby="order-pickup-hint"><option value="">Район не указан</option></select><p class="field-hint" id="order-pickup-hint">Выбери район, где забрал заказ. Если не знаешь, оставь поле пустым. Адрес доставки не нужен.</p></div>
 <p class="muted">Укажи район и время заказа, чтобы добавить наблюдение в личную сводку спроса.</p>
 </fieldset>
 <label id="order-finished-label"><input id="order-finished" type="checkbox" required> Подтверждаю, что заказ выполнен</label>
