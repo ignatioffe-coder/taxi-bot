@@ -469,6 +469,141 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(summary["net_income"])
         self.assertIsNone(summary["chart"][-1]["net_income"])
 
+    async def test_dashboard_distinguishes_legacy_expenses_from_confirmed_zero(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers, plan_id="pro")
+
+        with patch.object(config, "get_moscow_time", return_value=datetime(2026, 12, 23, 12)), patch(
+            "external_factors.load_live_factors", return_value={},
+        ):
+            legacy_id = database.add_work_shift(
+                123456, "taxi", None, 600, 25, 80, 0, 0, 0, 2, work_date="2026-12-23",
+            )
+            # These records must not affect the selected user, role or period.
+            database.add_work_shift(654321, "taxi", None, 1000, 0, 0, 0, 0, 0, 1)
+            database.add_work_shift(123456, "courier", None, 1000, 0, 0, 0, 0, 0, 1)
+            database.add_work_shift(
+                123456, "taxi", None, 500, 0, 0, 0, 0, 0, 1, work_date="2026-12-20",
+            )
+            created = await self.client.post("/api/shifts", headers=headers, json={
+                "work_type": "taxi", "gross_income": 400, "hours_worked": 1,
+                "cash_expenses_known": True, "work_date": "2026-12-22",
+            })
+            self.assertEqual(created.status, 200)
+
+            async def fetch_summary(period="week"):
+                response = await self.client.get(
+                    f"/api/dashboard?work_type=taxi&period={period}", headers=headers,
+                )
+                self.assertEqual(response.status, 200)
+                return (await response.json())["summary"]
+
+            summary = await fetch_summary()
+            self.assertEqual((summary["gross_income"], summary["tips"]), (1000, 25))
+            self.assertIsNone(summary["net_income"])
+            self.assertIsNone(summary["total_expenses"])
+            self.assertIsNone(summary["average_per_hour"])
+            self.assertIsNone(summary["previous_period_average_per_hour"])
+            self.assertEqual(summary["weekday_efficiency"], [])
+            self.assertEqual(summary["recorded_expenses"], 80)
+            self.assertEqual(summary["expense_coverage"], {
+                "shifts": {"known": 1, "total": 2}, "orders": {"known": 0, "total": 0},
+            })
+            chart = {row["date"]: row for row in summary["chart"]}
+            self.assertEqual(chart["2026-12-23"], {"date": "2026-12-23", "net_income": None, "has_records": True})
+            self.assertEqual(chart["2026-12-22"]["net_income"], 400)
+            self.assertFalse(chart["2026-12-21"]["has_records"])
+            self.assertIsNone(summary["recent_shifts"][0]["net_income"])
+            self.assertEqual(summary["recent_shifts"][1]["net_income"], 400)
+
+            overview = await self.client.get("/api/overview/insights?work_type=taxi", headers=headers)
+            self.assertEqual((await overview.json())["today"]["net"], (await fetch_summary("day"))["net_income"])
+
+            for metric in ("net_profit", "gross_income"):
+                goal_response = await self.client.put("/api/goals", headers=headers, json={
+                    "work_type": "taxi", "period_type": "week", "metric_type": metric, "target_value": 500,
+                })
+                self.assertEqual(goal_response.status, 200)
+
+            async def goals():
+                response = await self.client.get("/api/goals?work_type=taxi", headers=headers)
+                self.assertEqual(response.status, 200)
+                return {goal["metric_type"]: goal for goal in (await response.json())["goals"]}
+
+            before_goals = await goals()
+            self.assertTrue(before_goals["net_profit"]["progress_incomplete"])
+            for key in ("current_value", "progress_percent", "remaining_value"):
+                self.assertIsNone(before_goals["net_profit"][key])
+            self.assertEqual(before_goals["gross_income"]["current_value"], 1025)
+
+            updated = await self.client.patch(f"/api/shifts/{legacy_id}", headers=headers, json={
+                "cash_expenses_known": True, "reason": "Проверены расходы",
+            })
+            self.assertEqual(updated.status, 200)
+            updated_summary = await fetch_summary()
+            self.assertEqual(updated_summary["net_income"], 945)
+            self.assertEqual(updated_summary["expense_coverage"]["shifts"], {"known": 2, "total": 2})
+            self.assertEqual(updated_summary["chart"][-1]["net_income"], 545)
+            net_goal = (await goals())["net_profit"]
+            self.assertFalse(net_goal["progress_incomplete"])
+            self.assertEqual(net_goal["current_value"], 945)
+            self.assertEqual(net_goal["progress_percent"], 100)
+
+    async def test_dashboard_counts_only_separate_orders_in_expense_coverage(self):
+        import uuid
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers, work_type="courier")
+        with patch.object(config, "get_moscow_time", return_value=datetime(2026, 12, 23, 12)):
+            async def fetch_summary():
+                response = await self.client.get(
+                    "/api/dashboard?work_type=courier&period=day", headers=headers,
+                )
+                self.assertEqual(response.status, 200)
+                return (await response.json())["summary"]
+
+            async def order(amount, cost):
+                response = await self.client.post("/api/orders/manual", headers=headers, json={
+                    "work_type": "courier", "completed": True, "request_key": str(uuid.uuid4()),
+                    "entered_work_date": "2026-12-23", "gross_payment_amount_kopeks": amount,
+                    "cash_cost_kopeks": cost,
+                })
+                self.assertEqual(response.status, 200)
+                return (await response.json())["order"]
+
+            empty = await fetch_summary()
+            self.assertEqual(empty["expense_coverage"]["orders"], {"known": 0, "total": 0})
+            separate = await order(25515, 0)
+            standalone = await fetch_summary()
+            self.assertEqual(standalone["shifts"], 0)
+            self.assertEqual(standalone["gross_income"], 255.15)
+            self.assertEqual(standalone["net_income"], 255.15)
+            self.assertEqual(standalone["expense_coverage"]["orders"], {"known": 1, "total": 1})
+            self.assertIsNone(standalone["average_per_hour"])
+
+            # Adding a shift makes the previously automatic order require reconciliation.
+            shift = await self.client.post("/api/shifts", headers=headers, json={
+                "work_type": "courier", "gross_income": 600, "fuel_cost": 50,
+                "cash_expenses_known": True, "hours_worked": 2,
+            })
+            self.assertEqual(shift.status, 200)
+            shift_id = (await shift.json())["shift_id"]
+            pending = await fetch_summary()
+            self.assertEqual(pending["gross_income"], 600)
+            self.assertEqual(pending["orders_needing_reconciliation"], 1)
+            self.assertIsNone(pending["net_income"])
+            self.assertEqual(pending["expense_coverage"]["orders"], {"known": 0, "total": 0})
+
+            included = await self.client.post(f"/api/orders/{separate['id']}/reconcile", headers=headers, json={
+                "mode": "included", "shift_id": shift_id, "revision": separate["revision"],
+            })
+            self.assertEqual(included.status, 200)
+            reconciled = await fetch_summary()
+            self.assertEqual((reconciled["gross_income"], reconciled["net_income"]), (600, 550))
+            self.assertEqual(reconciled["expense_coverage"]["orders"], {"known": 0, "total": 0})
+
     async def test_weekly_shift_comparison_uses_only_like_for_like_completed_shifts(self):
         import uuid
 
@@ -930,7 +1065,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         shift_id = database.add_work_shift(
             123456, "courier", None, 1000, 0, 200, 0, 0, 0, 2,
-            distance_km=10, orders_count=1, orders_count_known=True,
+            distance_km=10, orders_count=1, orders_count_known=True, cash_expenses_known=True,
             work_date=now.date().isoformat(),
         )
         parsed = screenshot_orders.parse_order_text(
@@ -1507,7 +1642,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         now = database.get_moscow_time()
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         shift = database.add_work_shift(123456, "taxi", None, 200, 0, 25, 0, 0, 0, 1,
-                                        orders_count=1, orders_count_known=True)
+                                        orders_count=1, orders_count_known=True, cash_expenses_known=True)
         headers = {"X-Telegram-Init-Data": self.init_data}
         created = await self.client.post("/api/orders/manual", headers=headers, json={
             "work_type": "taxi", "completed": True, "request_key": str(uuid.uuid4()),
@@ -3558,6 +3693,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             0,
             8,
             tax_cost=200,
+            cash_expenses_known=True,
         )
         self.assertGreater(shift_id, 0)
         response = await self.client.get(
@@ -5319,6 +5455,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "maintenance_cost": 500,
             "other_cost": 100,
             "hours_worked": 8,
+            "cash_expenses_known": True,
         }
         response = await self.client.post(
             "/api/shifts",
@@ -5396,11 +5533,11 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         now = database.get_moscow_time()
         database.add_work_shift(
             123456, "taxi", None, 1000, 0, 400, 0, 0, 0, 4,
-            work_date=(now.date() - timedelta(days=1)).isoformat(),
+            work_date=(now.date() - timedelta(days=1)).isoformat(), cash_expenses_known=True,
         )
         database.add_work_shift(
             123456, "taxi", None, 800, 0, 400, 0, 0, 0, 2,
-            work_date=(now.date() - timedelta(days=8)).isoformat(),
+            work_date=(now.date() - timedelta(days=8)).isoformat(), cash_expenses_known=True,
         )
 
         summary = database.get_work_summary(
@@ -5421,11 +5558,11 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         now = database.get_moscow_time()
         database.add_work_shift(
             123456, "taxi", None, 1000, 0, 0, 0, 0, 0, 4,
-            work_date=(now.date() - timedelta(days=1)).isoformat(),
+            work_date=(now.date() - timedelta(days=1)).isoformat(), cash_expenses_known=True,
         )
         database.add_work_shift(
             123456, "taxi", None, 800, 0, 0, 0, 0, 0, 0,
-            work_date=(now.date() - timedelta(days=8)).isoformat(),
+            work_date=(now.date() - timedelta(days=8)).isoformat(), cash_expenses_known=True,
         )
 
         summary = database.get_work_summary(
@@ -5551,6 +5688,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 "hours_worked": 4,
                 "orders_count": 0,
                 "orders_count_known": True,
+                "cash_expenses_known": True,
                 "started_at": shift_start,
             },
         )
@@ -5699,6 +5837,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 "hours_worked": 10,
                 "distance_km": 100,
                 "orders_count": 5,
+                "cash_expenses_known": True,
             },
         )
         self.assertEqual(response.status, 200)

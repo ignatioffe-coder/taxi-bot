@@ -4362,59 +4362,42 @@ def get_work_goals(
             start = current_time.replace(
                 day=1, hour=0, minute=0, second=0, microsecond=0
             )
-        since_text = start.strftime("%Y-%m-%d %H:%M:%S")
-        with closing(sqlite3.connect(config.DB_PATH)) as conn:
-            conn.row_factory = sqlite3.Row
-            shifts = conn.execute(
-                f"""
-                SELECT gross_income, tips, fuel_cost, commission_cost,
-                       maintenance_cost, other_cost, rental_cost,
-                       insurance_cost, tax_cost, depreciation_cost,
-                       charging_cost, connectivity_cost, orders_count,
-                       orders_count_known, source
-                FROM financial_shifts
-                WHERE user_id = ? AND work_type = ?
-                  AND {SHIFT_PERIOD_SQL} >= ?
-                """,
-                (user_id, work_type, since_text),
-            ).fetchall()
-
-        if goal["metric_type"] == "shifts":
-            current = sum(row["source"] != "screenshot_orders" for row in shifts)
-        elif goal["metric_type"] == "orders":
-            current = sum(
-                int(row["orders_count"])
-                for row in shifts
-                if int(row["orders_count_known"]) == 1
-            )
+        metric = goal["metric_type"]
+        if metric == "net_profit":
+            net_income = get_work_summary(user_id, work_type, start)["net_income"]
+            goal["progress_incomplete"] = net_income is None
+            if net_income is None:
+                goal.update(current_value=None, progress_percent=None, remaining_value=None)
+                results.append(goal)
+                continue
+            current = round(net_income)
         else:
-            current = 0
-            for row in shifts:
-                if goal["metric_type"] == "net_profit" and row["source"] == "screenshot_orders":
-                    continue
-                gross = Decimal(str(row["gross_income"])) + Decimal(str(row["tips"]))
-                expenses = sum(
-                    Decimal(str(row[field]))
-                    for field in (
-                        "fuel_cost", "commission_cost", "maintenance_cost",
-                        "other_cost", "rental_cost", "insurance_cost",
-                        "tax_cost", "depreciation_cost", "charging_cost",
-                        "connectivity_cost",
-                    )
-                )
-                net = gross - expenses
-                if goal["metric_type"] == "net_profit":
-                    current += int(net * 100)
-                else:
-                    current += int(gross * 100)
-            if goal["metric_type"] in {"net_profit", "gross_income"}:
-                current = round(current / 100)
+            with closing(sqlite3.connect(config.DB_PATH)) as conn:
+                conn.row_factory = sqlite3.Row
+                shifts = conn.execute(
+                    f"""
+                    SELECT gross_income, tips, orders_count, orders_count_known, source
+                    FROM financial_shifts
+                    WHERE user_id = ? AND work_type = ?
+                      AND {SHIFT_PERIOD_SQL} >= ?
+                    """,
+                    (user_id, work_type, start.strftime("%Y-%m-%d %H:%M:%S")),
+                ).fetchall()
 
-        if goal["metric_type"] == "net_profit":
-            financial = get_work_summary(user_id, work_type, start)
-            goal["progress_incomplete"] = financial["net_income"] is None
-            if financial["net_income"] is not None:
-                current = round(financial["net_income"])
+            if metric == "shifts":
+                current = sum(row["source"] != "screenshot_orders" for row in shifts)
+            elif metric == "orders":
+                current = sum(
+                    int(row["orders_count"])
+                    for row in shifts
+                    if int(row["orders_count_known"]) == 1
+                )
+            else:
+                gross_kopeks = sum(
+                    int((Decimal(str(row["gross_income"])) + Decimal(str(row["tips"]))) * 100)
+                    for row in shifts
+                )
+                current = round(gross_kopeks / 100)
 
         target = int(goal["target_value"])
         goal["current_value"] = max(0, current)
@@ -5695,6 +5678,8 @@ def get_overview_insights(user_id: int, work_type: str, today: date) -> Dict:
 def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     """Return period totals, a seven-day net-income chart, and recent shifts."""
     since_text = since.strftime("%Y-%m-%d %H:%M:%S")
+    cash_expenses = [field for field in SHIFT_EXPENSES if field != "depreciation_cost"]
+    net_sql = "gross_income + tips - " + " - ".join(cash_expenses)
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN")
@@ -5702,7 +5687,8 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             f"""
             SELECT SUM(source <> 'screenshot_orders') AS shifts,
                    SUM(source = 'screenshot_orders') AS order_days,
-                   SUM(cash_expenses_known = 0) AS unknown_shift_costs,
+                   COUNT(CASE WHEN source <> 'screenshot_orders' AND cash_expenses_known = 1 THEN 1 END)
+                       AS shifts_with_known_costs,
                    SUM(hours_worked <= 0) AS shifts_without_hours,
                    COALESCE(SUM(gross_income), 0) AS gross_income,
                    COALESCE(SUM(tips), 0) AS tips,
@@ -5730,7 +5716,9 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             SELECT COUNT(*) AS order_count,
                    COALESCE(SUM(gross_payment_amount_kopeks), 0) AS gross_kopeks,
                    SUM(accounting_status = 'needs_reconciliation') AS unresolved,
-                   SUM(accounting_status = 'counted' AND cash_cost_kopeks IS NULL) AS unknown_costs,
+                   COUNT(CASE WHEN accounting_status = 'counted' THEN 1 END) AS counted,
+                   COUNT(CASE WHEN accounting_status = 'counted' AND cash_cost_kopeks IS NOT NULL THEN 1 END)
+                       AS counted_with_known_costs,
                    SUM(started_at IS NULL AND completed_at IS NULL AND entered_work_date IS NULL) AS unknown_dates
             FROM financial_orders
             WHERE user_id = ? AND work_type = ?
@@ -5756,22 +5744,20 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         chart_rows = conn.execute(
             f"""
             SELECT substr({SHIFT_PERIOD_SQL}, 1, 10) AS day,
-                   CASE WHEN COALESCE(SUM(cash_expenses_known = 0), 0) = 0
+                   CASE WHEN SUM(cash_expenses_known IS NOT 1) = 0
                          AND substr({SHIFT_PERIOD_SQL}, 1, 10) NOT IN (
-                       SELECT work_date FROM financial_orders WHERE user_id = ? AND work_type = ?
-                       AND (accounting_status = 'needs_reconciliation' OR
-                            (accounting_status = 'counted' AND cash_cost_kopeks IS NULL))
-                   )
-                        THEN SUM(gross_income + tips - fuel_cost - commission_cost
-                          - maintenance_cost - other_cost - rental_cost
-                          - insurance_cost - tax_cost - charging_cost - connectivity_cost)
+                             SELECT work_date FROM financial_orders
+                             WHERE user_id = ? AND work_type = ?
+                               AND accounting_status = 'needs_reconciliation'
+                         )
+                        THEN SUM({net_sql})
                    END AS net_income
             FROM financial_shifts
             WHERE user_id = ? AND work_type = ?
-              AND {SHIFT_PERIOD_SQL} >= ?
+              AND substr({SHIFT_PERIOD_SQL}, 1, 10) BETWEEN ? AND ?
             GROUP BY substr({SHIFT_PERIOD_SQL}, 1, 10)
             """,
-            (user_id, work_type, user_id, work_type, chart_start.isoformat()),
+            (user_id, work_type, user_id, work_type, chart_start.isoformat(), today.isoformat()),
         ).fetchall()
         recent = conn.execute(
             f"""
@@ -5780,7 +5766,8 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                    tax_cost, depreciation_cost, charging_cost, connectivity_cost,
                    hours_worked, distance_km, orders_count,
                    orders_count_known, cash_expenses_known, source,
-                   timestamp, started_at, work_date
+                   timestamp, started_at, work_date,
+                   CASE WHEN cash_expenses_known = 1 THEN ROUND({net_sql}, 2) END AS net_income
             FROM financial_shifts
             WHERE user_id = ? AND work_type = ?
               AND {SHIFT_PERIOD_SQL} >= ?
@@ -5791,40 +5778,40 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         ).fetchall()
         current_time = get_moscow_time()
         period_duration = current_time - since
-        comparison_since = since - period_duration
+        comparison_since = (since - period_duration).strftime("%Y-%m-%d %H:%M:%S")
         previous_totals = conn.execute(
             f"""
-            SELECT COALESCE(SUM(gross_income + tips - fuel_cost - commission_cost
-                - maintenance_cost - other_cost - rental_cost - insurance_cost
-                - tax_cost - charging_cost - connectivity_cost), 0),
+            SELECT COALESCE(SUM({net_sql}), 0),
                 COUNT(*),
                 COALESCE(SUM(hours_worked), 0),
-                SUM(cash_expenses_known = 0 OR hours_worked <= 0)
+                SUM(cash_expenses_known IS NOT 1 OR hours_worked <= 0)
             FROM financial_shifts
             WHERE user_id = ? AND work_type = ?
               AND {SHIFT_PERIOD_SQL} >= ?
               AND {SHIFT_PERIOD_SQL} < ?
               AND source <> 'screenshot_orders'
             """,
-            (
-                user_id,
-                work_type,
-                comparison_since.strftime("%Y-%m-%d %H:%M:%S"),
-                since_text,
-            ),
+            (user_id, work_type, comparison_since, since_text),
+        ).fetchone()
+        previous_separate_orders = conn.execute(
+            """
+            SELECT 1 FROM financial_orders
+            WHERE user_id = ? AND work_type = ?
+              AND (work_date || ' 00:00:00') >= ? AND (work_date || ' 00:00:00') < ?
+              AND accounting_status <> 'included'
+            LIMIT 1
+            """,
+            (user_id, work_type, comparison_since, since_text),
         ).fetchone()
         weekday_rows = conn.execute(
             f"""
             SELECT CAST(strftime('%w', {SHIFT_PERIOD_SQL}) AS INTEGER) AS weekday,
-                   SUM(gross_income + tips - fuel_cost - commission_cost
-                       - maintenance_cost - other_cost - rental_cost
-                       - insurance_cost - tax_cost - charging_cost
-                       - connectivity_cost) AS net_income,
+                   SUM({net_sql}) AS net_income,
                    SUM(hours_worked) AS hours_worked
             FROM financial_shifts
             WHERE user_id = ? AND work_type = ?
               AND {SHIFT_PERIOD_SQL} >= ?
-            AND source <> 'screenshot_orders' AND cash_expenses_known IS NOT 0
+              AND source <> 'screenshot_orders' AND cash_expenses_known = 1
             GROUP BY weekday
             """,
             (user_id, work_type, since_text),
@@ -5834,10 +5821,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             SELECT COALESCE(SUM(CASE WHEN orders_count_known = 1 THEN orders_count ELSE 0 END), 0),
                    COALESCE(SUM(CASE WHEN orders_count_known = 1 THEN hours_worked ELSE 0 END), 0),
                    COALESCE(SUM(CASE WHEN orders_count_known = 1
-                       THEN gross_income + tips - fuel_cost - commission_cost
-                         - maintenance_cost - other_cost - rental_cost
-                         - insurance_cost - tax_cost - charging_cost - connectivity_cost
-                       ELSE 0 END), 0),
+                       THEN {net_sql} ELSE 0 END), 0),
                    SUM(CASE WHEN orders_count_known = 1 THEN 1 ELSE 0 END)
             FROM financial_shifts
             WHERE user_id = ? AND work_type = ?
@@ -5849,11 +5833,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     totals = dict(totals)
     expenses = {
         key: round(float(totals[key]), 2)
-        for key in (
-            "fuel_cost", "commission_cost", "maintenance_cost", "other_cost",
-            "rental_cost", "insurance_cost", "tax_cost", "charging_cost",
-            "connectivity_cost",
-        )
+        for key in cash_expenses
     }
     screenshot_order_count = int(screenshot_order_totals["order_count"])
     screenshot_order_income = round(
@@ -5875,12 +5855,17 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         float(previous_totals[0] or 0), 2
     )
     previous_period_hours = float(previous_totals[2] or 0)
+    previous_incomplete = bool(previous_totals[3] or previous_separate_orders)
     previous_period_average_per_hour = (
         round(previous_period_net_income / previous_period_hours, 2)
-        if previous_period_hours > 0 and not previous_totals[3] else None
+        if previous_period_hours > 0 and not previous_incomplete else None
     )
-    incomplete = bool(totals["unknown_shift_costs"] or screenshot_order_totals["unknown_costs"]
-                      or screenshot_order_totals["unresolved"])
+    shifts = int(totals["shifts"] or 0)
+    known_shifts = totals["shifts_with_known_costs"]
+    counted_orders = screenshot_order_totals["counted"]
+    known_counted_orders = screenshot_order_totals["counted_with_known_costs"]
+    pending_orders = int(screenshot_order_totals["unresolved"] or 0)
+    incomplete = bool(pending_orders or known_shifts < shifts or known_counted_orders < counted_orders)
     only_shift_hours = not totals["order_days"]
     average_per_hour = (
         net_income / hours_worked
@@ -5905,21 +5890,26 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     ]
     if incomplete or totals["shifts_without_hours"]:
         weekday_efficiency = []
-    chart = {chart_start + timedelta(days=offset): 0.0 for offset in range(7)}
-    for row in chart_rows:
-        chart[datetime.strptime(row["day"], "%Y-%m-%d").date()] = round(
-            float(row["net_income"]), 2
-        ) if row["net_income"] is not None else None
+    chart = {
+        row["day"]: round(row["net_income"], 2) if row["net_income"] is not None else None
+        for row in chart_rows
+    }
+    chart_dates = [(chart_start + timedelta(days=offset)).isoformat() for offset in range(7)]
     return {
-        "shifts": int(totals["shifts"] or 0),
+        "shifts": shifts,
         "finance_incomplete": incomplete,
-        "orders_needing_reconciliation": int(screenshot_order_totals["unresolved"] or 0),
+        "expense_coverage": {
+            "shifts": {"known": known_shifts, "total": shifts},
+            "orders": {"known": known_counted_orders, "total": counted_orders},
+        },
+        "orders_needing_reconciliation": pending_orders,
         "orders_with_unknown_date": int(screenshot_order_totals["unknown_dates"] or 0),
         "gross_income": gross_income,
         "screenshot_order_income": screenshot_order_income,
         "screenshot_order_count": screenshot_order_count,
         "tips": tips,
         "expenses": expenses,
+        "recorded_expenses": total_expenses,
         "total_expenses": None if incomplete else total_expenses,
         "economic_expenses": None if incomplete else economic_expenses,
         "net_income": None if incomplete else net_income,
@@ -5928,7 +5918,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         "hours_worked": hours_worked,
         "average_per_hour": None if average_per_hour is None else round(average_per_hour, 2),
         "distance_km": distance_km,
-        "expenses_per_km": None if incomplete else (round(total_expenses / distance_km, 2) if distance_km else 0),
+        "expenses_per_km": round(total_expenses / distance_km, 2) if distance_km > 0 and not incomplete else None,
         "orders_count": orders_count,
         "average_check": round((gross_income + tips) / orders_count, 2)
             if orders_count else 0,
@@ -5944,7 +5934,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             "recorded_net_per_hour": round(net_income / hours_worked, 2)
                 if average_per_hour is not None else None,
             "orders_per_hour": round(known_orders / known_order_hours, 2)
-                if known_order_hours > 0 and not incomplete and not totals["shifts_without_hours"] else None,
+                if average_per_hour is not None and known_order_hours > 0 else None,
             "recorded_net_per_order": round(known_order_net / known_orders, 2)
                 if known_orders > 0 and not incomplete else None,
             "known_orders": known_orders,
@@ -5954,15 +5944,15 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                 if distance_km > 0 and not incomplete else None,
             "known_order_shifts": int(courier_totals[3] or 0),
         },
-        "previous_period_net_income": None if previous_totals[3] else previous_period_net_income,
+        "previous_period_net_income": None if previous_incomplete else previous_period_net_income,
         "previous_period_shifts": int(previous_totals[1] or 0),
         "previous_period_hours_worked": round(previous_period_hours, 2),
         "previous_period_average_per_hour": previous_period_average_per_hour,
         "hourly_income_change": hourly_income_change,
         "weekday_efficiency": weekday_efficiency,
         "chart": [
-            {"date": day.isoformat(), "net_income": amount}
-            for day, amount in chart.items()
+            {"date": day, "net_income": chart.get(day, 0.0), "has_records": day in chart}
+            for day in chart_dates
         ],
         "recent_shifts": [dict(row) for row in recent],
     }

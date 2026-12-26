@@ -2908,13 +2908,18 @@
       column.className = "chart-day";
       const value = document.createElement("span");
       value.className = "chart-value";
-      value.textContent = day.net_income == null ? "Уточнить" : (day.net_income ? compactMoney(day.net_income) : "—");
+      const absent = day.has_records === false;
+      const unknown = day.net_income == null;
+      const valueLabel = absent ? "Нет записей" : unknown ? "Проверь расходы и сверку заказов" : orderCurrency.format(day.net_income);
+      value.textContent = absent ? "—" : unknown ? "?" : compactMoney(day.net_income);
+      value.title = valueLabel;
+      value.setAttribute("aria-label", valueLabel);
       const track = document.createElement("div");
       track.className = "chart-track";
       const bar = document.createElement("div");
       bar.className = `chart-bar${day.net_income < 0 ? " negative" : ""}`;
       bar.style.height = `${Math.abs(day.net_income) / max * 92}px`;
-      bar.title = day.net_income == null ? "Расходы не подтверждены" : currency.format(day.net_income);
+      bar.title = valueLabel;
       track.appendChild(bar);
       const label = document.createElement("span");
       label.className = "chart-label";
@@ -3012,7 +3017,8 @@
         + Number(shift.rental_cost || 0) + Number(shift.insurance_cost || 0)
         + Number(shift.tax_cost || 0) + Number(shift.charging_cost || 0)
         + Number(shift.connectivity_cost || 0);
-      const net = shift.cash_expenses_known === 0 ? null : Number(shift.gross_income) + Number(shift.tips) - expenses;
+      const net = shift.cash_expenses_known !== 1 ? null
+        : shift.net_income ?? (Number(shift.gross_income) + Number(shift.tips) - expenses);
       const row = document.createElement("article");
       row.className = "shift-row";
       const info = document.createElement("div");
@@ -3035,8 +3041,9 @@
         if (Number(shift.distance_km) > 0) {
           details.push(`${Number(shift.distance_km).toLocaleString("ru-RU")} км`);
         }
-        details.push(screenshotOrders ? "учтённые выплаты" : "чистый доход по записи");
+        if (screenshotOrders) details.push("учтённые выплаты");
       }
+      if (!screenshotOrders && net === null) details.push("расходы не уточнены");
       subtitle.textContent = details.join(" · ");
       info.append(title, subtitle);
       const money = document.createElement("div");
@@ -3046,7 +3053,7 @@
       netValue.textContent = screenshotOrders || net === null ? "—" : currency.format(net);
       const gross = document.createElement("span");
       gross.className = "shift-gross";
-      gross.textContent = `доходы ${currency.format(Number(shift.gross_income) + Number(shift.tips))}`;
+      gross.textContent = `выручка ${orderCurrency.format(Number(shift.gross_income) + Number(shift.tips))}`;
       money.append(netValue, gross);
       row.append(info, money);
       if (editable && !screenshotOrders) {
@@ -3941,8 +3948,10 @@
       const subtitle = document.createElement("span");
       subtitle.className = "shift-subtitle";
       const unit = ["net_profit", "gross_income"].includes(goal.metric_type) ? " ₽" : "";
-      subtitle.textContent = `${goal.current_value}${unit} из ${goal.target_value}${unit} · ${goal.progress_percent}%`
-        + (goal.progress_incomplete ? " · часть данных требует уточнения" : "");
+      subtitle.textContent = goal.metric_type === "net_profit" && goal.progress_incomplete
+        ? `Цель: ${goal.target_value}${unit}. Уточни расходы и сверку заказов, чтобы увидеть прогресс.`
+        : `${goal.current_value}${unit} из ${goal.target_value}${unit} · ${goal.progress_percent}%`
+          + (goal.progress_incomplete ? " · часть данных требует уточнения" : "");
       info.append(title, subtitle);
       const action = document.createElement("button");
       action.type = "button";
@@ -5132,24 +5141,53 @@
     return value == null ? "—" : currency.format(value) + suffix;
   }
 
-  function renderFinancialSummary(prefix, { summary, period: selectedPeriod }) {
+  function renderFinancialSummary({ summary, period: selectedPeriod }) {
     const gross = summary.gross_income + summary.tips;
-    const hasRecords = summary.shifts > 0;
-    const hasRecordedShift = summary.recent_shifts.some(({ source }) => source !== "screenshot_orders");
+    const coverage = summary.expense_coverage;
+    const shifts = coverage?.shifts || { known: 0, total: summary.shifts };
+    const orders = coverage?.orders || { known: 0, total: 0 };
+    const hasRecords = shifts.total + orders.total > 0 || gross > 0;
+    const pending = summary.orders_needing_reconciliation;
     const knowsCosts = hasRecords && summary.net_income != null;
-    const knowsHours = hasRecordedShift && summary.average_per_hour != null;
-    $(`${prefix}-net`).textContent = knowsCosts ? currency.format(summary.net_income) : "—";
-    $(`${prefix}-gross`).textContent = hasRecords || gross > 0 ? currency.format(gross) : "—";
-    $(`${prefix}-expenses`).textContent = knowsCosts ? currency.format(summary.total_expenses) : "—";
-    $(`${prefix}-hourly`).textContent = knowsCosts && knowsHours
-      ? currency.format(summary.average_per_hour) : "—";
-    if (prefix === "finance") {
-      const captions = { day: "сегодня", week: "неделя", month: "месяц" };
-      $("finance-period-label").textContent = summary.orders_needing_reconciliation
-        ? "Уточни учёт в разделе «Заказы»"
-        : summary.finance_incomplete ? "Прибыль требует уточнения" : `Чистыми · ${captions[selectedPeriod]}`;
+    const money = (value) => value == null ? "—" : orderCurrency.format(value);
+    $("finance-net").textContent = knowsCosts ? money(summary.net_income) : "—";
+    $("finance-gross").textContent = hasRecords ? money(gross) : "—";
+    const recordedCosts = summary.recorded_expenses || (shifts.known + orders.known > 0 ? 0 : null);
+    $("finance-expenses").textContent = hasRecords
+      ? money(knowsCosts ? summary.total_expenses : recordedCosts) : "—";
+    $("finance-expenses-label").textContent = knowsCosts || !hasRecords ? "Расходы" : "Записанные расходы";
+    $("finance-hourly").textContent = knowsCosts ? money(summary.average_per_hour) : "—";
+    const captions = { day: "сегодня", week: "неделя", month: "месяц" };
+    $("finance-period-label").textContent = `Чистыми · ${captions[selectedPeriod]}`;
+
+    const details = [];
+    if (shifts.total) details.push(`Смены с известными расходами: ${shifts.known} из ${shifts.total}.`);
+    if (orders.total) details.push(`Отдельные заказы с известными расходами: ${orders.known} из ${orders.total}.`);
+    if (pending) details.push(`Заказы на сверке: ${pending}. Их выручка пока не входит в итог.`);
+    const needShifts = shifts.total > shifts.known;
+    const needOrderCosts = orders.total > orders.known;
+    if (summary.finance_incomplete) {
+      const missing = [];
+      if (needShifts || needOrderCosts) missing.push("уточнения расходов");
+      if (pending) missing.push("сверки заказов");
+      if (missing.length) details.push("Чистый доход появится после " + missing.join(" и ") + ".");
     }
+    $("finance-cost-coverage").textContent = details.join(" ") || "За этот период ещё нет учтённых записей.";
+    const needOrders = needOrderCosts || Boolean(pending);
+    $("finance-cost-actions").hidden = !needShifts && !needOrders;
+    $("finance-cost-actions").querySelector('[data-cost-tab="shifts"]').hidden = !needShifts;
+    $("finance-cost-actions").querySelector('[data-cost-tab="orders"]').hidden = !needOrders;
   }
+
+  $("finance-retry").addEventListener("click", () => loadDashboard().catch(showError));
+  $("finance-cost-actions").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-cost-tab]");
+    if (!button) return;
+    financeTab = button.dataset.costTab;
+    renderFinanceTab();
+    if (financeTab === "orders") loadScreenshotOrders();
+    $("finance-tabs").querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+  });
 
   const plannerEndpoint = "/api/courier/shift-planner";
   const plannerHour = (hour) => String(hour).padStart(2, "0") + ":00";
@@ -5555,14 +5593,39 @@
     $("offer-result").textContent = "Данные изменились. Рассчитай снова.";
   });
 
+  let financeScope = null;
+
   async function loadDashboard() {
     const request = ++dashboardRequest;
-    const requestedRole = workType;
-    const query = new URLSearchParams({ work_type: requestedRole, period });
-    const data = await (await api(`/api/dashboard?${query}`)).json();
+    const query = new URLSearchParams({ work_type: workType, period });
+    const scope = query.toString();
+    $("finance-retry").hidden = true;
+    if (financeScope !== scope) {
+      financeScope = null;
+      for (const id of ["finance-net", "finance-gross", "finance-expenses", "finance-hourly"]) $(id).textContent = "—";
+      $("finance-period-label").textContent = "Чистый доход";
+      $("finance-expenses-label").textContent = "Расходы";
+      $("finance-cost-coverage").textContent = "Обновляем финансы…";
+      $("finance-cost-actions").hidden = true;
+      $("finance-chart").replaceChildren();
+      $("recent-shifts").replaceChildren();
+      $("shift-history").replaceChildren();
+    }
+    let data;
+    try {
+      data = await (await api(`/api/dashboard?${query}`)).json();
+    } catch (error) {
+      if (request !== dashboardRequest) return;
+      $("finance-cost-coverage").textContent = financeScope === scope
+        ? "Не удалось обновить финансы. Показаны загруженные данные."
+        : "Финансы не загрузились.";
+      $("finance-retry").hidden = false;
+      throw error;
+    }
     if (request !== dashboardRequest) return;
+    financeScope = scope;
     if (shell.dataset.activeView === "overview") loadCourierPlanner();
-    renderFinancialSummary("finance", data);
+    renderFinancialSummary(data);
     $("gross-income").textContent = currency.format(data.summary.gross_income + data.summary.tips);
     $("screenshot-order-income").textContent = currency.format(
       data.summary.screenshot_order_income || 0,
@@ -5606,11 +5669,14 @@
       comparison.textContent = `${hourlyChange >= 0 ? "+" : "−"}${currency.format(Math.abs(hourlyChange))}/ч к предыдущему периоду · учтено ${data.summary.hours_worked} ч против ${data.summary.previous_period_hours_worked} ч`;
       comparison.classList.toggle("positive", hourlyChange >= 0);
       comparison.classList.toggle("negative", hourlyChange < 0);
+    } else if (data.summary.finance_incomplete) {
+      comparison.textContent = "Сравнение за час появится после уточнения расходов и сверки заказов";
+      comparison.classList.remove("positive", "negative");
     } else if (data.summary.hours_worked <= 0) {
       comparison.textContent = "Укажи часы смен, чтобы сравнить чистый доход за час";
       comparison.classList.remove("positive", "negative");
     } else if (data.summary.previous_period_shifts) {
-      comparison.textContent = "В предыдущем периоде не записаны часы — сравнение за час недоступно";
+      comparison.textContent = "Для сравнения нужны подтверждённые расходы и рабочие часы в обоих периодах";
       comparison.classList.remove("positive", "negative");
     } else {
       comparison.textContent = "Пока нет данных за предыдущий период для сравнения";
@@ -5638,7 +5704,7 @@
     renderCourierOcrObservations("courier-ocr-observations", data.courier_order_demand);
     renderCourierOcrObservations("courier-ocr-order-stats", data.courier_order_demand);
     renderRecommendations(data.forecast);
-    renderShifts($("recent-shifts"), data.summary.recent_shifts, "За этот период смен ещё нет. Добавь первую в разделе «Смена».");
+    renderShifts($("recent-shifts"), data.summary.recent_shifts, "За этот период смен ещё нет. Добавь первую в разделе «Смена».", true);
     renderShifts(
       $("shift-history"),
       data.summary.recent_shifts,
@@ -5705,12 +5771,6 @@
   });
   $("district-search").addEventListener("input", applyDistrictSearch);
   $("shift-form").addEventListener("input", updateShiftPreview);
-  $("finance-add-expense").addEventListener("click", () => {
-    if (shell.dataset.activeView !== "shifts") return;
-    const expenses = document.querySelector(".expense-details");
-    expenses.open = true;
-    $("fuel-cost-input").scrollIntoView({ block: "center" });
-  });
   $("cancel-shift-edit").addEventListener("click", () => {
     const form = $("shift-form");
     const selectedDistrict = $("shift-district").value;

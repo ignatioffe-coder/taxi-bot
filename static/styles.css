@@ -1378,3 +1378,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .journey-city ul { margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; list-style: none; }
 .journey-city li { padding: 5px 8px; border: 1px dashed #ad7554; border-radius: 8px; color: #ffe1c2; font-size: 12px; }
 .journey-city ul:empty { margin: 0; }
+
+.finance-cost-coverage { font-size: 13px; line-height: 1.5; margin: 12px 0 0; }
+.finance-cost-actions { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 4px; }
+.finance-cost-actions button { min-height: 44px; margin: 0; }

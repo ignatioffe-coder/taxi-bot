@@ -6,9 +6,9 @@
 <meta content="width=device-width, initial-scale=1, viewport-fit=cover" name="viewport"/>
 <meta content="#0e1013" name="theme-color"/>
 <title>MOVENTA</title>
-<link href="/static/styles.css?v=205" rel="stylesheet"/>
+<link href="/static/styles.css?v=206" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=218"></script>
+<script defer="" src="/static/app.js?v=219"></script>
 </head>
 <body>
 <main class="app-shell" data-active-view="overview">
@@ -154,12 +154,18 @@
 <button aria-pressed="false" class="period-button" data-period="month" type="button">Месяц</button>
 </div>
 <div class="finance-panel" data-finance-panel="summary" id="finance-summary">
-<article class="card hero"><span class="label" id="finance-period-label">Чистыми · сегодня</span><div class="big" id="finance-net">—</div><div class="grid2"><div class="metric"><span class="micro">Выручка</span><b id="finance-gross">—</b></div><div class="metric"><span class="micro">Расходы</span><b id="finance-expenses">—</b></div></div><div class="line"></div><div class="row"><span class="muted">Доход за час</span><b id="finance-hourly">—</b></div></article>
-<div class="grid2"><button class="action" data-open-view="order" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Добавить заказ</button><button class="secondary" data-open-view="shifts" id="finance-add-expense" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></span>Добавить расход</button></div>
+<article class="card hero"><span class="label" id="finance-period-label">Чистыми · сегодня</span><div class="big" id="finance-net">—</div><div class="grid2"><div class="metric"><span class="micro">Выручка</span><b id="finance-gross">—</b></div><div class="metric"><span class="micro" id="finance-expenses-label">Расходы</span><b id="finance-expenses">—</b></div></div><div class="line"></div><div class="row"><span class="muted">Чистый доход за час</span><b id="finance-hourly">—</b></div>
+<p class="finance-cost-coverage muted" id="finance-cost-coverage" role="status">Загружаем учёт расходов…</p>
+<button class="text-button" id="finance-retry" type="button" hidden>Обновить финансы</button>
+<div class="finance-cost-actions" id="finance-cost-actions" hidden>
+<button class="text-button" data-cost-tab="shifts" type="button" hidden>Уточнить расходы смен</button>
+<button class="text-button" data-cost-tab="orders" type="button" hidden>Проверить заказы</button>
+</div></article>
+<div class="grid2"><button class="action" data-open-view="order" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Добавить заказ</button><button class="secondary" data-open-view="shifts" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></span>Записать смену</button></div>
 <article class="card">
-<div class="row"><h3>Динамика прибыли</h3><span class="micro">7 дней</span></div>
+<div class="row"><h3>Чистый доход по дням</h3><span class="micro">7 дней</span></div>
 <div class="week-chart" id="finance-chart"><p class="empty-note">Нет данных за период.</p></div>
-<div class="row"><span class="muted">По записанным сменам</span><button class="ghost" data-open-view="analytics" type="button">Детали ›</button></div>
+<div class="row"><span class="muted">Смены и отдельные заказы</span><button class="ghost" data-open-view="analytics" type="button">Детали ›</button></div>
 </article>
 
 <div class="card list"><button class="item" data-open-view="analytics" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M4 19h16M6 16v-4m6 4V7m6 9V4"></path></svg></span></span><span class="grow"><b>Структура расходов</b><span class="micro">Транспорт, комиссия, прочее</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="goals" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="5"></circle><circle cx="12" cy="12" r="1"></circle></svg></span></span><span class="grow"><b>Личные цели</b><span class="micro">План и факт</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button></div>
@@ -275,12 +281,12 @@
 <div class="field"><label for="work-date">Дата</label><input id="work-date" name="work_date" required="" type="date"/></div>
 </div>
 <div class="form-row">
-<div class="field"><label for="gross-income-input">Выручка, ₽</label><input id="gross-income-input" inputmode="decimal" max="1000000" min="0" name="gross_income" placeholder="Например, 8500" required="" step="1" type="number"/></div>
-<div class="field"><label for="tips-input">Чаевые, ₽</label><input id="tips-input" inputmode="decimal" max="1000000" min="0" name="tips" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="gross-income-input">Выручка, ₽</label><input id="gross-income-input" inputmode="decimal" max="1000000" min="0" name="gross_income" placeholder="Например, 8500" required="" step="0.01" type="number"/></div>
+<div class="field"><label for="tips-input">Чаевые, ₽</label><input id="tips-input" inputmode="decimal" max="1000000" min="0" name="tips" placeholder="0" step="0.01" type="number"/></div>
 </div>
 <div class="form-row">
 <div class="field"><label for="hours-input">Часов на линии</label><input id="hours-input" inputmode="decimal" max="24" min="0" name="hours_worked" placeholder="Например, 8" step="0.01" type="number"/><p class="field-hint" id="hours-input-hint">Нужно для расчёта ₽/ч.</p></div>
-<div class="field"><label for="fuel-cost-input">Топливо, ₽</label><input id="fuel-cost-input" inputmode="decimal" max="1000000" min="0" name="fuel_cost" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="fuel-cost-input">Топливо, ₽</label><input id="fuel-cost-input" inputmode="decimal" max="1000000" min="0" name="fuel_cost" placeholder="0" step="0.01" type="number"/></div>
 </div>
 <div class="field native-time-field" hidden="" id="shift-start-field"><label for="shift-started-at">Начало смены <span class="optional">необязательно</span></label><input id="shift-started-at" name="started_at" type="datetime-local"/><p class="field-hint">Фактическое время начала помогает сравнивать курьерские смены для выбранного часа.</p></div>
 <div class="form-row">
@@ -290,22 +296,22 @@
 <details class="expense-details">
 <summary><span>Добавить остальные расходы</span><span class="summary-plus">＋</span></summary>
 <div class="form-row">
-<div class="field"><label for="commission-cost-input">Комиссии, ₽</label><input id="commission-cost-input" inputmode="decimal" max="1000000" min="0" name="commission_cost" placeholder="0" step="1" type="number"/></div>
-<div class="field"><label for="maintenance-cost-input">Обслуживание, ₽</label><input id="maintenance-cost-input" inputmode="decimal" max="1000000" min="0" name="maintenance_cost" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="commission-cost-input">Комиссии, ₽</label><input id="commission-cost-input" inputmode="decimal" max="1000000" min="0" name="commission_cost" placeholder="0" step="0.01" type="number"/></div>
+<div class="field"><label for="maintenance-cost-input">Обслуживание, ₽</label><input id="maintenance-cost-input" inputmode="decimal" max="1000000" min="0" name="maintenance_cost" placeholder="0" step="0.01" type="number"/></div>
 </div>
 <div class="form-row">
-<div class="field"><label for="rental-cost-input">Аренда, ₽</label><input id="rental-cost-input" inputmode="decimal" max="1000000" min="0" name="rental_cost" placeholder="0" step="1" type="number"/></div>
-<div class="field"><label for="insurance-cost-input">Страхование, ₽</label><input id="insurance-cost-input" inputmode="decimal" max="1000000" min="0" name="insurance_cost" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="rental-cost-input">Аренда, ₽</label><input id="rental-cost-input" inputmode="decimal" max="1000000" min="0" name="rental_cost" placeholder="0" step="0.01" type="number"/></div>
+<div class="field"><label for="insurance-cost-input">Страхование, ₽</label><input id="insurance-cost-input" inputmode="decimal" max="1000000" min="0" name="insurance_cost" placeholder="0" step="0.01" type="number"/></div>
 </div>
 <div class="form-row">
-<div class="field"><label for="tax-cost-input">Налоги, ₽</label><input id="tax-cost-input" inputmode="decimal" max="1000000" min="0" name="tax_cost" placeholder="0" step="1" type="number"/></div>
-<div class="field"><label for="depreciation-cost-input">Амортизация, ₽</label><input id="depreciation-cost-input" inputmode="decimal" max="1000000" min="0" name="depreciation_cost" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="tax-cost-input">Налоги, ₽</label><input id="tax-cost-input" inputmode="decimal" max="1000000" min="0" name="tax_cost" placeholder="0" step="0.01" type="number"/></div>
+<div class="field"><label for="depreciation-cost-input">Амортизация, ₽</label><input id="depreciation-cost-input" inputmode="decimal" max="1000000" min="0" name="depreciation_cost" placeholder="0" step="0.01" type="number"/></div>
 </div>
 <div class="form-row">
-<div class="field"><label for="charging-cost-input">Зарядка, ₽</label><input id="charging-cost-input" inputmode="decimal" max="1000000" min="0" name="charging_cost" placeholder="0" step="1" type="number"/></div>
-<div class="field"><label for="connectivity-cost-input">Связь, ₽</label><input id="connectivity-cost-input" inputmode="decimal" max="1000000" min="0" name="connectivity_cost" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="charging-cost-input">Зарядка, ₽</label><input id="charging-cost-input" inputmode="decimal" max="1000000" min="0" name="charging_cost" placeholder="0" step="0.01" type="number"/></div>
+<div class="field"><label for="connectivity-cost-input">Связь, ₽</label><input id="connectivity-cost-input" inputmode="decimal" max="1000000" min="0" name="connectivity_cost" placeholder="0" step="0.01" type="number"/></div>
 </div>
-<div class="field"><label for="other-cost-input">Другие расходы, ₽</label><input id="other-cost-input" inputmode="decimal" max="1000000" min="0" name="other_cost" placeholder="0" step="1" type="number"/></div>
+<div class="field"><label for="other-cost-input">Другие расходы, ₽</label><input id="other-cost-input" inputmode="decimal" max="1000000" min="0" name="other_cost" placeholder="0" step="0.01" type="number"/></div>
 </details>
 <div class="field" hidden="" id="shift-edit-reason-field">
 <label for="shift-edit-reason">Причина исправления</label>
