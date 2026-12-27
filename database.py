@@ -7839,7 +7839,7 @@ def get_courier_planner_shifts(user_id: int, district: str, vehicle_type: str, s
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             """SELECT started_at, timestamp, hours_worked, orders_count, orders_count_known,
-                      CASE WHEN cash_expenses_known IS NOT 0 THEN
+                      CASE WHEN cash_expenses_known = 1 THEN
                       gross_income + tips - fuel_cost - commission_cost - maintenance_cost - other_cost
                           - rental_cost - insurance_cost - tax_cost - charging_cost - connectivity_cost END AS net_income
                FROM work_shifts WHERE user_id = ? AND work_type = 'courier'

@@ -781,8 +781,28 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(measured["status"], "personal_history")
             noon = next(slot for slot in measured["hours"] if slot["hour"] == 12)
             self.assertEqual(noon["estimates"]["orders_per_hour"]["value"], 4)
-            self.assertEqual(noon["estimates"]["net_income_per_hour"]["value"], 400)
+            self.assertIsNone(noon["estimates"]["net_income_per_hour"])
             self.assertEqual(noon["estimates"]["orders_per_hour"]["days"], 5)
+
+            selector = """WHERE user_id = 123456 AND work_type = 'courier'
+                          AND district = 'Тверской' AND vehicle_type = 'bicycle'"""
+            with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+                conn.execute("UPDATE work_shifts SET cash_expenses_known = 0 " + selector)
+            unknown = await (await self.client.get(endpoint, headers=headers)).json()
+            noon = next(slot for slot in unknown["hours"] if slot["hour"] == 12)
+            self.assertIsNone(noon["estimates"]["net_income_per_hour"])
+            self.assertEqual(noon["estimates"]["orders_per_hour"]["value"], 4)
+
+            for fuel, expected in ((0, 500), (200, 400)):
+                with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+                    conn.execute("UPDATE work_shifts SET cash_expenses_known = 1, fuel_cost = ? " + selector,
+                                 (fuel,))
+                    conn.execute("UPDATE work_shifts SET started_at = NULL " + selector
+                                 + " AND timestamp = '2026-12-10 15:00:00'")
+                known = await (await self.client.get(endpoint, headers=headers)).json()
+                noon = next(slot for slot in known["hours"] if slot["hour"] == 12)
+                self.assertEqual(noon["estimates"]["net_income_per_hour"]["value"], expected)
+                self.assertEqual(noon["estimates"]["orders_per_hour"]["days"], 4)
             self.assertEqual((await self.client.put(endpoint, headers=headers,
                                                     json={**prefs, "district": "Басманный"})).status, 200)
             changed = await (await self.client.get(endpoint, headers=headers)).json()
