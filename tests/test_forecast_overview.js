@@ -37,3 +37,16 @@ sandbox.renderNowDecision({items: ["Арбат", "Тверской"].map(distric
   ({district, confidence: 80, score: 75, current_coefficient: 2}))});
 assert.equal(text("title"), "Районы с близкими оценками");
 console.log("Forecast overview checks passed");
+
+const taxiContext = {district: "Тверской", method: "taxi_context_baseline", sample_count: 0,
+  score: 100, confidence: 30, horizons: {60: 100}};
+const measured = {district: "Арбат", sample_count: 3, confidence: 80, score: 75,
+  current_coefficient: 2, horizons: {30: 71, 60: 75}};
+assert.equal(sandbox.hasForecastHorizon(taxiContext, 60), false);
+assert.equal(sandbox.hasForecastHorizon(a, 60), false);
+assert.equal(sandbox.hasForecastHorizon(measured, 30), true);
+assert.equal(sandbox.hasForecastHorizon(measured, 120), false);
+sandbox.renderNowDecision({items: [taxiContext]});
+assert.match(text("copy"), /Замеров такси пока нет/);
+sandbox.renderNowDecision({items: [taxiContext, a, measured]});
+assert.equal(text("title"), "Сейчас выгоднее: Арбат");
