@@ -85,9 +85,14 @@ class Sessions:
 
 # Only financial labels, not paid delivery, base fare, or surcharge.
 GROSS = re.compile(r"^(?:оплата(?: за заказ)?|итого (?:исполнителю|к оплате)|order pay)\s*[:—–-]?\s*(.*)$", re.I)
+FARE = re.compile(r"^стоимость заказа\s*[:—–-]?\s*(.*)$",re.I)
+SURCHARGE_MONEY = re.compile(r"^(?:доплата|надбавка)\s+\d{1,3}(?:[.,]\d{1,2})?\s*%\s*[:—–-]?\s*(.*)$",re.I)
+# Numeric total with damaged currency glyph (only used when independently
+# corroborated by the labelled fare and surcharge money).
+GROSS_HINT = re.compile(r"^(\d{1,6}(?: \d{3})*[,.]\d{2})(?:[269#]|\s*(?:[₽РрPp#]\.?))?(?:\s+[\^∧⌃˄АAаa®©])?$",re.I)
 DISTANCE = re.compile(r"^(?:расстояние|дистанция|distance)\s*[:—–-]?\s*(.*)$", re.I)
-MONEY = re.compile(r"^(\d{1,6}(?: \d{3})*(?:[,.]\d{1,2})?)\s*(?:₽|[рp]\.?|руб(?:\.|лей)?|RUB)$", re.I)
-KM = re.compile(r"^(\d{1,3}(?:[,.]\d{1,3})?)\s*(?:км|km)$", re.I)
+MONEY = re.compile(r"^(\d{1,6}(?: \d{3})*(?:[,.]\d{1,2})?)\s*(?:₽|[рp]\.?|руб(?:\.|лей)?|RUB)(?:\s+[\^∧⌃˄АAаa®©])?$", re.I)
+KM = re.compile(r"^((?:\d{1,3}|[оo](?=[,.]))(?:[,.]\d{1,3})?)\s*(?:км|km)$", re.I)
 PRIVATE_LABEL = re.compile(r"^(?:откуда|куда|адрес(?: отправления| назначения| доставки)?|точка [абab]|получатель|отправитель|имя|фио|телефон|номер заказа|заказ №)\s*[:—–-]?\s*(.*)$", re.I)
 PICKUP = re.compile(r"^(?:откуда|адрес отправления|забрать|точка [аa])\s*(?:[:—–-]\s*)?(.*)$",re.I)
 PHONE = re.compile(r"(?<!\d)(?:\+7|8)[ -]?\(?\d{3}\)?[ -]?\d{3}[ -]?\d{2}[ -]?\d{2}(?!\d)")
@@ -125,7 +130,8 @@ def financial_evidence(page, district_names=()):
     """Return only typed allowlisted evidence. Never return any original line."""
     evidence={"gross":set(),"distance":set(),"started_at":set(),"completed_at":set(),
               "district":set(),"pickup_unknown":False,"bonus":set(),"source":False,
-              "ultima":False,"cancelled":False,"rating_component":set(),"order_component":set()}
+              "ultima":False,"cancelled":False,"rating_component":set(),"order_component":set(),
+              "gross_hint":set(),"fare":set(),"surcharge_money":set()}
     known={n.casefold().replace("ё","е"):n for n in district_names}
     lines=normalize(page)
     for i,line in enumerate(lines):
@@ -143,8 +149,15 @@ def financial_evidence(page, district_names=()):
         if CANCELLED.fullmatch(line):evidence["cancelled"]=True
         if re.fullmatch(r"яндекс\s*про(?:\s+.*)?",line,re.I):evidence["source"]=True
         if re.search(r"\b(?:ultima|ультима)\b",line,re.I):evidence["ultima"]=True
+        gross_label=GROSS.match(line)
+        if gross_label:
+            hint=GROSS_HINT.fullmatch(gross_label.group(1).strip() or following)
+            if hint:
+                evidence["gross_hint"].add(Decimal(hint.group(1).replace(" ","").replace(",",".")))
         for label,unit,key,maximum,minimum in (
             (GROSS,MONEY,"gross",Decimal(100000),Decimal("0.01")),
+            (FARE,MONEY,"fare",Decimal(100000),Decimal(0)),
+            (SURCHARGE_MONEY,MONEY,"surcharge_money",Decimal(100000),Decimal(0)),
             (DISTANCE,KM,"distance",Decimal(500),Decimal(0)),
         ):
             part=label.match(line)
@@ -152,7 +165,7 @@ def financial_evidence(page, district_names=()):
             val=part.group(1).strip() or following
             match=unit.fullmatch(val)
             if not match:continue
-            number=Decimal(match.group(1).replace(" ","").replace(",","."))
+            number=Decimal(match.group(1).replace(" ","").replace(",",".").replace("О","0").replace("о","0").replace("O","0").replace("o","0"))
             if minimum <= number <= maximum:evidence[key].add(number)
         stamp=TIMES.match(line)
         if stamp:
@@ -177,10 +190,21 @@ def financial_evidence(page, district_names=()):
     return evidence
 
 def merge_evidence(pages):
-    merged={key:set() for key in ("gross","distance","started_at","completed_at","district","bonus","rating_component","order_component")}
+    merged={key:set() for key in ("gross","distance","started_at","completed_at","district","bonus","rating_component","order_component","gross_hint","fare","surcharge_money")}
     for page in pages:
         for key in merged:merged[key].update(page[key])
     if any(page["cancelled"] for page in pages):return {"status":"cancelled"}
+    if not merged["gross"] and len(merged["gross_hint"])==len(merged["fare"])==len(merged["surcharge_money"])==1:
+        hint=next(iter(merged["gross_hint"]))
+        fare=next(iter(merged["fare"]))
+        extra=next(iter(merged["surcharge_money"]))
+        totals={Decimal(str(amount)) for kind,amount in merged["bonus"] if kind in ("total","ambiguous")}
+        # Never infer the payment from unrelated figures (e.g. paid delivery).
+        # Only accept a labelled, damaged payment amount where both labelled
+        # monetary components AND the displayed percentage corroborate it.
+        if (len(totals)==1 and Decimal("0.01")<=hint<=100000 and hint==fare+extra
+                and abs(extra-fare*next(iter(totals))/100)<=Decimal("0.01")):
+            merged["gross"].add(hint)
     if len(merged["gross"])!=1 or len(merged["distance"])>1:return {"status":"uncertain"}
     one=lambda key:next(iter(merged[key])) if len(merged[key])==1 else None
     start,complete=one("started_at"),one("completed_at")
@@ -329,12 +353,14 @@ def _recover_gross(data, *, tessdata_dir=None):
             # The ruble glyph can look like "#" in one segmentation pass.
             # Accept a decimal only if two independent line modes agree.
             readings=[]
-            for mode in (7,13):
+            for mode in (7,13,8):
+                if mode==8 and len(readings)==2:
+                    break
                 result=" ".join(_run_image(crop,tessdata_dir=tessdata_dir,psm=mode).split())
                 match=re.fullmatch(r"(\d{1,6}(?: \d{3})*[,.]\d{2})\s*(?:[₽РрPp#]\.?|руб\.?)?",result)
                 if match:
                     readings.append(Decimal(match.group(1).replace(" ","").replace(",",".")))
-            if len(readings)==2 and readings[0]==readings[1] and Decimal("0.01")<=readings[0]<=100000:
+            if len(readings)>=2 and len(set(readings))==1 and Decimal("0.01")<=readings[0]<=100000:
                 found.add(readings[0])
             break
     return found

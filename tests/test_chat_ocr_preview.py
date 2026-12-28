@@ -74,11 +74,21 @@ class TestFinancialPreview(unittest.TestCase):
             "5\t1\t1\t1\t5\t5\t868\t815\t25\t14\t78\tA"])
         for read1,read2,expected in [("224,26 #","224,26 Р.",22426),("224,26","224,25",None),("224269","224269",None)]:
             with patch.object(ocr,"_run_image",side_effect=[
-                "Платная доставка 289,00 ₽\nОплата за заказ 224269 A\nРасстояние 2,0 км",rows,read1,read2]):
+                "Платная доставка 289,00 ₽\nОплата за заказ 224269 A\nРасстояние 2,0 км",rows,read1,read2,read1]):
                 result=ocr.merge_evidence([ocr.recognize_evidence(b.getvalue())])
                 self.assertEqual(result.get("gross"),expected)
                 self.assertEqual(result["status"],"ok" if expected is not None else "uncertain")
 
+    def test_payment_arrow_and_letter_o_before_decimal(self):
+        actual=ocr.extract_financial(["Оплата за заказ 94,34 Р ^\nРасстояние О,2 км",
+                                      "Расстояние 0,2 км"])
+        self.assertEqual(actual,{"status":"ok","gross":9434,"distance":0.2})
+        self.assertEqual(ocr.extract_financial(["Оплата за заказ 94,342 A\nПлатная доставка 279 ₽"]),
+                         {"status":"uncertain"})
+        expanded="Оплата за заказ 94,342 A\nСтоимость заказа 53,91Р ®\nДоплата 75% 40,43 Р ^\nРасстояние О,2 км"
+        self.assertEqual(ocr.extract_financial([expanded]),{"status":"ok","gross":9434,"distance":0.2})
+        for wrong in (expanded.replace("40,43","40,42"),expanded.replace("75%","70%"),expanded.replace("Стоимость заказа","Платная доставка")):
+            self.assertEqual(ocr.extract_financial([wrong]),{"status":"uncertain"})
     def test_conflicts_and_unrelated_numbers(self):
         self.assertEqual(ocr.extract_financial(["Оплата за заказ: 100 ₽","Оплата за заказ: 101 ₽"]),{"status":"uncertain"})
         self.assertEqual(ocr.extract_financial(["Платная доставка: 100 ₽","Стоимость заказа: 90 ₽"]),{"status":"uncertain"})
