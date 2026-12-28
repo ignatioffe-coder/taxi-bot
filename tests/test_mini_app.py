@@ -1358,10 +1358,12 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             path.write_text(json.dumps(doc), encoding="utf-8")
             self.assertEqual((await self.client.get("/legal/ocr")).status, 503)
             await upload("before-approval", 1)
-            self.assertIn("недоступен", answer.await_args.args[0])
+            self.assertIn("распознать эти снимки прямо в чате", answer.await_args.args[0])
             self.assertEqual(get_file.await_count, 0)
             markup = answer.await_args.kwargs["reply_markup"]
             self.assertTrue(all(button.url is None for row in markup.inline_keyboard for button in row))
+            self.assertTrue(any((button.callback_data or "").startswith("chat_ocr:read:")
+                                for row in markup.inline_keyboard for button in row))
 
             doc["approved"] = True
             path.write_text(json.dumps(doc), encoding="utf-8")
@@ -1486,6 +1488,69 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             get_file.reset_mock()
             await upload("revoked", 9)
             get_file.assert_not_awaited()
+
+    async def test_anonymous_chat_ocr_without_document_and_manual_save(self):
+        import bot as telegram
+        import database
+        import chat_ocr_preview
+        from aiogram import types
+        from unittest.mock import AsyncMock, patch
+        from types import SimpleNamespace
+        import io
+        import time
+
+        await self.complete_onboarding(work_type="courier")
+        chat = {"id": 123456, "type": "private"}
+        user = {"id": 123456, "is_bot": False, "first_name": "Synthetic"}
+        count = 0
+
+        async def submit_photo(fileid, index):
+            await telegram.dp.feed_update(telegram.bot, types.Update.model_validate({
+                "update_id": index, "message": {"chat": chat, "from": user, "message_id": index,
+                "date": int(time.time()), "media_group_id": "anonymized-album", "photo": [
+                    {"file_id": fileid, "file_unique_id": fileid, "width": 100, "height": 100}
+                ]},
+            }))
+
+        async def click(data, sender=user, where=chat):
+            nonlocal count
+            count += 1
+            await telegram.dp.feed_update(telegram.bot, types.Update.model_validate({
+                "update_id": 60+count, "callback_query": {"id": str(count), "from": sender,
+                    "chat_instance": "synthetic", "data": data,
+                    "message": {"chat": where, "message_id": 20, "date": int(time.time())}},
+            }))
+
+        with patch.object(config, "LEGAL_DOCUMENTS_DIR", ""), patch.object(telegram, "_chat_ocr_sessions", chat_ocr_preview.Sessions()), \
+                patch.object(telegram, "ORDER_ALBUM_DEBOUNCE_SECONDS", 0.01), \
+                patch.object(types.Message, "answer", new_callable=AsyncMock) as answer, \
+                patch.object(types.Message, "edit_text", new_callable=AsyncMock), \
+                patch.object(types.CallbackQuery, "answer", new_callable=AsyncMock), \
+                patch.object(telegram.bot, "get_file", new=AsyncMock(side_effect=lambda f: SimpleNamespace(file_path=f, file_size=20))) as get_file, \
+                patch.object(telegram.bot, "download_file", new=AsyncMock(side_effect=lambda f: io.BytesIO(f.encode()))), \
+                patch.object(chat_ocr_preview, "recognize_image", side_effect=lambda data:
+                             "Оплата за заказ\n111,00 ₽" if data == b"financial" else "Расстояние\n1 км"):
+            await submit_photo("financial", 100)
+            await submit_photo("distance", 101)
+            await asyncio.gather(*tuple(telegram._pending_order_album_tasks.values()))
+            get_file.assert_not_awaited()
+            button = answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+            self.assertTrue(button.callback_data.startswith("chat_ocr:read:"))
+            await click(button.callback_data, {"id": 654321, "is_bot": False, "first_name": "Other"},
+                        {"id": 654321, "type": "private"})
+            get_file.assert_not_awaited()
+            await click(button.callback_data)
+            self.assertEqual(get_file.await_count, 2)
+            self.assertIn("111 ₽", answer.await_args.args[0])
+            self.assertIn("1 км", answer.await_args.args[0])
+            save = answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+            await click(save)
+            await click(save)
+            with sqlite3.connect(config.DB_PATH) as conn:
+                rows = conn.execute("SELECT source, gross_payment_amount_kopeks, distance_km, cash_cost_kopeks, image_sha256 FROM work_orders WHERE user_id = ?", (123456,)).fetchall()
+                self.assertEqual(rows, [("manual", 11100, 1.0, None, None)])
+                self.assertEqual(conn.execute("SELECT count(*) FROM work_order_candidates").fetchone()[0], 0)
+            self.assertIsNone(database.last_consent(123456, "ocr"))
 
     async def test_order_lifecycle_manual_edit_and_cancel(self):
         import database

@@ -25,6 +25,7 @@ import database
 import legal_documents
 import notifications
 import screenshot_orders
+import chat_ocr_preview
 import subscriptions
 import yookassa
 
@@ -36,6 +37,8 @@ dp = Dispatcher()
 _pending_order_albums: dict[tuple[int, str], list[types.Message]] = {}
 _pending_order_album_tasks: dict[tuple[int, str], asyncio.Task] = {}
 ORDER_ALBUM_DEBOUNCE_SECONDS = 1.5
+_chat_ocr_sessions = chat_ocr_preview.Sessions()
+_chat_ocr_workers = asyncio.Semaphore(2)
 
 
 def get_main_keyboard() -> InlineKeyboardMarkup:
@@ -164,7 +167,7 @@ async def _send_ocr_entry(message: types.Message, *, blocked_upload: bool = Fals
                [_ocr_webapp_button("order", "Записать заказ вручную")]]
     prefix = "Фото не скачаны. Не отправляй их повторно в чат.\n\n" if blocked_upload else ""
     if document is None:
-        text = "OCR в чате пока недоступен. Открой распознавание на телефоне и выбери снимки прямо в приложении. Фото не отправляются боту."
+        text = ("OCR в чате доступен для обезличенных снимков. Отправь 1–2 скриншота без имён, телефонов, точных адресов и номера заказа; затем нажми «Распознать в чате». Для исходных снимков используй OCR на телефоне.")
     else:
         version = document["version"]
         buttons.insert(0, [_ocr_webapp_button("ocr", "Правовая информация → OCR")])
@@ -367,6 +370,137 @@ def _order_review_button(candidate_id: int) -> InlineKeyboardButton:
     )
 
 
+async def _offer_chat_ocr_preview(messages: list[types.Message]) -> None:
+    message = messages[0]
+    user = message.from_user
+    if not user or message.chat.type != "private" or message.chat.id != user.id:
+        return
+    if not 1 <= len(messages) <= 2 or any(
+        not item.photo or not item.from_user or item.from_user.id != user.id
+        or item.chat.id != message.chat.id
+        or (item.photo[-1].file_size or 0) > chat_ocr_preview.MAX_BYTES
+        for item in messages
+    ):
+        await message.answer("Для OCR отправь один или два обезличенных снимка до 8 МБ каждый.")
+        return
+    token = _chat_ocr_sessions.offer(user.id, [item.photo[-1].file_id for item in messages])
+    if not token:
+        await message.answer("OCR сейчас занят. Попробуй немного позже.")
+        return
+    await message.answer(
+        "Могу распознать эти снимки прямо в чате. Подтверди, что на них нет имён, телефонов, точных адресов и номера заказа. "
+        "Фото и полный текст не сохраняются; будут извлечены только сумма и расстояние. Для исходных снимков доступен OCR на телефоне.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Распознать в чате · данные скрыты", callback_data=f"chat_ocr:read:{token}")],
+            [_ocr_webapp_button("order&local_ocr=1", "Распознать на телефоне")],
+        ]),
+    )
+
+
+@dp.callback_query(lambda callback: bool(callback.data and callback.data.startswith("chat_ocr:")))
+async def handle_chat_ocr_preview(callback: types.CallbackQuery):
+    user = callback.from_user
+    message = callback.message
+    if not user or not isinstance(message, types.Message) or message.chat.type != "private" or message.chat.id != user.id:
+        await callback.answer("Открой личный чат с MOVENTA", show_alert=True)
+        return
+    parts = callback.data.split(":")
+    if len(parts) != 3:
+        await callback.answer()
+        return
+    _, action, token = parts
+    if action == "read":
+        upload = _chat_ocr_sessions.take_upload(token, user.id)
+        if not upload:
+            await callback.answer("Снимки уже обработаны или истекли. Отправь их заново.", show_alert=True)
+            return
+        work_type = await asyncio.to_thread(database.get_active_work_profile, user.id)
+        if work_type not in {"taxi", "courier"}:
+            await callback.answer("Сначала заполни профиль", show_alert=True)
+            return
+        profile = await asyncio.to_thread(database.get_driver_profile, user.id, work_type)
+        if not profile.get("onboarding_complete"):
+            await callback.answer("Сначала заполни профиль MOVENTA", show_alert=True)
+            return
+        if _chat_ocr_workers.locked():
+            await callback.answer("OCR занят, отправь снимки чуть позже", show_alert=True)
+            return
+        await callback.answer("Распознаю снимки")
+        await message.answer("Распознаю обезличенные снимки…")
+        pages = []
+        try:
+            async with _chat_ocr_workers:
+                for file_id in upload.files:
+                    telegram_file = await bot.get_file(file_id)
+                    if (getattr(telegram_file, "file_size", None) or 0) > chat_ocr_preview.MAX_BYTES:
+                        raise ValueError("large image")
+                    downloaded = await bot.download_file(telegram_file.file_path)
+                    try:
+                        data = downloaded.getvalue() if hasattr(downloaded, "getvalue") else bytes(downloaded)
+                        pages.append(await asyncio.to_thread(chat_ocr_preview.recognize_image, data))
+                    finally:
+                        if hasattr(downloaded, "close"):
+                            downloaded.close()
+                        data = None
+                result = chat_ocr_preview.extract_financial(pages)
+        except Exception:
+            await message.answer("OCR не смог прочитать снимки. Попробуй более чёткое изображение.")
+            return
+        finally:
+            pages.clear()
+        if result["status"] == "private_fields":
+            await message.answer("На снимке обнаружены возможные персональные данные. Ничего не сохранено. Для такого снимка используй распознавание на телефоне.")
+            return
+        if result["status"] != "ok":
+            await message.answer("Сумма или расстояние не распознаны однозначно. Ничего не записано. Проверь снимки или внеси заказ вручную.")
+            return
+        day = config.get_moscow_time().date().isoformat()
+        result_token = _chat_ocr_sessions.offer_preview(user.id, work_type, result["gross"], result["distance"], day)
+        if not result_token:
+            await message.answer("OCR занят. Запиши данные вручную.")
+            return
+        distance_text = f"{result['distance']:g} км" if result["distance"] is not None else "не определено"
+        await message.answer(
+            f"Проверь распознанный заказ:\nОплата: {_ruble_text(result['gross'])}\nРасстояние: {distance_text}\n"
+            f"Дата записи: {day} (сегодня). Расходы неизвестны. Подтверждай, только если заказ выполнен сегодня; для другой даты запиши вручную.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="Подтвердить выполненный сегодня", callback_data=f"chat_ocr:save:{result_token}")],
+                [InlineKeyboardButton(text="Отменить", callback_data=f"chat_ocr:cancel:{result_token}")],
+                [_ocr_webapp_button("order", "Уточнить вручную")],
+            ]),
+        )
+    elif action in {"save", "cancel"}:
+        draft = _chat_ocr_sessions.take_preview(token, user.id)
+        if not draft:
+            await callback.answer("Черновик истёк или уже обработан", show_alert=True)
+            return
+        if action == "cancel":
+            await callback.answer("Отменено")
+            await message.edit_text("Заказ не сохранён.")
+            return
+        # The user explicitly confirms a manual entry of ONLY the financial fields.
+        # Never fabricate an OCR consent or store raw text/order number/image hash.
+        details = {"gross_payment_amount_kopeks": draft.gross, "cash_cost_kopeks": None,
+                   "distance_km": draft.distance, "entered_work_date": draft.work_date,
+                   "started_at": None, "completed_at": None}
+        try:
+            result = await asyncio.to_thread(database.save_manual_work_order, user.id, draft.work_type,
+                                             "chat-ocr-preview-" + token, details)
+        except Exception:
+            await callback.answer("Не удалось сохранить", show_alert=True)
+            return
+        if result.get("saved"):
+            await callback.answer("Заказ сохранён")
+            await message.edit_text("Заказ сохранён в MOVENTA. Расходы пока неизвестны; уточни их в финансах.")
+        elif result.get("reason") == "possible_duplicate":
+            await callback.answer("Возможный дубль", show_alert=True)
+            await message.edit_text("Похожий заказ уже есть. Проверь историю MOVENTA; новый заказ не записан.")
+        else:
+            await callback.answer("Не удалось сохранить заказ", show_alert=True)
+    else:
+        await callback.answer()
+
+
 @dp.callback_query()
 async def handle_work_order_confirmation(callback: types.CallbackQuery):
     if not callback.from_user or not callback.data:
@@ -472,7 +606,12 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     if user is None or message.chat.type != "private":
         return
     document = await asyncio.to_thread(legal_documents.load_document, "ocr")
-    if not document or not await asyncio.to_thread(database.get_consent, user.id, "ocr", document["version"]):
+    if not document:
+        # Without a valid legal basis for original images, offer the separate
+        # financial-only anonymous chat flow. No download before explicit confirmation.
+        await _offer_chat_ocr_preview(messages)
+        return
+    if not await asyncio.to_thread(database.get_consent, user.id, "ocr", document["version"]):
         await _send_ocr_entry(message, blocked_upload=True)
         return
     version = document["version"]
