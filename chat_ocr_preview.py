@@ -100,6 +100,9 @@ COMBINED = re.compile(r"^(?:доплата|надбавка|бонус)\s+за\s
 DEMAND = re.compile(r"^(?:(?:доплата|надбавка|бонус)\s+за\s+)?(?:повышенный\s+)?спрос\b",re.I)
 BASE = re.compile(r"^(?:базовая\s+(?:доплата|надбавка)|(?:доплата|надбавка)\s+за\s+уровень)\b",re.I)
 GENERAL = re.compile(r"^(?:доплата|надбавка|бонус)\s*[:+]?\s*\d|^\+\s*\d",re.I)
+# The expanded Yandex Pro surcharge card lists two separate components.
+RATING_COMPONENT = re.compile(r"^за\s+рейтинг\s*[^\w\d]*\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%$", re.I)
+ORDER_COMPONENT = re.compile(r"^за\s+заказ\s*[^\w\d]*\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%$", re.I)
 CANCELLED = re.compile(r"^(?:статус\s*[:—–-]?\s*)?отмен[её]н(?:а|о)?$",re.I)
 
 def normalize(text):
@@ -122,7 +125,7 @@ def financial_evidence(page, district_names=()):
     """Return only typed allowlisted evidence. Never return any original line."""
     evidence={"gross":set(),"distance":set(),"started_at":set(),"completed_at":set(),
               "district":set(),"pickup_unknown":False,"bonus":set(),"source":False,
-              "ultima":False,"cancelled":False}
+              "ultima":False,"cancelled":False,"rating_component":set(),"order_component":set()}
     known={n.casefold().replace("ё","е"):n for n in district_names}
     lines=normalize(page)
     for i,line in enumerate(lines):
@@ -157,6 +160,10 @@ def financial_evidence(page, district_names=()):
             if value:
                 key="started_at" if "начал" in stamp.group(1).casefold() else "completed_at"
                 evidence[key].add(value)
+        for regex,key in ((RATING_COMPONENT,"rating_component"),(ORDER_COMPONENT,"order_component")):
+            component=regex.fullmatch(line)
+            if component:
+                evidence[key].add(float(component.group(1).replace(",", ".")))
         amounts=PERCENT.findall(line)
         if len(amounts)!=1:continue
         number=Decimal(amounts[0].replace(",","."))
@@ -170,7 +177,7 @@ def financial_evidence(page, district_names=()):
     return evidence
 
 def merge_evidence(pages):
-    merged={key:set() for key in ("gross","distance","started_at","completed_at","district","bonus")}
+    merged={key:set() for key in ("gross","distance","started_at","completed_at","district","bonus","rating_component","order_component")}
     for page in pages:
         for key in merged:merged[key].update(page[key])
     if any(page["cancelled"] for page in pages):return {"status":"cancelled"}
@@ -182,7 +189,8 @@ def merge_evidence(pages):
     return {"status":"ok","gross":int(one("gross")*100),"distance":float(one("distance")) if one("distance") is not None else None,
             "started_at":start,"completed_at":complete,
             "district":None if any(page["pickup_unknown"] for page in pages) else one("district"),
-            "bonus":sorted(merged["bonus"]),"source":any(page["source"] for page in pages),
+            "bonus":sorted(merged["bonus"]),"rating_component":sorted(merged["rating_component"]),
+            "order_component":sorted(merged["order_component"]),"source":any(page["source"] for page in pages),
             "ultima":any(page["ultima"] for page in pages)}
 
 def extract_financial(pages):
@@ -198,6 +206,28 @@ def demand_observation(result, profile, details):
     for kind,amount in result["bonus"]:
         values[kind].add(amount)
     if not any(values.values()):return None
+    ratings=result.get("rating_component", [])
+    orders=result.get("order_component", [])
+    known_level=profile.get("base_bonus_level")
+    level_percent=courier_bonus.BASE_LEVELS[known_level][0] if known_level in courier_bonus.BASE_LEVELS else None
+    if len(ratings)>1 or len(orders)>1 or (ratings and level_percent is not None and ratings[0]!=level_percent):
+        return None
+    totals=values["total"] or values["ambiguous"]
+    if orders and len(totals)==1 and level_percent is not None and abs(orders[0]+level_percent-next(iter(totals)))>0.01:
+        return None
+    if ratings and orders:
+        # Never treat a separate rating reward as demand or double subtract it.
+        # Both components, the total and the selected level must be consistent.
+        if (len(ratings)!=1 or len(orders)!=1 or len(totals)!=1
+                or abs(ratings[0]+orders[0]-next(iter(totals)))>0.01
+                or (values["base"] and values["base"]!={ratings[0]})
+                or (values["demand"] and values["demand"]!={orders[0]})):
+            return None
+        values["base"].add(ratings[0])
+        values["total"].update(totals)
+        # Require a known programme and level, as for the original combined flow.
+        if profile.get("base_bonus_level") not in courier_bonus.BASE_LEVELS:
+            return None
     sample={"rules_version":2,"source":"yandex_pro","ocr_source":"yandex_pro" if result["source"] else None,
             "ocr_ultima":result["ultima"],"ocr_conflict":any(len(v)>1 for v in values.values()),
             "format":"combined" if values["ambiguous"] and not values["total"] and not values["demand"] else None,
@@ -217,10 +247,17 @@ def demand_observation(result, profile, details):
         if result["ultima"]:return None
         if values["base"] and level in courier_bonus.BASE_LEVELS and next(iter(values["base"])) != courier_bonus.BASE_LEVELS[level][0]:
             return None
+    if ratings and orders:
+        stamp=details.get("completed_at") or details.get("started_at") or details.get("entered_work_date")
+        try:
+            day=datetime.fromisoformat(stamp).date()
+        except (ValueError,TypeError):
+            return None
+        if not courier_bonus.PROGRAM_START <= day <= courier_bonus.PROGRAM_END or result["ultima"]:
+            return None
     return courier_bonus.recalculate(sample,details)
 
-def recognize_image(data, *, lang="rus+eng", tessdata_dir=None):
-    """Tesseract stdin/stdout only. Never uses pytesseract temporary image files."""
+def _prepare_image(data):
     if not isinstance(data,bytes) or not 0<len(data)<=MAX_BYTES:raise ValueError("invalid image size")
     with Image.open(io.BytesIO(data)) as original:
         if original.width*original.height>MAX_PIXELS:raise ValueError("image too large")
@@ -229,16 +266,82 @@ def recognize_image(data, *, lang="rus+eng", tessdata_dir=None):
             factor=min(2,1800/max(image.size))
             image=image.resize((int(image.width*factor),int(image.height*factor)))
         image.thumbnail((2700,2700))
-        buffer=io.BytesIO()
-        image.save(buffer,format="PNG")
-    command=["tesseract","stdin","stdout","-l",lang,"--oem","1","--psm","6"]
+    return image
+
+def _run_image(image, *, lang="rus+eng", tessdata_dir=None, psm=6, tsv=False):
+    buffer=io.BytesIO()
+    image.save(buffer,format="PNG")
+    command=["tesseract","stdin","stdout","-l",lang,"--oem","1","--psm",str(psm)]
     path=Path(tessdata_dir) if tessdata_dir else Path(__file__).parent/"tessdata"
     if path.is_dir() and all((path/f"{language}.traineddata").is_file() for language in lang.split("+")):
         command.extend(["--tessdata-dir",str(path)])
+    if tsv:
+        command.extend(["-c","tessedit_create_tsv=1"])
     result=subprocess.run(command,input=buffer.getvalue(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=25,check=True)
     return result.stdout.decode("utf-8",errors="replace")
 
 
-def recognize_evidence(data, districts=()):
+def recognize_image(data, *, lang="rus+eng", tessdata_dir=None):
+    """Tesseract stdin/stdout only. Never uses temporary image files."""
+    return _run_image(_prepare_image(data),lang=lang,tessdata_dir=tessdata_dir)
+
+def _recover_gross(data, *, tessdata_dir=None):
+    """Re-read the amount on a labelled payment row, excluding expansion icons.
+
+    A row needs an exact label and a spatially separated numeric token. Require
+    two decimal digits in the re-read (do not guess a lost decimal separator).
+    """
+    image=_prepare_image(data)
+    tsv=_run_image(image,tessdata_dir=tessdata_dir,tsv=True)
+    rows={}
+    for line in tsv.splitlines():
+        p=line.split("\t",11)
+        if len(p)!=12 or p[0]!="5" or not p[11].strip():
+            continue
+        try:
+            box=tuple(int(x) for x in p[6:10])
+        except ValueError:
+            continue
+        rows.setdefault(tuple(p[1:5]),[]).append((p[11],box))
+    found=set()
+    for words in rows.values():
+        for i in range(1,len(words)):
+            label=" ".join(word for word,_ in words[:i])
+            if not GROSS.fullmatch(label) or GROSS.fullmatch(label).group(1).strip():
+                continue
+            word,(x,y,w,h)=words[i]
+            last=words[i-1][1]
+            if not re.match(r"^\d",word) or x-last[0]-last[2] < image.width*.06:
+                continue
+            # Include a separate currency symbol, not the following chevron.
+            end=x+w
+            if i+1<len(words) and re.fullmatch(r"[₽РрPp]",words[i+1][0]):
+                bx,by,bw,bh=words[i+1][1]
+                end=bx+bw
+                y=min(y,by);h=max(h,bh)
+            pad=max(4,h//5)
+            crop=image.crop((max(0,x-pad),max(0,y-pad),min(image.width,end+pad),min(image.height,y+h+pad)))
+            crop=crop.resize((crop.width*3,crop.height*3),Image.Resampling.LANCZOS)
+            crop=ImageOps.expand(crop,border=20,fill=255)
+            # The ruble glyph can look like "#" in one segmentation pass.
+            # Accept a decimal only if two independent line modes agree.
+            readings=[]
+            for mode in (7,13):
+                result=" ".join(_run_image(crop,tessdata_dir=tessdata_dir,psm=mode).split())
+                match=re.fullmatch(r"(\d{1,6}(?: \d{3})*[,.]\d{2})\s*(?:[₽РрPp#]\.?|руб\.?)?",result)
+                if match:
+                    readings.append(Decimal(match.group(1).replace(" ","").replace(",",".")))
+            if len(readings)==2 and readings[0]==readings[1] and Decimal("0.01")<=readings[0]<=100000:
+                found.add(readings[0])
+            break
+    return found
+
+def recognize_evidence(data, districts=(), *, tessdata_dir=None):
     """The async caller receives only allowlisted data, never OCR text."""
-    return financial_evidence(recognize_image(data), districts)
+    page=recognize_image(data, tessdata_dir=tessdata_dir) if tessdata_dir else recognize_image(data)
+    evidence=financial_evidence(page,districts)
+    # A payment label is present, but the normal OCR reading was damaged by the
+    # right-hand UI glyph. Avoid additional passes on detail-only screenshots.
+    if not evidence["gross"] and any(GROSS.match(line) for line in normalize(page)):
+        evidence["gross"].update(_recover_gross(data,tessdata_dir=tessdata_dir))
+    return evidence

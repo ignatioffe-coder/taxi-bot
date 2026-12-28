@@ -42,6 +42,36 @@ class TestFinancialPreview(unittest.TestCase):
         self.assertEqual(ocr.demand_observation(explicit,{"base_bonus_level":"bronze"},details)["demand_pp"],25)
         conflicting=ocr.merge_evidence([ocr.financial_evidence("Оплата за заказ: 111 ₽\nДоплата 25%"),ocr.financial_evidence("Доплата 45%")])
         self.assertIsNone(ocr.demand_observation(conflicting,{"base_bonus_level":"bronze"},details))
+    def test_expanded_surcharge_components(self):
+        text="Оплата за заказ: 224,26 ₽\nРасстояние: 2,0 км\nДоплата 75% 96,11 ₽\nЗа заказ • 60%\nЗа рейтинг • 15%"
+        result=ocr.merge_evidence([ocr.financial_evidence(text),ocr.financial_evidence("За заказ . 60%\nЗа рейтинг « 15%")])
+        details={"entered_work_date":"2026-12-28"}
+        observation=ocr.demand_observation(result,{"base_bonus_level":"silver"},details)
+        self.assertEqual(observation["demand_pp"],60)
+        self.assertEqual(observation["base_percent"],15)
+        self.assertIsNone(ocr.demand_observation(result,{"base_bonus_level":"bronze"},details))
+        self.assertIsNone(ocr.demand_observation(result,{},details))
+        conflict=ocr.merge_evidence([ocr.financial_evidence(text+"\nЗа рейтинг 20%")])
+        self.assertIsNone(ocr.demand_observation(conflict,{"base_bonus_level":"silver"},details))
+        wrong=ocr.merge_evidence([ocr.financial_evidence(text.replace("60%","50%"))])
+        self.assertIsNone(ocr.demand_observation(wrong,{"base_bonus_level":"silver"},details))
+
+    def test_payment_row_fallback_requires_decimal_and_matching_reads(self):
+        b=io.BytesIO()
+        Image.new("RGB",(945,2048),"white").save(b,format="PNG")
+        rows="\n".join([
+            "5\t1\t1\t1\t5\t1\t38\t809\t100\t21\t94\tОплата",
+            "5\t1\t1\t1\t5\t2\t147\t815\t27\t15\t95\tза",
+            "5\t1\t1\t1\t5\t3\t183\t815\t74\t15\t96\tзаказ",
+            "5\t1\t1\t1\t5\t4\t701\t810\t114\t25\t37\t224269",
+            "5\t1\t1\t1\t5\t5\t868\t815\t25\t14\t78\tA"])
+        for read1,read2,expected in [("224,26 #","224,26 Р.",22426),("224,26","224,25",None),("224269","224269",None)]:
+            with patch.object(ocr,"_run_image",side_effect=[
+                "Платная доставка 289,00 ₽\nОплата за заказ 224269 A\nРасстояние 2,0 км",rows,read1,read2]):
+                result=ocr.merge_evidence([ocr.recognize_evidence(b.getvalue())])
+                self.assertEqual(result.get("gross"),expected)
+                self.assertEqual(result["status"],"ok" if expected is not None else "uncertain")
+
     def test_conflicts_and_unrelated_numbers(self):
         self.assertEqual(ocr.extract_financial(["Оплата за заказ: 100 ₽","Оплата за заказ: 101 ₽"]),{"status":"uncertain"})
         self.assertEqual(ocr.extract_financial(["Платная доставка: 100 ₽","Стоимость заказа: 90 ₽"]),{"status":"uncertain"})
