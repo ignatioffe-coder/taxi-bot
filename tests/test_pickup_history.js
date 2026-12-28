@@ -16,11 +16,11 @@ function element() {
     setAttribute(name, value) { this[name] = value; } };
 }
 const list = element(), toggle = element();
-const base = { source: "telegram_screenshot", verification_status: "confirmed",
+const base = { work_type: "courier", source: "telegram_screenshot", verification_status: "confirmed",
   gross_payment_amount_kopeks: 9434, courier_demand: {rules_version: 2} };
 const rows = [
   {...base, id: 1, work_date: "2026-12-20"},
-  {...base, id: 2, work_date: "2026-12-28", courier_demand: {rules_version: 2, district: "Раменки"}},
+  {...base, id: 2, work_date: "2026-12-28", pickup_district: "Раменки", courier_demand: null},
   {...base, id: 3, work_date: "2026-12-28", verification_status: "cancelled"},
   {...base, id: 4, work_date: "2026-12-28", source: "manual"},
 ];
@@ -49,3 +49,25 @@ vm.runInContext(source.slice(start, end) + "\nshowMissingPickup = true;", contex
   assert.equal(toggle["aria-pressed"], "false");
   assert.equal(list.children.length, 3);
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+const editorStart = source.indexOf("  function readOrderEditor(");
+const editorEnd = source.indexOf("  function renderPossibleMatches(", editorStart);
+const editorFields = {
+  "order-gross": { valueAsNumber: 94.34 },
+  "order-cost": { value: "" },
+  "order-distance": { value: "" },
+  "order-day": { value: "2026-12-28" },
+  "order-started": { value: "" },
+  "order-completed": { value: "" },
+  "order-demand-district": { disabled: false, value: "Раменки" },
+};
+const editor = vm.createContext({
+  $: id => editorFields[id],
+  orderEditor: { record: { work_type: "courier", courier_demand: null } },
+});
+vm.runInContext(source.slice(editorStart, editorEnd), editor);
+const patch = editor.readOrderEditor();
+assert.equal(patch.demand_context.district, "Раменки");
+assert.deepEqual(Object.keys(patch.demand_context), ["district"]);
+editorFields["order-demand-district"].disabled = true;
+assert.equal(editor.readOrderEditor().demand_context, undefined);

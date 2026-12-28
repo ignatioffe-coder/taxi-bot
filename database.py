@@ -458,7 +458,7 @@ def init_db():
                         "order_identity": "TEXT", "xp_pending": "INTEGER NOT NULL DEFAULT 0",
                         "cash_cost_kopeks": "INTEGER", "manual_request_key": "TEXT",
                         "revision": "INTEGER NOT NULL DEFAULT 0", "entered_work_date": "TEXT",
-                        "courier_demand": "TEXT"},
+                        "courier_demand": "TEXT", "pickup_district": "TEXT", "pickup_district_source": "TEXT"},
         "work_order_candidates": {
             "order_id": "INTEGER", "revision": "INTEGER NOT NULL DEFAULT 0",
             "telegram_album_key": "TEXT",
@@ -4685,7 +4685,7 @@ ORDER_EDIT_FIELDS = (
     "entered_work_date", "started_at", "completed_at",
 )
 ORDER_HISTORY_FIELDS = (*ORDER_EDIT_FIELDS, "work_date", "accounting_mode", "linked_shift_id",
-                        "verification_status", "courier_demand")
+                        "verification_status", "courier_demand", "pickup_district", "pickup_district_source")
 
 
 def _similar_order_matches(conn, user_id, work_type, details, work_date, exclude_id=0):
@@ -4786,7 +4786,15 @@ def revise_work_order(user_id, order_id, expected_revision, details, reviewed_ma
             demand = row["courier_demand"]
             if demand:
                 demand = json.dumps(courier_bonus.recalculate(courier_bonus.safe_observation(_ocr_json_object(demand)) or {}, details), ensure_ascii=False)
-            if demand == row["courier_demand"] and all(row[key] == details[key] for key in ORDER_EDIT_FIELDS):
+            district, district_source = row["pickup_district"], row["pickup_district_source"]
+            context = details.get("demand_context", {})
+            if "district" in context and row["work_type"] == "courier" and row["source"] == "telegram_screenshot":
+                chosen = context["district"]
+                if chosen != _public_work_order(row)["pickup_district"]:
+                    district = chosen if chosen in config.MOSCOW_DISTRICTS else None
+                    district_source = courier_bonus.PICKUP_SOURCE if district else None
+            if (demand == row["courier_demand"] and district == row["pickup_district"]
+                    and all(row[key] == details[key] for key in ORDER_EDIT_FIELDS)):
                 return {"saved": True, "order": _public_work_order(row)}
             identity_fields = ("gross_payment_amount_kopeks", "started_at", "completed_at",
                                "entered_work_date", "distance_km")
@@ -4801,13 +4809,14 @@ def revise_work_order(user_id, order_id, expected_revision, details, reviewed_ma
                 """
                 UPDATE work_orders SET gross_payment_amount_kopeks = ?, cash_cost_kopeks = ?,
                     distance_km = ?, entered_work_date = ?, started_at = ?, completed_at = ?,
-                    work_date = ?, duration_minutes = ?, courier_demand = ?, revision = revision + 1,
+                    work_date = ?, duration_minutes = ?, courier_demand = ?, pickup_district = ?,
+                    pickup_district_source = ?, revision = revision + 1,
                     accounting_mode = CASE WHEN ? THEN NULL ELSE accounting_mode END,
                     linked_shift_id = CASE WHEN ? THEN NULL ELSE linked_shift_id END
                 WHERE id = ?
                 """,
                 (*[details[key] for key in ORDER_EDIT_FIELDS], work_date, _order_duration_minutes(details),
-                 demand, account_date_changed, account_date_changed, order_id),
+                 demand, district, district_source, account_date_changed, account_date_changed, order_id),
             )
         updated = conn.execute("SELECT * FROM work_orders WHERE id = ?", (order_id,)).fetchone()
         _order_history(conn, row, updated, action)
@@ -4816,7 +4825,7 @@ def revise_work_order(user_id, order_id, expected_revision, details, reviewed_ma
     return {"saved": True, "order": get_work_order(user_id, order_id) or _public_work_order(updated)}
 
 
-def save_manual_work_order(user_id, work_type, request_key, details, reviewed_matches=(), *, chat_ocr=False, observation=None):
+def save_manual_work_order(user_id, work_type, request_key, details, reviewed_matches=(), *, chat_ocr=False, observation=None, pickup_district=None):
     # The HTTP manual entry endpoint cannot supply these keyword-only arguments.
     # Trusted bot callback attaches only a user-confirmed allowlisted observation.
     demand = None
@@ -4826,6 +4835,9 @@ def save_manual_work_order(user_id, work_type, request_key, details, reviewed_ma
             calculated = courier_bonus.recalculate(valid, details)
             if calculated.get("status") == "valid" and calculated.get("demand_pp") is not None:
                 demand = json.dumps(calculated, ensure_ascii=False)
+    if not (chat_ocr and work_type == "courier" and pickup_district in config.MOSCOW_DISTRICTS):
+        pickup_district = None
+    pickup_source = courier_bonus.OCR_PICKUP_SOURCE if pickup_district else None
     source = "telegram_screenshot" if chat_ocr else "manual"
     now = config.moscow_time_str()
     work_date = _order_work_date(details, now)
@@ -4851,11 +4863,12 @@ def save_manual_work_order(user_id, work_type, request_key, details, reviewed_ma
                 INSERT INTO work_orders (
                     user_id, work_type, source, status, verification_status, manual_request_key,
                     registered_at, work_date, duration_minutes, xp_pending, gross_payment_amount_kopeks,
-                    cash_cost_kopeks, distance_km, entered_work_date, started_at, completed_at, courier_demand
-                ) VALUES (?, ?, ?, 'completed', 'confirmed', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+                    cash_cost_kopeks, distance_km, entered_work_date, started_at, completed_at, courier_demand,
+                    pickup_district, pickup_district_source
+                ) VALUES (?, ?, ?, 'completed', 'confirmed', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (user_id, work_type, source, request_key, now, work_date, _order_duration_minutes(details),
-                 *[details[key] for key in ORDER_EDIT_FIELDS], demand),
+                 *[details[key] for key in ORDER_EDIT_FIELDS], demand, pickup_district, pickup_source),
             ).lastrowid
             _record_product_event(conn, user_id, "order_confirmed", str(order_id))
             _sync_screenshot_order_shift(conn, user_id, work_type, work_date)
@@ -5111,6 +5124,10 @@ def _public_work_order(row) -> dict:
     result.pop("manual_request_key", None)
     result["courier_demand"] = courier_bonus.safe_observation(
         _ocr_json_object(result.get("courier_demand")))
+    observation = result["courier_demand"] or {}
+    if result.get("pickup_district") not in config.MOSCOW_DISTRICTS:
+        result["pickup_district"] = observation.get("district")
+        result["pickup_district_source"] = observation.get("district_source")
     result["field_confidence"] = json.dumps(
         _ocr_confidence(_ocr_json_object(result.get("field_confidence"))), ensure_ascii=False)
     result["work_date_source"] = (

@@ -1533,7 +1533,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(telegram.bot, "get_file", new=AsyncMock(side_effect=lambda f: SimpleNamespace(file_path=f, file_size=20))) as get_file, \
                 patch.object(telegram.bot, "download_file", new=AsyncMock(side_effect=lambda f: io.BytesIO(f.encode()))), \
                 patch.object(chat_ocr_preview, "recognize_image", side_effect=lambda data:
-                             f"Яндекс Про\nОткуда: район {district}\nКуда: TEST-RECIPIENT\nТелефон: +7 999 123-45-67\nОплата за заказ\n224,26 ₽\nДоплата 75%\nЗа заказ • 60%\nЗа рейтинг • 15%" if data == b"financial" else "Расстояние\n2 км\nЗавершение\n2026.12.28 10:30"):
+                             f"Яндекс Про\nОткуда: район {district}\nКуда: TEST-RECIPIENT\nТелефон: +7 999 123-45-67\nОплата за заказ\n224,26 ₽\nДоплата 75%\nЗа заказ • 60%\nЗа рейтинг • 15%" if data == b"financial" else "Расстояние\n2 км\nЗавершение\n2026.12.28 10:30") as recognize:
             await submit_photo("financial", 100)
             await submit_photo("distance", 101)
             await asyncio.gather(*tuple(telegram._pending_order_album_tasks.values()))
@@ -1571,7 +1571,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             with sqlite3.connect(config.DB_PATH) as conn:
                 order_id, revision = conn.execute("SELECT id, revision FROM work_orders").fetchone()
                 observation.update(district=None, district_source=None)
-                conn.execute("UPDATE work_orders SET courier_demand = ? WHERE id = ?",
+                conn.execute("UPDATE work_orders SET courier_demand = ?, pickup_district = NULL, pickup_district_source = NULL WHERE id = ?",
                              (json.dumps(observation), order_id))
             self.assertEqual(database.get_courier_ocr_demand(123456, test_today), [])
             headers = {"X-Telegram-Init-Data": self.init_data}
@@ -1588,6 +1588,40 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                              [("Раменки", 1, 60)])
             with sqlite3.connect(config.DB_PATH) as conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM work_orders").fetchone()[0], 1)
+
+            for number, amount, bonus in ((110, "94,34", ""), (120, "302,67", "Доплата 75%\nЗа заказ 60%\nЗа рейтинг 15%")):
+                recognize.side_effect = lambda data: (
+                    f"Яндекс Про\nОткуда: район Раменки\nКуда: район Арбат\nОплата за заказ: {amount} ₽\n{bonus}"
+                    if data == b"financial" else f"Расстояние: 4 км\nЗавершение: 28.12.2026 {number // 10 - 2}:20"
+                )
+                await submit_photo("financial", number)
+                await submit_photo("distance", number + 1)
+                await asyncio.gather(*tuple(telegram._pending_order_album_tasks.values()))
+                await click(answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data)
+                self.assertIn("Район забора: Раменки", answer.await_args.args[0])
+                buttons = [button for row in answer.await_args.kwargs["reply_markup"].inline_keyboard for button in row]
+                choice = next(button.callback_data for button in buttons
+                              if (button.callback_data or "").startswith("chat_ocr:save_no_demand:"))
+                await click(choice)
+                await click(choice)
+            with sqlite3.connect(config.DB_PATH) as conn:
+                rows = conn.execute("""SELECT id, revision, pickup_district, pickup_district_source, courier_demand
+                                       FROM work_orders WHERE id <> ? ORDER BY id""", (order_id,)).fetchall()
+            self.assertEqual([row[2:] for row in rows],
+                             [("Раменки", "ocr_pickup_confirmed", None)] * 2)
+            old_id, old_revision, *_ = rows[0]
+            revised = await self.client.patch(f"/api/orders/{old_id}", headers=headers, json={
+                "revision": old_revision, "gross_payment_amount_kopeks": 9434, "cash_cost_kopeks": None,
+                "distance_km": 4, "completed_at": "2026-12-28 09:20:00",
+                "entered_work_date": "2026-12-28", "demand_context": {"district": "Арбат"},
+            })
+            self.assertEqual(revised.status, 200, await revised.text())
+            edited_order = (await revised.json())["order"]
+            self.assertEqual(edited_order["pickup_district"], "Арбат")
+            self.assertEqual(edited_order["pickup_district_source"], "manual_pickup")
+            self.assertIsNone(edited_order["courier_demand"])
+            observed = database.get_courier_ocr_demand(123456, test_today)
+            self.assertEqual([(item["district"], item["orders"]) for item in observed], [("Раменки", 1)])
 
     async def test_order_lifecycle_manual_edit_and_cancel(self):
         import database

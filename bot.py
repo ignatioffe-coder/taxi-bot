@@ -425,6 +425,7 @@ async def _continue_chat_ocr(message, owner, result, work_type, profile):
     result_token = _chat_ocr_sessions.offer_preview(
         owner, work_type, result["gross"], result["distance"], day,
         started_at=start, completed_at=complete, observation=observation if valid else None,
+        pickup_district=result["district"],
     )
     if not result_token:
         await message.answer("OCR занят. Запиши данные вручную.")
@@ -572,7 +573,8 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
         try:
             result = await asyncio.to_thread(database.save_manual_work_order, user.id, draft.work_type,
                                              "chat-ocr-preview-" + token, details, chat_ocr=True,
-                                             observation=draft.observation if action == "save" else None)
+                                             observation=draft.observation if action == "save" else None,
+                                             pickup_district=draft.pickup_district)
         except Exception:
             await callback.answer("Не удалось сохранить", show_alert=True)
             return
@@ -583,7 +585,7 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
             if saved_demand and saved_demand.get("status") == "valid" and not saved_demand.get("district"):
                 info += " Чтобы учесть спрос на карте, выбери район забора в истории этого заказа."
             markup = None
-            if saved_demand and not saved_demand.get("district"):
+            if draft.work_type == "courier" and not (result.get("order") or {}).get("pickup_district"):
                 markup = InlineKeyboardMarkup(inline_keyboard=[
                     [_ocr_webapp_button("orderlist_missing_pickup", "Найти заказ без района")],
                 ])

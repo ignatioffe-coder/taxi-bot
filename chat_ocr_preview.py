@@ -25,7 +25,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 12_000_000
 TTL = 600
 LIMIT = 128
-CHAT_OCR_VERSION = "chat-ocr-6"
+CHAT_OCR_VERSION = "chat-ocr-7"
 
 @dataclass(frozen=True)
 class Upload:
@@ -44,6 +44,7 @@ class Preview:
     started_at: str | None = None
     completed_at: str | None = None
     observation: dict | None = None
+    pickup_district: str | None = None
 
 class Sessions:
     def __init__(self, clock=time.monotonic):
@@ -74,12 +75,12 @@ class Sessions:
         item = self.uploads.get(token)
         return self.uploads.pop(token) if item and item.owner == owner else None
 
-    def offer_preview(self, owner, work_type, gross, distance, work_date, *, started_at=None, completed_at=None, observation=None):
+    def offer_preview(self, owner, work_type, gross, distance, work_date, *, started_at=None, completed_at=None, observation=None, pickup_district=None):
         self._prune()
         if len(self.previews) >= LIMIT:
             return None
         token = secrets.token_urlsafe(16)
-        self.previews[token] = Preview(owner, work_type, gross, distance, work_date, self.clock()+TTL, started_at, completed_at, observation)
+        self.previews[token] = Preview(owner, work_type, gross, distance, work_date, self.clock()+TTL, started_at, completed_at, observation, pickup_district)
         return token
 
     def take_preview(self, token, owner):

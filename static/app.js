@@ -3991,7 +3991,7 @@
 
   function isMissingPickup(order) {
     return order.source === "telegram_screenshot" && order.verification_status === "confirmed"
-      && order.courier_demand?.rules_version === 2 && !order.courier_demand.district;
+      && order.work_type === "courier" && !(order.pickup_district || order.courier_demand?.district);
   }
 
   $("orderlist-missing-pickup").addEventListener("click", () => {
@@ -4056,6 +4056,7 @@
         if (order.duration_minutes != null) {
           parts.push(`${order.duration_minutes} мин на заказ`);
         }
+        if (order.pickup_district) parts.push(order.pickup_district);
         if (order.distance_km != null) parts.push(`${order.distance_km} км`);
         if (order.weight_kg != null) parts.push(`${order.weight_kg} кг`);
         subtitle.textContent = parts.join(" · ") || "Данные сохранены";
@@ -4831,14 +4832,19 @@
       $("order-demand-format-field").hidden = demand.ocr_ambiguous_percent == null
         || demand.ocr_total_percent != null || demand.ocr_demand_percent != null;
       updateOrderDemandFields();
-      const district = $("order-demand-district");
-      district.disabled = true;
+    }
+    const showPickup = demand?.rules_version === 2
+      || (mode === "edit" && record.work_type === "courier" && record.source === "telegram_screenshot");
+    $("order-pickup-field").hidden = !showPickup;
+    const district = $("order-demand-district");
+    district.disabled = true;
+    if (showPickup) {
       plannerDistricts().then((names) => {
         if (orderEditor.record !== record) return;
         district.replaceChildren(new Option("Район не указан", ""));
         names.forEach((name) => district.add(new Option(name, name)));
-        district.value = demand.district || "";
-        if (mode === "candidate" && !demand.district && names.includes(record.pickup_suggestion)) {
+        district.value = record.pickup_district || demand?.district || "";
+        if (mode === "candidate" && !demand?.district && names.includes(record.pickup_suggestion)) {
           const option = Array.from(district.options).find((item) => item.value === record.pickup_suggestion);
           option.textContent = `Подтвердить: ${record.pickup_suggestion}`;
           $("order-demand-message").textContent += ` Предложение по скриншоту: ${record.pickup_suggestion}. Выбери район забора.`;
@@ -4885,9 +4891,10 @@
         program: $("order-demand-program").value || null,
         order_level: $("order-demand-level").value || null,
       };
-      if (!$("order-demand-district").disabled) {
-        details.demand_context.district = $("order-demand-district").value || null;
-      }
+    }
+    if (!$("order-demand-district").disabled) {
+      details.demand_context ||= {};
+      details.demand_context.district = $("order-demand-district").value || null;
     }
     return details;
   }
@@ -5061,9 +5068,10 @@
     $("order-detail-status").textContent = cancelled ? "Отменён" : "Подтверждён";
     $("order-detail-meta").textContent = order.work_date
       + (order.work_date_source === "upload" ? " · дата загрузки" : "");
-    $("order-detail-route").textContent = order.courier_demand
-      ? [order.courier_demand.district, orderDemandDescription(order.courier_demand)].filter(Boolean).join(" · ")
-      : "";
+    $("order-detail-route").textContent = [
+      order.pickup_district || order.courier_demand?.district,
+      order.courier_demand ? orderDemandDescription(order.courier_demand) : "",
+    ].filter(Boolean).join(" · ");
     const hasCosts = renderOrderFinance(order, cancelled);
     setView("orderresult");
     const status = document.createElement("p");

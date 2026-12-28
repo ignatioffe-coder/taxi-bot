@@ -9,7 +9,7 @@
 <link href="/static/styles.css?v=207" rel="stylesheet"/>
 <link href="/static/premium-ui.css?v=1" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=229"></script>
+<script defer="" src="/static/app.js?v=230"></script>
 <script defer src="/static/local-ocr-bridge.js?v=3"></script>
 </head>
 <body>
@@ -507,6 +507,7 @@
 <div class="field"><label for="order-started">Начало по Москве</label><input id="order-started" type="datetime-local" step="1"></div>
 <div class="field"><label for="order-completed">Завершение по Москве</label><input id="order-completed" type="datetime-local" step="1"></div>
 <p class="form-message" id="order-date-message" role="status" hidden></p>
+<div class="field" id="order-pickup-field" hidden><label for="order-demand-district">Район забора</label><select id="order-demand-district" aria-describedby="order-pickup-hint"><option value="">Район не указан</option></select><p class="field-hint" id="order-pickup-hint">Выбери район, где забрал заказ. Если не знаешь, оставь поле пустым. Адрес доставки не нужен.</p></div>
 <fieldset id="order-demand-settings" hidden>
 <legend>Надбавка курьера</legend>
 <p class="muted" id="order-demand-message"></p>
@@ -517,7 +518,6 @@
 <div class="field" id="order-demand-level-field"><label for="order-demand-level">Уровень в неделю заказа</label><select id="order-demand-level"><option value="">Не знаю</option><option value="bronze">Бронза · 10%</option><option value="silver">Серебро · 15%</option><option value="gold">Золото · 20%</option><option value="platinum">Платина · 25%</option></select><small>Ставки московской программы действуют с 13.11.2026 по 14.01.2027 включительно.</small></div>
 </div>
 <div class="field"><label for="order-demand-base">Известная базовая надбавка для этого заказа, %</label><input id="order-demand-base" type="number" min="0" max="100" step="any" inputmode="decimal" placeholder="Если знаешь точное значение"></div>
-<div class="field"><label for="order-demand-district">Район забора</label><select id="order-demand-district" aria-describedby="order-pickup-hint"><option value="">Район не указан</option></select><p class="field-hint" id="order-pickup-hint">Выбери район, где забрал заказ. Если не знаешь, оставь поле пустым. Адрес доставки не нужен.</p></div>
 <p class="muted">Укажи район и время заказа, чтобы добавить наблюдение в личную сводку спроса.</p>
 </fieldset>
 <label id="order-finished-label"><input id="order-finished" type="checkbox" required> Подтверждаю, что заказ выполнен</label>
