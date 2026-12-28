@@ -576,6 +576,60 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(net_goal["current_value"], 945)
             self.assertEqual(net_goal["progress_percent"], 100)
 
+    async def test_launch_day_unique_first_records_and_applied_payments(self):
+        import database
+        day = datetime(2026, 12, 28).date()
+        start, end = "2026-12-27 21:00:00", "2026-12-28 21:00:00"
+        previous = "2026-12-27 20:59:59"
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("UPDATE product_tracking SET start_date='2026-12-20' WHERE name='useful'")
+            conn.executemany("INSERT INTO users(user_id,joined_at,is_active,onboarding_complete) VALUES (?,?,?,?)",
+                             [(i, {7: previous, 8: end}.get(i, start), i != 4, i != 3) for i in range(1, 9)])
+            conn.executemany("INSERT INTO product_events VALUES (?,?,?,?,date(?, '+3 hours'))", [
+                (i, event, str(index), stamp, stamp) for index, (i, event, stamp) in enumerate([
+                    (1, "order_confirmed", start), (1, "shift_saved", start), (2, "shift_saved", start),
+                    (3, "recommendation", start), (3, "order_confirmed", end), (3, "shift_saved", previous),
+                    (4, "order_confirmed", start), (5, "order_confirmed", start), (6, "shift_saved", start),
+                    (7, "order_confirmed", start), (8, "order_confirmed", end)])])
+            conn.executemany(
+                """INSERT INTO yookassa_payments (payment_ref,user_id,kind,idempotence_key,
+                       period_start,status,applied_at,created_at,updated_at)
+                   VALUES (?,?,?,?,0,?,strftime('%s',?),0,0)""",
+                [(str(n), uid, kind, str(n), status, stamp) for n, (uid, kind, status, stamp) in enumerate([
+                    (1, "initial", "succeeded", start), (1, "initial", "succeeded", start),
+                    (2, "initial", "pending", None), (2, "renewal", "succeeded", start),
+                    (3, "initial", "succeeded", end), (4, "initial", "succeeded", start)])])
+        with patch.object(config, "ADMIN_IDS", [5]), patch.object(config, "ANALYTICS_TEST_IDS", [6]):
+            now, yesterday = database.get_activity_metrics(day)["launch_days"]
+            self.assertEqual(now, dict(date="2026-12-28", joined=3, profiles_now=2, recorded=2, paid=1,
+                                       rate_percent=66.7, tracking_complete=True))
+            self.assertEqual((yesterday["joined"], yesterday["recorded"]), (1, 0))
+            self.assertIsNone(database.get_activity_metrics(day + timedelta(days=2))["launch_days"][0]["rate_percent"])
+        with patch.object(config, "ADMIN_IDS", []), patch.object(config, "ANALYTICS_TEST_IDS", []):
+            self.assertEqual(database.get_activity_metrics(day)["launch_days"][0]["recorded"], 4)
+
+    async def test_private_launch_and_free_help(self):
+        import bot
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        message = SimpleNamespace(from_user=SimpleNamespace(id=456), chat=SimpleNamespace(type="private"),
+                                  answer=AsyncMock())
+        await bot.cmd_start(message)
+        rows = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(rows[0][0].web_app.url, config.WEBAPP_URL + "/?open=estimate")
+        self.assertEqual(rows[1][0].web_app.url, config.WEBAPP_URL)
+        await bot.cmd_help(message)
+        help_text = message.answer.await_args_list[1].args[0]
+        self.assertIn("Free", help_text)
+        self.assertIn("299 ₽", help_text)
+        self.assertIn("499 ₽", help_text)
+        self.assertNotIn("500 ₽", help_text)
+        message.chat.type = "group"
+        with patch.object(bot.database, "add_user") as register:
+            await bot.cmd_start(message)
+            register.assert_not_called()
+        self.assertNotIn("reply_markup", message.answer.await_args.kwargs)
+
     async def test_role_scoped_manual_observations_and_unattributed_history(self):
         import database
         headers = {"X-Telegram-Init-Data": self.init_data}

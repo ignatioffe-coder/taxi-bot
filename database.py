@@ -6883,7 +6883,7 @@ def get_admin_users(
 
 def get_activity_metrics(as_of: date) -> Dict:
     excluded = sorted(set(config.ADMIN_IDS) | set(config.ANALYTICS_TEST_IDS))
-    excluded_params = ", ".join("?" for _ in excluded) or "NULL"
+    excluded_params = ", ".join("?" for _ in excluded) or "SELECT NULL WHERE 0"
     cutoff_7 = (as_of - timedelta(days=6)).isoformat()
     cutoff_30 = (as_of - timedelta(days=29)).isoformat()
     today = as_of.isoformat()
@@ -6949,6 +6949,38 @@ def get_activity_metrics(as_of: date) -> Dict:
                 timezone.utc
             ).strftime("%Y-%m-%d %H:%M:%S")
 
+        # Reuse existing timestamps. No invitation identifiers or per-click tracking.
+        def first_day(day):
+            start = local_midnight_utc(day)
+            end = local_midnight_utc(day + timedelta(days=1))
+            joined, profiles, recorded, paid = conn.execute(
+                f"""
+                SELECT COUNT(*), COALESCE(SUM(u.onboarding_complete = 1), 0),
+                    COALESCE(SUM(EXISTS (
+                        SELECT 1 FROM product_events p WHERE p.user_id = u.user_id
+                          AND p.event_type IN ('order_confirmed', 'shift_saved')
+                          AND p.utc_timestamp >= u.joined_at AND p.utc_timestamp < ?
+                    )), 0),
+                    COALESCE(SUM(EXISTS (
+                        SELECT 1 FROM yookassa_payments y WHERE y.user_id = u.user_id
+                          AND y.kind = 'initial' AND y.status = 'succeeded'
+                          AND y.applied_at >= CAST(strftime('%s', u.joined_at) AS INTEGER)
+                          AND y.applied_at < CAST(strftime('%s', ?) AS INTEGER)
+                    )), 0)
+                FROM users u WHERE u.is_active = 1 AND u.user_id NOT IN ({excluded_params})
+                    AND u.joined_at >= ? AND u.joined_at < ?
+                """,
+                (end, end, *excluded, start, end),
+            ).fetchone()
+            return {
+                "date": day.isoformat(), "joined": joined, "profiles_now": profiles,
+                "recorded": recorded, "paid": paid,
+                "rate_percent": round(100 * recorded / joined, 1) if joined else None,
+                "tracking_complete": useful_since < day.isoformat(),
+            }
+
+        launch_days = [first_day(as_of), first_day(as_of - timedelta(days=1))]
+
         earliest = max(as_of - timedelta(days=29), date.fromisoformat(useful_since) + timedelta(days=1))
         latest = as_of - timedelta(days=1)
         activation = conn.execute(
@@ -6975,6 +7007,7 @@ def get_activity_metrics(as_of: date) -> Dict:
         "dau": counts[0], "wau": counts[1], "mau": counts[2], "active_3_days_7d": regular,
         "excluded_test_admin_count": excluded_count,
         "new_wau": new_wau, "returning_wau": counts[1] - new_wau,
+        "launch_days": launch_days,
         "activation_24h": {
             "eligible": activation[0], "activated": activation[1],
             "rate_percent": round(100 * activation[1] / activation[0], 1) if activation[0] else None,

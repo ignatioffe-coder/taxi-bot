@@ -1241,6 +1241,37 @@
     });
   }
 
+  function renderLaunchDays(days) {
+    const card = $("launch-card");
+    card.hidden = !days?.length;
+    if (card.hidden) return;
+    const buttons = [...$("launch-switch").querySelectorAll("button")];
+    function select(index) {
+      const day = days[index];
+      buttons.forEach((button, pos) => button.setAttribute("aria-pressed", String(pos === index)));
+      $("launch-count").textContent = day.recorded + " из 100 с первой записью";
+      $("launch-progress").value = Math.min(100, day.recorded);
+      const metrics = $("launch-metrics");
+      metrics.replaceChildren();
+      for (const [label, count] of [["Новые аккаунты", day.joined], ["Есть профиль", day.profiles_now],
+        ["Заказ или смена", day.recorded], ["Оплатили", day.paid]]) {
+        const cell = document.createElement("div");
+        const number = document.createElement("strong");
+        number.textContent = String(count);
+        cell.append(number, label);
+        metrics.append(cell);
+      }
+      $("launch-note").textContent = day.date + " · " + (day.rate_percent == null
+        ? "Пока нет новых аккаунтов." : "Дошли до записи: " + day.rate_percent.toLocaleString("ru-RU") + "%.")
+        + (day.tracking_complete ? "" : " Сбор событий за день неполный.");
+    }
+    buttons.forEach((button, index) => {
+      button.disabled = !days[index];
+      button.onclick = () => select(index);
+    });
+    select(days[1] && buttons[1].getAttribute("aria-pressed") === "true" ? 1 : 0);
+  }
+
   function renderAdminPanel(
     summary,
     reports,
@@ -1250,6 +1281,7 @@
     news,
     users,
   ) {
+    renderLaunchDays(summary.launch_days);
     const formatRetention = (metric) => (
       metric && metric.rate_percent !== null && metric.rate_percent !== undefined
         ? `${metric.rate_percent}% · ${metric.retained_users}/${metric.cohort_users}`
@@ -1985,6 +2017,7 @@
       ++ordersRequest;
       showMissingPickup = false;
       $("coefficient").value = "";
+      clearEstimate();
       $("shift-district").value = "";
       $("delivered-district").value = "";
       $("diary-goals").replaceChildren();
@@ -5136,6 +5169,7 @@
         return;
       }
       dirtyForms.delete(orderForm);
+      if (editor.fromEstimate) clearEstimate();
       prepareOrderEditor("manual");
       await showOrderDetail(result.order);
       loadDashboard().catch(showError);
@@ -5202,6 +5236,7 @@
     const container = $("order-accounting");
     container.replaceChildren();
     const cancelled = order.verification_status === "cancelled";
+    $("order-invite").hidden = cancelled || order.cash_cost_kopeks == null;
     $("order-detail-title").textContent = order.source === "manual" ? "Ручная запись заказа" : "Заказ из скриншота";
     $("order-detail-gross").textContent = orderCurrency.format(order.gross_payment_amount_kopeks / 100);
     $("order-detail-status").textContent = cancelled ? "Отменён" : "Подтверждён";
@@ -5763,13 +5798,15 @@
     if (totals?.unknown_order_costs) return { label: "Уточнить расходы по заказам", action: "orders" };
     if (totals?.unknown_expense_records) return { label: "Уточнить расходы по сменам", action: "edit-shifts" };
     if (totals?.records) return { label: "Открыть финансы", action: "diary" };
-    return { label: "Записать первую смену", action: "shifts" };
+    return { label: "Рассчитать заказ", action: "estimate" };
   }
 
   function renderMyShift() {
     const totals = lastOverview?.today;
     $("my-shift-status").textContent = activeShift
       ? activeShift.status === "paused" ? "На паузе" : "Идёт" : "Таймер выключен";
+    const empty = totals && !totals.records && !totals.pending_orders && !activeShift;
+    $("my-shift-today").classList.toggle("no-records", Boolean(empty));
     const money = (value) => value == null ? "—" : orderCurrency.format(value);
     $("today-gross").textContent = money(totals?.gross);
     $("today-expenses").textContent = money(totals?.expenses);
@@ -5778,7 +5815,9 @@
       ? "Есть заказы, которые нужно сверить со сменой."
       : totals?.unknown_expense_records ? "Чистый доход пока неизвестен. Уточни расходы."
         : totals?.records ? "Чистый доход по подтверждённым записям."
-          : lastOverview ? "Сегодня ещё нет подтверждённых записей." : "Сегодняшние итоги появятся после загрузки.";
+          : lastOverview ? empty
+            ? "Сегодня ещё нет записей. Сравни выплату с расходами или добавь выполненный заказ."
+            : "Сегодня ещё нет подтверждённых записей." : "Сегодняшние итоги появятся после загрузки.";
     const goal = lastOverview?.week_goal;
     $("my-shift-goal").textContent = goal?.target
       ? goal.net == null ? "Прогресс недельной цели появится после подтверждения расходов."
@@ -5791,7 +5830,8 @@
   $("my-shift-next").addEventListener("click", () => {
     if (!hasTelegramAuth) return showError({status: 401});
     const action = $("my-shift-next").dataset.action;
-    if (action === "complete") openActiveShiftForCompletion();
+    if (action === "estimate") openEstimator();
+    else if (action === "complete") openActiveShiftForCompletion();
     else if (action === "orders" || action === "edit-shifts") {
       if (!setView("diary")) return;
       if (period !== "day") setPeriod("day");
@@ -5909,11 +5949,32 @@
     }
   }
 
+  function openRequestedTool() {
+    const entry = new URLSearchParams(window.location.search).get("open");
+    if (entry === "estimate") openEstimator();
+    else if (entry === "ocr" && setView("privacy")) {
+      $("privacy-ocr").focus();
+      $("privacy-ocr").scrollIntoView({block: "start"});
+    } else if (entry === "order") setView("order");
+    else if (entry === "orderlist" || entry === "orderlist_missing_pickup") {
+      showMissingPickup = entry === "orderlist_missing_pickup";
+      setView("orderlist");
+    }
+    const candidateId = new URLSearchParams(window.location.search).get("order_candidate");
+    if (/^[1-9][0-9]{0,15}$/.test(candidateId || "")) {
+      openOrderCandidate(candidateId).catch((error) => {
+        $("order-editor-message").textContent = error.status === 403
+          ? "Проверь согласие на OCR в разделе «Правовая информация»." : "Черновик заказа недоступен.";
+      });
+    }
+  }
+
   function loadHomePanels() {
     loadRewards();
     loadJourney();
     renderMyShift();
     loadOverviewInsights();
+    openRequestedTool();
     loadActiveShift().catch(() => {
       if (!activeShift) $("my-shift-status").textContent = "Статус недоступен";
     });
@@ -5937,7 +5998,8 @@
     const { rate, perKm } = calculateIncomeRates(net, minutes, distance);
     return {
       net, rate, perKm,
-      reachesTarget: rate !== null && Number.isFinite(target) && target >= 0 ? rate >= target : null,
+      reachesTarget: rate !== null && Number.isFinite(target) && target >= 0
+        ? Math.round(net * 100) * 60 >= Math.round(target * 100) * minutes : null,
     };
   }
 
@@ -5947,19 +6009,69 @@
     const result = calculateOffer(input("offer-payout"), input("offer-costs"), input("offer-minutes"),
       input("offer-distance"), input("offer-target"));
     if (!result) return;
+    $("offer-output").hidden = false;
+    $("offer-net").textContent = result.net == null ? "Расходы неизвестны" : orderCurrency.format(result.net);
+    $("offer-net").classList.toggle("negative", result.net < 0);
+    $("offer-rate").textContent = result.rate == null ? "" : orderCurrency.format(result.rate) + "/ч";
+    $("offer-km").textContent = result.perKm == null ? "" : orderCurrency.format(result.perKm) + "/км";
     const notes = [];
-    if (result.net === null) notes.push("Чистый доход неизвестен без расходов.");
-    else notes.push(orderCurrency.format(result.net) + " после введённых расходов.");
-    if (result.rate === null) notes.push("Ставка требует расходов и времени.");
-    else notes.push(orderCurrency.format(result.rate) + "/ч по этому предложению.");
-    if (result.perKm !== null) notes.push(orderCurrency.format(result.perKm) + "/км.");
-    if (result.reachesTarget === true) notes.push("По введённым параметрам достигает твоего минимума.");
-    if (result.reachesTarget === false) notes.push("По введённым параметрам ниже твоего минимума.");
+    if (result.net === null) notes.push("Введи расходы. Если их не было, укажи 0.");
+    else if (result.rate == null) notes.push("Добавь минуты с ожиданием для расчёта за час.");
+    if (result.reachesTarget != null) {
+      const minimum = Math.ceil(Math.round(input("offer-target") * 100) * input("offer-minutes") / 60)
+        + Math.round(input("offer-costs") * 100);
+      notes.push((result.reachesTarget ? "Твой минимум достигнут." : "Ниже твоего минимума.")
+        + " Для твоей цели нужна выплата от " + orderCurrency.format(minimum / 100) + ".");
+    }
+    notes.push("Предварительный расчёт. Заказ ещё не записан.");
     $("offer-result").textContent = notes.join(" ");
+    $("offer-output").scrollIntoView({ block: "nearest" });
   });
-  $("offer-form").addEventListener("input", () => {
-    $("offer-result").textContent = "Данные изменились. Рассчитай снова.";
+  $("offer-form").addEventListener("input", () => { $("offer-output").hidden = true; });
+
+  function openEstimator() {
+    const calculator = $("offer-calculator");
+    calculator.open = true;
+    calculator.scrollIntoView({ block: "start" });
+    $("offer-payout").focus({ preventScroll: true });
+  }
+
+  function clearEstimate() {
+    $("offer-form").reset();
+    $("offer-output").hidden = true;
+    $("offer-calculator").open = false;
+    for (const id of ["offer-net", "offer-rate", "offer-km", "offer-result"]) $(id).textContent = "";
+  }
+
+  $("offer-transfer").addEventListener("click", () => {
+    if (!hasTelegramAuth) return showError({status: 401});
+    if ($("offer-output").hidden || !$("offer-form").reportValidity() || orderEditor.busy) return;
+    if (orderEditor.mode !== "manual" || dirtyForms.has(orderForm)
+        || ["order-gross", "order-cost", "order-distance", "order-started", "order-completed"].some((id) => $(id).value)) {
+      if (setView("order")) showToast("Сначала заверши открытую запись. Расчёт остался на Обзоре.");
+      return;
+    }
+    if (!setView("order")) return;
+    prepareOrderEditor("manual");
+    orderEditor.fromEstimate = true;
+    $("order-gross").value = $("offer-payout").value;
+    $("order-cost").value = $("offer-costs").value;
+    $("order-distance").value = $("offer-distance").value;
+    $("order-editor-message").textContent = "Проверь фактическую выплату, расходы и путь. Время начала и окончания укажи по факту.";
+    dirtyForms.add(orderForm);
   });
+
+  // Fixed public copy. Never share the current URL, identity, draft, or calculator inputs.
+  function inviteColleague() {
+    const link = "https://t.me/taxi_forecast_msk_bot?start=estimate";
+    const text = "Сколько остаётся с заказа после расходов? В MOVENTA можно бесплатно посчитать ₽/ч и ₽/км для такси и доставки.";
+    const share = "https://t.me/share/url?" + new URLSearchParams({ url: link, text });
+    try {
+      if (typeof tg?.openTelegramLink === "function") return tg.openTelegramLink(share);
+    } catch { /* Older Telegram clients can open the same share sheet via a link. */ }
+    window.open(share, "_blank", "noopener,noreferrer");
+  }
+  document.querySelectorAll("[data-invite]").forEach((button) => button.addEventListener("click", inviteColleague));
 
   let financeScope = null;
 
@@ -7129,22 +7241,6 @@
         }
         onboardingScreen.hidden = true;
         loadHomePanels();
-        const entry = new URLSearchParams(window.location.search).get("open");
-        if (entry === "ocr" && setView("privacy")) {
-          $("privacy-ocr").focus();
-          $("privacy-ocr").scrollIntoView({block: "start"});
-        } else if (entry === "order") setView("order");
-        else if (entry === "orderlist" || entry === "orderlist_missing_pickup") {
-          showMissingPickup = entry === "orderlist_missing_pickup";
-          setView("orderlist");
-        }
-        const candidateId = new URLSearchParams(window.location.search).get("order_candidate");
-        if (/^[1-9][0-9]{0,15}$/.test(candidateId || "")) {
-          openOrderCandidate(candidateId).catch((error) => {
-            $("order-editor-message").textContent = error.status === 403
-              ? "Проверь согласие на OCR в разделе «Правовая информация»." : "Черновик заказа недоступен.";
-          });
-        }
         loadCityWeather().catch(showError);
         loadMapResources().catch(showError);
       } catch (error) {

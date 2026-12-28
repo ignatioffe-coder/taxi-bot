@@ -64,6 +64,9 @@ async def send_app_launcher(message: types.Message, text: str) -> None:
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
+    if message.chat.type != "private":
+        await message.answer("Открой MOVENTA в личном чате с ботом, чтобы записать заказ.")
+        return
     user = message.from_user
     if user:
         database.add_user(
@@ -73,12 +76,16 @@ async def cmd_start(message: types.Message):
             "",
         )
 
-    await send_app_launcher(
-        message,
-        "🚕 MOVENTA — приложение для водителей такси и курьеров.\n\n"
-        "Записывай смены, доходы и расходы, следи за прибылью "
-        "и находи спрос по районам Москвы.\n\n"
+    await message.answer(
+        "Сколько останется с заказа?\n\n"
+        "Введи выплату и расходы. Добавь время с ожиданием и весь путь, "
+        "чтобы сравнить заказы по рублям в час и за километр.\n\n"
+        "Расчёт и дневник смен бесплатны. Фото и привязка карты не нужны.\n"
         f"Политика конфиденциальности: {config.WEBAPP_URL}/legal/privacy",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Рассчитать заказ", web_app=WebAppInfo(url=f"{config.WEBAPP_URL}/?open=estimate"))],
+            [InlineKeyboardButton(text="Открыть MOVENTA", web_app=WebAppInfo(url=config.WEBAPP_URL))],
+        ]),
     )
 
 
@@ -93,7 +100,8 @@ async def cmd_help(message: types.Message):
         message,
         "Все функции MOVENTA находятся в Mini App. "
         "Открой его кнопкой под этим сообщением.\n\n"
-        "Пробный период — 7 дней, затем подписка 500 ₽ за 30 дней. "
+        "Free — бесплатно. Расчёт заказа и дневник смен доступны сразу. "
+        f"Premium — {subscriptions.plan_price('premium')} ₽, Pro — {subscriptions.plan_price('pro')} ₽ за 30 дней. "
         + (
             "Автопродление через ЮKassa включено. "
             if config.YOOKASSA_RECURRING_ENABLED

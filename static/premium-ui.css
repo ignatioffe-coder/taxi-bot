@@ -171,3 +171,32 @@ html { background: #080b10; }
   #screenshot-orders-list .order-row { grid-template-columns: minmax(0,1fr); }
   .order-row .shift-money { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; text-align: left; }
 }
+
+#my-shift-today.no-records :is(.hero-value-label, #today-net, .line, .grid2) { display:none; }
+#my-shift-today.no-records #my-shift-finance-note { margin-top: 10px; font-size: 14px; color: #e4e6eb; }
+#offer-calculator { padding: 4px 13px; scroll-margin-top: 80px; border-color:#564334; }
+#offer-calculator > summary { display:flex; align-items:center; gap:9px; min-height:48px; font-size:14px; }
+#offer-calculator > summary::after { content:"+"; color:var(--amber); margin-left:auto; font-size:20px; }
+#offer-calculator[open] > summary::after { content:"−"; }
+.offer-symbol { color:#ffc58e; background:#473121; border-radius:10px; padding:6px 10px; }
+#offer-form { gap:12px; padding:4px 0 10px; }
+.offer-fields, #launch-metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.offer-fields .field { min-width:0; }
+.offer-fields input { min-width:0; padding-inline:9px; font-size:16px; }
+.offer-fields input::placeholder { font-size:13px; }
+.offer-threshold summary,.launch-card summary { min-height:44px; cursor:pointer; padding-block:12px; font-size:13px; color:#ffb97e; }
+#offer-output, .launch-card { background:linear-gradient(125deg,#202c34,#191f26); border:1px solid #3b505b; padding:13px; border-radius:17px; }
+#offer-output { scroll-margin-block:85px 100px; }
+#offer-net, #launch-count { display:block; font-size:clamp(20px,5vw,25px); letter-spacing:-.4px; font-weight:750; margin:5px 0; overflow-wrap:anywhere; }
+.offer-rates { display:flex; flex-wrap:wrap; gap:6px; color:#8ce5b8; font-weight:700; font-size:14px; }
+.offer-rates span:empty { display:none; }
+#offer-result, #launch-note { margin:8px 0; }
+#offer-transfer,.invite-strip button { width:100%; min-height:44px; padding:9px; white-space:normal; line-height:1.35; }
+.invite-strip p { margin:4px 0 10px; }
+#order-invite { margin-top:12px; min-height:44px; text-align:left; }
+#launch-switch { display:flex; gap:5px; background:#11171d; border-radius:14px; padding:4px; margin-block:12px; }
+#launch-switch button { flex:1; min-height:44px; border:0; border-radius:11px; background:transparent; color:#c9d2dc; }
+#launch-switch [aria-pressed=true] { color:#291807; background:#ffad65; font-weight:700; }
+#launch-progress { width:100%; accent-color:var(--amber); margin-bottom:12px; height:12px; }
+#launch-metrics div { padding:10px; border-radius:12px; background:#10171ecc; color:#c3ced9; font-size:12px; }
+#launch-metrics strong { display:block; font-size:20px; color:var(--text); }

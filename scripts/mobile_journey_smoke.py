@@ -27,7 +27,7 @@ async def smoke(browser, base, width, role, plan, uid):
     page.on("request", lambda r: paths.append(r.url.split("?")[0].removeprefix(base)))
     page.on("dialog", lambda dialog: dialog.accept())
     init = signed_init_data({"id": uid, "first_name": "Test"}, config.BOT_TOKEN, int(time.time()))
-    await page.add_init_script("window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(init) + "}}")
+    await page.add_init_script("window.Telegram={WebApp:{ready(){},expand(){},openTelegramLink(link){window.shared=link},initData:" + json.dumps(init) + "}}")
     async def local(route):
         if route.request.url.startswith(base + "/"):
             await route.continue_()
@@ -40,7 +40,7 @@ async def smoke(browser, base, width, role, plan, uid):
         assert not errors, errors
     click = page.locator
     try:
-        await page.goto(base + "/")
+        await page.goto(base + ("/?open=estimate" if uid % 2 == 0 else "/"))
         await click("#onboarding-name").fill("Test")
         await click('#onboarding-form input[value="' + role + '"]').check(force=True)
         await click("#onboarding-vehicle").select_option("car" if role == "taxi" else "foot")
@@ -56,7 +56,33 @@ async def smoke(browser, base, width, role, plan, uid):
             await page.reload()
             await page.wait_for_selector("#onboarding-screen", state="hidden")
         await fits("overview")
-        await click('#view-overview [data-open-view="order"]').click()
+        if uid % 2:
+            await click('#my-shift-next[data-action="estimate"]').click()
+        await click("#offer-calculator[open]").wait_for()
+        await click("#offer-payout").fill("500")
+        await click("#offer-minutes").fill("30")
+        await click("#offer-distance").fill("5")
+        calculate = click("#offer-form button[type=submit]")
+        await calculate.click()
+        assert "неизвестны" in await click("#offer-net").inner_text()
+        await click("#offer-costs").fill("100")
+        assert await click("#offer-output").is_hidden()
+        await click(".offer-threshold summary").click()
+        await click("#offer-target").fill("900")
+        await calculate.click()
+        for field, value in (("net", "400"), ("rate", "800"), ("km", "80"), ("result", "550")):
+            assert value in await click("#offer-"+field).inner_text()
+        await fits("overview")
+        if uid in (90000, 90003, 90004):
+            await click("#offer-transfer").click()
+            await fits("order")
+            assert not await click("#order-finished").is_checked()
+            for field, value in (("gross","500"), ("cost","100"), ("distance","5"), ("started",""), ("completed","")):
+                assert value == await click("#order-"+field).input_value()
+            await click("#order-cost").fill("")
+        else:
+            await click('#view-overview [data-open-view="order"]').click()
+        assert "/api/orders/manual" not in paths
         await click("#order-gross").fill("224.26")
         await click("#order-distance").fill("2")
         await click("#order-finished").check()
@@ -72,6 +98,13 @@ async def smoke(browser, base, width, role, plan, uid):
         await click('#order-save').click()
         await fits("orderresult")
         assert "200,01" in await click("#order-detail-net").inner_text()
+        await click("#order-invite").click()
+        from urllib.parse import parse_qs, urlsplit
+        share = urlsplit(await page.evaluate("window.shared"))
+        assert (share.netloc, share.path) == ("t.me", "/share/url")
+        fields = parse_qs(share.query)
+        assert fields["url"] == ["https://t.me/taxi_forecast_msk_bot?start=estimate"]
+        assert set(fields) == {"text","url"} and not any(ch.isdigit() for ch in fields["text"][0])
         await click('[data-view="overview"]').click()
         await page.wait_for_function("document.getElementById('today-net').textContent.includes('200,01')")
         await click("#journey-overview").click()
@@ -101,6 +134,11 @@ async def smoke(browser, base, width, role, plan, uid):
             await click('[data-open-view="admin"]').click()
             await click("#admin-retry").click()
             await page.wait_for_selector("#admin-panel")
+            await page.wait_for_selector("#launch-card")
+            assert "3 из 100" in await click("#launch-count").inner_text()
+            await click("#launch-switch button").last.click()
+            assert "0 из 100" in await click("#launch-count").inner_text()
+            await click("#launch-switch button").first.click()
             await click("#page-back").click()
             await fits("profile")
             for view, panel in (("admin","admin-panel"), ("partner","partner-profile-card")):

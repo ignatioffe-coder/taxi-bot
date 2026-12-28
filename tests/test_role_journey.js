@@ -41,3 +41,20 @@ assert.equal(ctx.calculateOffer(224.26, NaN, 60, 2, 200).rate, null);
   await stale;
   assert.deepEqual(calls, ["current"]);
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+assert.equal(ctx.myShiftNextAction(null, {records:0}).action, "estimate");
+assert.equal(ctx.calculateOffer(300, 100, 30, 2, 400).reachesTarget, true);
+assert.equal(ctx.calculateOffer(300, 100, 30, 2, 400.01).reachesTarget, false);
+assert.equal(ctx.calculateOffer(300, 0, NaN, 2, 100).reachesTarget, null);
+assert.equal(ctx.calculateOffer(300, 0, 30, 0, 100).perKm, null);
+const shareContext = vm.createContext({ URLSearchParams, tg: null,
+  window: {open: (url, target, flags) => {
+    const link = new URL(url);
+    assert.equal(link.origin + link.pathname, "https://t.me/share/url");
+    assert.equal(link.searchParams.get("url"), "https://t.me/taxi_forecast_msk_bot?start=estimate");
+    assert.deepEqual([...link.searchParams.keys()], ["url", "text"]);
+    assert.doesNotMatch(link.searchParams.get("text"), /[0-9]/);
+    assert.equal(flags, "noopener,noreferrer");
+  }}});
+vm.runInContext(part("function inviteColleague(", 'document.querySelectorAll("[data-invite]")'), shareContext);
+shareContext.inviteColleague();
