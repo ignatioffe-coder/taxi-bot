@@ -582,7 +582,12 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
                                     reply_markup=markup)
         elif result.get("reason") == "possible_duplicate":
             await callback.answer("Возможный дубль", show_alert=True)
-            await message.edit_text("Похожий заказ уже есть. Проверь историю MOVENTA; новый заказ не записан.")
+            await message.edit_text(
+                "Похожий заказ уже есть. Открой историю MOVENTA и уточни район в этой записи.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [_ocr_webapp_button("orderlist", "Открыть историю заказов")],
+                ]),
+            )
         else:
             await callback.answer("Не удалось сохранить заказ", show_alert=True)
     else:

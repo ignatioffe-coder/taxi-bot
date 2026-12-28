@@ -1567,6 +1567,28 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(database.last_consent(123456, "ocr"))
             self.assertEqual(database.get_courier_ocr_demand(123456, test_today)[0]["median_pp"], 60)
 
+            # Simulate an old row whose district was never captured.
+            with sqlite3.connect(config.DB_PATH) as conn:
+                order_id, revision = conn.execute("SELECT id, revision FROM work_orders").fetchone()
+                observation.update(district=None, district_source=None)
+                conn.execute("UPDATE work_orders SET courier_demand = ? WHERE id = ?",
+                             (json.dumps(observation), order_id))
+            self.assertEqual(database.get_courier_ocr_demand(123456, test_today), [])
+            headers = {"X-Telegram-Init-Data": self.init_data}
+            edited = await self.client.patch(f"/api/orders/{order_id}", headers=headers, json={
+                "revision": revision, "gross_payment_amount_kopeks": 22426,
+                "cash_cost_kopeks": None, "distance_km": 2,
+                "completed_at": "2026-12-28 10:30:00", "entered_work_date": "2026-12-28",
+                "demand_context": {"district": "Раменки"},
+            })
+            self.assertEqual(edited.status, 200, await edited.text())
+            dashboard = await self.client.get("/api/dashboard?work_type=courier", headers=headers)
+            samples = (await dashboard.json())["courier_order_demand"]
+            self.assertEqual([(row["district"], row["orders"], row["median_pp"]) for row in samples],
+                             [("Раменки", 1, 60)])
+            with sqlite3.connect(config.DB_PATH) as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM work_orders").fetchone()[0], 1)
+
     async def test_order_lifecycle_manual_edit_and_cancel(self):
         import database
         import uuid

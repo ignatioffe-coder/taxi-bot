@@ -25,7 +25,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 12_000_000
 TTL = 600
 LIMIT = 128
-CHAT_OCR_VERSION = "chat-ocr-3"
+CHAT_OCR_VERSION = "chat-ocr-4"
 
 @dataclass(frozen=True)
 class Upload:
@@ -156,6 +156,37 @@ def _timestamp(value):
         except ValueError:continue
     return None
 
+_PICKUP_UI = re.compile(r"^(?:[•·©®⌃∧^]+|точка забора|адрес забора|показать на карте)$", re.I)
+_STREET_PREFIX = re.compile(r"^(?:ул(?:ица|\.)|проспект|пр-т|шоссе|переулок|бульвар|набережная|проезд)\s+", re.I)
+_HOUSE_LINE = re.compile(r"^(?:д(?:ом)?\.?\s*)?\d{1,4}[а-яa-z]?(?:/\d{1,4}[а-яa-z]?)?(?:\s*(?:к(?:орп(?:ус)?)?\.?|с(?:тр(?:оение)?)?\.?)\s*\d{1,3}[а-яa-z]?)?$", re.I)
+
+
+def _pickup_district(value, following, known):
+    candidates = [value] if value else []
+    for line in following:
+        if PRIVATE_LABEL.match(line) or PICKUP.match(line) or PHONE.search(line) or ORDER_ID.search(line):
+            break
+        if _PICKUP_UI.fullmatch(line):
+            continue
+        candidates.append(line)
+        if len(candidates) == 2:
+            break
+    if not candidates:
+        return None, False
+    value = re.sub(r"^(?:г\.\s*)?москва\s*,\s*", "", candidates[0], flags=re.I)
+    marker = re.match(r"^(?:район|р-н)(?:\s*:\s*|\s+)", value, re.I)
+    district_key = (value[marker.end():] if marker else value).casefold().replace("ё", "е")
+    if (marker or not _STREET_PREFIX.match(value)) and district_key in known:
+        return known[district_key], False
+    if len(candidates) == 2:
+        following = candidates[1]
+        if "," not in value.rstrip(",") and _HOUSE_LINE.fullmatch(following):
+            value = f"{value.rstrip(',')}, {following}"
+        elif re.match(r"^(?:корпус|корп\.|строение|стр\.)\s*", following, re.I):
+            value = f"{value} {following}"
+    return lookup_district(value), True
+
+
 def financial_evidence(page, district_names=()):
     """Return only typed allowlisted evidence. Never return any original line."""
     evidence={"gross":set(),"distance":set(),"started_at":set(),"completed_at":set(),
@@ -168,14 +199,10 @@ def financial_evidence(page, district_names=()):
         following=lines[i+1] if i+1<len(lines) else ""
         pickup=PICKUP.match(line)
         if pickup:
-            value=pickup.group(1).strip() or following
-            label = re.match(r"^(?:район|р-н)(?:\s*:\s*|\s+)", value, re.I)
-            key = (value[label.end():] if label else value).casefold().replace("ё", "е")
-            street_like = re.match(r"^(?:улица|проспект|шоссе|переулок|бульвар)\s+", key)
-            district = (known.get(key) if label or not street_like else None) or lookup_district(value)
+            district, has_value = _pickup_district(pickup.group(1).strip(), lines[i + 1:i + 5], known)
             if district in district_names:
                 evidence["district"].add(district)
-            else:
+            elif has_value:
                 evidence["pickup_unknown"] = True
             continue
         # Ignore all recipient/contact/order-number lines, including embedded phone/address text.

@@ -127,7 +127,13 @@ class TestPickupAddress(unittest.TestCase):
             ("Откуда: проспект Вернадского", None),
             ("Откуда: вымышленная улица, 6", None),
             ("Откуда: проспект Вернадского, 6к99", None),
+            ("Откуда: проспект Вернадского, 6\nкорпус 99", None),
             ("Куда: проспект Вернадского, 6", None),
+            ("Откуда: улица Арбат, 10", "Арбат"),
+            ("Откуда: Сокольническая площадь, 4", "Сокольники"),
+            ("Куда: проспект Вернадского, 19\nОткуда\nПоказать на карте\nМосква, проспект Вернадского,\nд. 6", "Раменки"),
+            ("Откуда\nПоказать на карте\nКуда\nпроспект Вернадского, 6", None),
+            ("Откуда\nПолучатель: тест\nпроспект Вернадского, 6", None),
             ("Откуда: проспект Вернадского, 6\nОткуда: проспект Вернадского, 19", None),
         ]
         for source, expected in cases:
@@ -156,7 +162,7 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
         font = ImageFont.truetype("DejaVuSans.ttf", 42)
 
         def jpeg(lines):
-            image = Image.new("RGB", (1050, 460), "white")
+            image = Image.new("RGB", (1050, 850), "white")
             ImageDraw.Draw(image).multiline_text((30, 25), "\n".join(lines), fill="black", font=font, spacing=10)
             data = io.BytesIO()
             image.save(data, "JPEG", quality=73)
@@ -165,8 +171,9 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
         pictures = [
             jpeg(["Яндекс Про", "Оплата за заказ: 94,34 руб.", "Расстояние: 0,2 км",
                   "Начало: 28.12.2026 13:14", "Завершение: 28.12.2026 13:35"]),
-            jpeg(["Расстояние: 0,3 км", "Доплата 75%", "За заказ 60%", "За рейтинг 15%",
-                  "Откуда: проспект Вернадского, 6", "Куда: проспект Вернадского, 19"]),
+            jpeg(["Детали заказа", "Расстояние: 0,3 км", "Доплата 30%", "За заказ 15%", "За рейтинг 15%",
+                  "Откуда", "Показать на карте", "проспект Вернадского,", "д. 6",
+                  "Куда: проспект Вернадского, 19"]),
         ]
         user = {"id": 123, "is_bot": False, "first_name": "Synthetic"}
         def msg(num, **fields):
@@ -174,7 +181,7 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
                 "chat": {"id": 123, "type": "private"}, "from": user, **fields})
         def photo(num):
             return msg(num, media_group_id="album", photo=[{
-                "file_id": str(num), "file_unique_id": str(num), "width": 1050, "height": 460,
+                "file_id": str(num), "file_unique_id": str(num), "width": 1050, "height": 850,
             }])
         async def callback(data):
             await bot.handle_chat_ocr_preview(SimpleNamespace(
@@ -204,7 +211,7 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Уточни расстояние", answer.await_args.args[0])
             await bot.handle_chat_ocr_correction(msg(100, reply_to_message=msg(99).model_dump(by_alias=True), text="0,2"))
             preview = answer.await_args
-            self.assertIn("60 п.п.", preview.args[0])
+            self.assertIn("15 п.п.", preview.args[0])
             self.assertIn("Район забора: Раменки", preview.args[0])
             save = preview.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
             await callback(save)
@@ -215,5 +222,5 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rows, [(9434, 0.2, "2026-12-28 13:14:00", "2026-12-28 13:35:00")])
             observations = bot.database.get_courier_ocr_demand(123, datetime(2026, 12, 28, 15))
             self.assertEqual([(row["district"], row["orders"], row["median_pp"]) for row in observations],
-                             [("Раменки", 1, 60)])
+                             [("Раменки", 1, 15)])
             self.assertEqual(bot.database.get_courier_ocr_demand(124, datetime(2026, 12, 28, 15)), [])
