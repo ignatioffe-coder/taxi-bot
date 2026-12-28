@@ -8,8 +8,8 @@
 <title>MOVENTA</title>
 <link href="/static/styles.css?v=207" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=224"></script>
-<script defer src="/static/local-ocr-bridge.js?v=1"></script>
+<script defer="" src="/static/app.js?v=225"></script>
+<script defer src="/static/local-ocr-bridge.js?v=2"></script>
 </head>
 <body>
 <main class="app-shell" data-active-view="overview">
@@ -520,7 +520,7 @@
 <button class="text-button" id="order-editor-reset" type="button" hidden>Вернуться к ручному вводу</button>
 </form>
 </article>
-<article class="card form"><div class="badge"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span></div><h2>Скриншот заказа</h2><p class="muted" id="order-ocr-status" role="status"></p><p class="muted">Отправь скриншот выполненного заказа боту MOVENTA в Telegram. Если кадров несколько, отправь их одним альбомом. Закрой личные данные на фото. Проверь распознанные суммы в чате или исправь их в приложении.</p><button class="action" id="order-open-chat" disabled type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Перейти в чат с ботом</button><button class="text-button" data-open-view="privacy" type="button">Настроить согласие на OCR</button><button class="secondary" data-open-view="orderlist" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6V3Zm9 0v4h4M9 11h6m-6 4h6"></path></svg></span>История заказов</button></article>
+<article class="card form"><div class="badge"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span></div><h2>Скриншот заказа</h2><p class="muted" id="order-ocr-status" role="status"></p><p class="muted">Если доступно распознавание в чате, перед отправкой скрой личные данные. Для локального OCR выбери снимки прямо в приложении: они не отправляются боту.</p><button class="secondary" id="order-open-chat" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Перейти в чат с ботом</button><button class="text-button" data-open-view="privacy" type="button">Настроить согласие на OCR</button><button class="secondary" data-open-view="orderlist" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6V3Zm9 0v4h4M9 11h6m-6 4h6"></path></svg></span>История заказов</button></article>
 </section>
 <section class="view" data-owner="diary" data-title="История заказов" id="view-orderlist">
 <div id="orderlist-mount"></div>

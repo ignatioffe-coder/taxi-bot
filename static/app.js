@@ -1830,25 +1830,30 @@
   });
   async function refreshOcrEntry() {
     const status = $("order-ocr-status");
-    $("order-open-chat").disabled = true;
-    status.textContent = "Проверяем доступность OCR…";
+    // Opening the bot chat is navigation, not consent to send a screenshot.
+    $("order-open-chat").disabled = false;
+    status.textContent = "Проверяем доступность OCR в чате…";
     try {
       const { ocr } = await (await api("/api/privacy/consents")).json();
-      if (!ocr.version) status.textContent = "Документ для OCR пока недоступен. Можно записать заказ вручную.";
-      else if (!ocr.accepted) status.textContent = "Для распознавания нужно согласие. Ручной ввод уже доступен.";
-      else {
-        $("order-open-chat").disabled = false;
-        status.textContent = "Распознавание доступно в чате с ботом.";
-      }
+      if (!ocr.version) status.textContent = "OCR в чате пока недоступен. Не отправляй скриншоты в чат.";
+      else if (!ocr.accepted) status.textContent = "Для распознавания в чате нужно согласие. Ручной ввод доступен.";
+      else status.textContent = "Распознавание доступно в чате с ботом.";
     } catch (error) {
-      status.textContent = "Не удалось проверить OCR. Используй ручной ввод.";
+      status.textContent = "Не удалось проверить OCR в чате. Используй ручной ввод.";
     }
   }
 
-  $("order-open-chat").addEventListener("click", () => {
-    if (hasTelegramAuth && typeof tg.close === "function") tg.close();
-    else showToast("Открой чат с ботом MOVENTA в Telegram и отправь скриншот.");
-  });
+  function openMoventaChat() {
+    const botLink = "https://t.me/taxi_forecast_msk_bot";
+    try {
+      if (typeof tg?.openTelegramLink === "function") { tg.openTelegramLink(botLink); return; }
+    } catch (error) { /* older WebView fallback */ }
+    try {
+      if (hasTelegramAuth && typeof tg?.close === "function") { tg.close(); return; }
+    } catch (error) { /* external browser fallback */ }
+    window.location.assign(botLink);
+  }
+  $("order-open-chat").addEventListener("click", openMoventaChat);
 
   function fitCoefficientMapToViewport() {
     if (

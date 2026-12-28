@@ -13,6 +13,7 @@ import time
 from urllib.parse import urlparse
 from datetime import date, datetime, time as datetime_time, timedelta
 from pathlib import Path
+from zipfile import BadZipFile
 from urllib.parse import parse_qsl
 
 from aiohttp import web
@@ -24,6 +25,7 @@ import database
 import courier_planner
 import events
 import legal_documents
+import local_ocr_assets
 import demand_forecasting
 import external_factors
 import heatmap
@@ -2973,6 +2975,10 @@ async def delete_personal_data(request: web.Request) -> web.Response:
 
 
 def create_app() -> web.Application:
+    try:
+        local_ocr_assets.restore_local_ocr_assets(Path(config.DB_PATH).parent, STATIC_DIR)
+    except (OSError, ValueError, BadZipFile):
+        logging.getLogger(__name__).warning("Local OCR preview unavailable; manual order flow retained")
     app = web.Application(
         middlewares=[
             api_rate_limit_middleware,

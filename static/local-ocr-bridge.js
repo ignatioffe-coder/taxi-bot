@@ -32,6 +32,17 @@
   const note = document.createElement('p'); note.className='muted'; note.setAttribute('role','status');
   panel.append(open,frameBox,apply,note);
   form.before(panel);
+  // Place the primary entry next to the legacy chat navigation too.
+  const chat = byId('order-open-chat');
+  const cardEntry = document.createElement('button');
+  cardEntry.type = 'button'; cardEntry.className = 'action'; cardEntry.hidden = true;
+  cardEntry.id = 'order-local-ocr-entry'; cardEntry.textContent = 'Распознать скриншоты на телефоне';
+  if (chat) chat.before(cardEntry);
+  cardEntry.addEventListener('click', () => {
+    if (!isManual() || !catalog) return;
+    if (!frame) open.click();
+    panel.scrollIntoView({block:'start'});
+  });
 
   function close(clear = true) {
     generation++;
@@ -53,7 +64,7 @@
       if (!asset.ok || !districts.ok) return;
       catalog = await districts.json();
       if (!Array.isArray(catalog)) return;
-      const refresh = () => { panel.hidden = !isManual(); if (panel.hidden) close(); };
+      const refresh = () => { panel.hidden = !isManual(); cardEntry.hidden = panel.hidden; if (panel.hidden) close(); };
       new MutationObserver(refresh).observe(view,{attributes:true,attributeFilter:['class']});
       new MutationObserver(refresh).observe(title,{childList:true,subtree:true,characterData:true});
       refresh();
