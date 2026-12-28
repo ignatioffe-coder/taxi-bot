@@ -7,6 +7,7 @@
 <meta content="#0e1013" name="theme-color"/>
 <title>MOVENTA</title>
 <link href="/static/styles.css?v=207" rel="stylesheet"/>
+<link href="/static/premium-ui.css?v=1" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script defer="" src="/static/app.js?v=225"></script>
 <script defer src="/static/local-ocr-bridge.js?v=3"></script>
@@ -14,7 +15,7 @@
 <body>
 <main class="app-shell" data-active-view="overview">
 <header class="topbar">
-<div class="head-left"><button aria-label="Назад" class="back" hidden="" id="page-back" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"></path></svg></span></button><div class="brand" id="header-brand"><div aria-hidden="true" class="brandmark">M</div>MOVENTA</div><h1 hidden="" id="page-title" tabindex="-1"></h1></div>
+<div class="head-left"><button aria-label="Назад" class="back" hidden="" id="page-back" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"></path></svg></span></button><div class="brand" id="header-brand"><div aria-hidden="true" class="brandmark"><svg viewBox="0 0 32 32"><path d="M5 23V9l11 9L27 9v14" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="27" cy="9" r="2.8" fill="currentColor"/></svg></div>MOVENTA</div><h1 hidden="" id="page-title" tabindex="-1"></h1></div>
 <button aria-controls="role-options" aria-expanded="false" class="role" id="role-control" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m5 11 2-6h10l2 6M3 11h18v7H3v-7Zm3 7v2m12-2v2M6 14h2m8 0h2"></path></svg></span><span id="role-label">Таксист</span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></svg></span></button>
 </header><div aria-label="Вид работы" class="mode-switch" hidden="" id="role-options" role="group">
 <button class="mode-button active" data-work-type="taxi" type="button">
@@ -47,17 +48,22 @@
 </nav>
 
 <section class="view active" data-owner="overview" data-title="Обзор" id="view-overview">
-<div class="row"><button class="location" data-open-view="districts" id="overview-location" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"></circle><path d="M12 2v4m0 12v4M2 12h4m12 0h4"></path></svg></span><span id="overview-district">Москва</span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></svg></span></button>
+<div class="overview-context row"><button class="location" data-open-view="districts" id="overview-location" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"></circle><path d="M12 2v4m0 12v4M2 12h4m12 0h4"></path></svg></span><span id="overview-district">Москва</span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></svg></span></button>
 <p class="brand-weather" id="city-weather"></p>
 </div>
 <article class="card hero" id="my-shift-today">
+<div class="overview-hero-art" aria-hidden="true"><svg viewBox="0 0 230 160" fill="none"><path d="M-10 145 38 100 74 119 111 78 153 94 189 54 248 68M-6 100 37 58 74 76 115 31 156 49 186 14 245 27M40 170 73 135 118 155 160 110 201 127 245 83M32-5 75 29 111 5m-8 165 51-76-39-63m86 139-1-43-11-73" stroke="currentColor" stroke-width="1"/><path d="M74 76 111 78 153 94 189 54 213 59" stroke="currentColor" stroke-width="2.6" stroke-dasharray="5 6" stroke-linecap="round"/><circle cx="74" cy="76" r="4" fill="currentColor"/><circle cx="213" cy="59" r="5" fill="currentColor"/></svg></div>
 <div class="now-decision-topline"><h2>Моя смена сегодня</h2><span id="my-shift-status" class="now-decision-badge">Проверяем</span></div>
-<div class="big" id="today-net">—</div><div class="muted" id="my-shift-finance-note" role="status">Чистый доход по подтверждённым записям</div>
+<div class="hero-value-label">Чистый доход</div><div class="big" id="today-net">—</div><div class="muted" id="my-shift-finance-note" role="status">Чистый доход по подтверждённым записям</div>
 <div class="line"></div><div class="grid2"><div class="metric"><span class="micro">Выручка</span><b id="today-gross">—</b></div><div class="metric"><span class="micro">Расходы</span><b id="today-expenses">—</b></div></div>
 <p id="my-shift-goal" class="muted"></p>
 <button class="primary-button" id="my-shift-next" type="button">Записать смену</button>
 </article>
-<div class="grid2 compact-quick-actions"><button class="action" data-open-view="order" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="15" rx="3" width="18" x="3" y="5"></rect><circle cx="12" cy="12.5" r="3"></circle><path d="M8 5l1-2h6l1 2"></path></svg></span>Добавить заказ</button><button class="secondary" data-open-view="diary" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="14" rx="3" width="18" x="3" y="5"></rect><path d="M3 9h18M15 14h2"></path></svg></span>Финансы</button></div>
+<div class="overview-quick-grid" role="group" aria-label="Быстрые действия">
+<button class="overview-quick overview-quick-primary" data-open-view="order" type="button"><span class="quick-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 4h8l2 3h2v13H4V7h2l2-3Z"/><path d="M9 13h6m-3-3v6"/></svg></span><strong>Добавить заказ</strong><small>Фото или вручную</small></button>
+<button class="overview-quick" data-open-view="districts" type="button"><span class="quick-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s7-6 7-12a7 7 0 1 0-14 0c0 6 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg></span><strong>Карта спроса</strong><small>Районы Москвы</small></button>
+<button class="overview-quick" data-open-view="shiftplanner" type="button"><span class="quick-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><strong>План смены</strong><small>Когда выйти</small></button>
+</div>
 <div id="overview-shift-mount"><section aria-labelledby="active-shift-title" class="section-block active-shift-card" id="active-shift-card">
 <div class="section-heading">
 <div><p class="eyebrow">Текущая смена</p><strong id="active-shift-title">Смена не начата</strong></div>
@@ -86,12 +92,6 @@
 </div>
 <p class="form-message" id="active-shift-message" role="status"></p>
 </section></div>
-<section class="now-decision-card card" id="courier-planner-card" hidden aria-labelledby="planner-card-heading">
-  <div class="now-decision-topline"><span class="eyebrow">Мой рабочий район</span><span class="now-decision-badge" id="planner-card-badge">План</span></div>
-  <h2 id="planner-card-heading">Когда выйти на смену</h2>
-  <p id="planner-card-summary" aria-live="polite">Выбери рабочий район и транспорт.</p>
-  <button class="ghost" data-open-view="shiftplanner" type="button">Открыть план смены</button>
-</section>
 <section aria-live="polite" class="now-decision-card card" id="now-decision-card">
 <div class="now-decision-topline"><span class="eyebrow">Следующий шаг</span><span class="now-decision-badge" id="now-decision-badge">Оценка</span></div>
 <h2 id="now-decision-title">Недостаточно данных</h2>
@@ -101,6 +101,12 @@
 <span id="now-decision-confidence"></span>
 </div>
 <button class="ghost" data-open-view="districts" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"></path></svg></span>Открыть карту</button>
+</section>
+<section class="now-decision-card card" id="courier-planner-card" hidden aria-labelledby="planner-card-heading">
+  <div class="now-decision-topline"><span class="eyebrow">Мой рабочий район</span><span class="now-decision-badge" id="planner-card-badge">План</span></div>
+  <h2 id="planner-card-heading">Когда выйти на смену</h2>
+  <p id="planner-card-summary" aria-live="polite">Выбери рабочий район и транспорт.</p>
+  <button class="ghost" data-open-view="shiftplanner" type="button">Открыть план смены</button>
 </section>
 <section aria-label="Прогресс MOVENTA" class="gamification-overview-card gamification-entry card" id="overview-gamification"><span aria-hidden="true" class="badge"><span class="icon"><svg viewBox="0 0 24 24"><path d="M8 3h8v9a4 4 0 0 1-8 0V3ZM8 5H4v3a5 5 0 0 0 4 5m8-8h4v3a5 5 0 0 1-4 5M12 16v5m-4 0h8"></path></svg></span></span><div class="grow">
 <div class="gamification-overview-head">
@@ -1020,7 +1026,7 @@
 </main>
 <section aria-labelledby="subscription-title" aria-modal="true" class="subscription-screen" hidden="" id="subscription-screen" role="dialog">
 <div class="subscription-card"><button aria-label="Закрыть" class="icon-btn" id="subscription-close" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"></path></svg></span></button>
-<div aria-hidden="true" class="brand-mark">M</div>
+<div aria-hidden="true" class="brand-mark"><svg viewBox="0 0 32 32"><path d="M5 23V9l11 9L27 9v14" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="27" cy="9" r="2.8" fill="currentColor"/></svg></div>
 <p class="eyebrow">ПОДПИСКА MOVENTA</p>
 <h1 id="subscription-title">Выбери тариф MOVENTA</h1>
 <p class="subscription-intro" id="subscription-status">Выбери тариф MOVENTA — доступ меняется после подтверждения оплаты.</p>
@@ -1052,11 +1058,12 @@
 </section>
 <section class="onboarding-screen" hidden="" id="onboarding-screen">
 <div class="onboarding-card">
-<div aria-hidden="true" class="brand-mark">M</div>
-<p class="eyebrow">ПЕРВЫЙ ШАГ</p>
+<div aria-hidden="true" class="brand-mark"><svg viewBox="0 0 32 32"><path d="M5 23V9l11 9L27 9v14" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="27" cy="9" r="2.8" fill="currentColor"/></svg></div>
+<p class="eyebrow">ТВОЙ РАБОЧИЙ КАБИНЕТ</p>
 <h1 id="onboarding-title">Проверяем профиль…</h1>
 <p class="onboarding-intro" id="onboarding-intro">Выбери роль, чтобы открыть дневник и план на смену.</p>
-<p class="muted">Первый шаг после входа — записать смену или заказ вручную. Для прогноза понадобится история.</p>
+<div class="onboarding-benefits" aria-label="Возможности MOVENTA"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19h18M5 15l4-4 4 2 6-7"/></svg> Доход после расходов</span><span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg> План смены</span><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-6 7-12a7 7 0 1 0-14 0c0 6 7 12 7 12Z"/><circle cx="12" cy="9" r="2"/></svg> Карта спроса</span></div>
+<p class="muted onboarding-first-step">Начни с первого заказа или смены. Персональный план строится на твоей истории.</p>
 <p><a href="/legal" target="_blank" rel="noopener">Правовая информация MOVENTA</a></p>
 <form class="data-form" hidden="" id="onboarding-form">
 <label for="onboarding-name">Как к тебе обращаться?</label>
