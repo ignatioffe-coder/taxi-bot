@@ -1966,6 +1966,33 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             132,
         )
 
+    async def test_taxi_nearby_horizons_follow_plan_on_dashboard(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers, plan_id="premium")
+        timestamp = config.get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+        districts = list(config.MOSCOW_DISTRICTS)[:8]
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            conn.executemany("INSERT INTO coefficients (user_id,district,coefficient,timestamp) VALUES (?,?,?,?)",
+                             [(uid, district, 4 - idx * 0.2, timestamp)
+                              for idx, district in enumerate(districts) for uid in (10, 11, 12)])
+            conn.commit()
+        for plan, expected in (("premium", {"30", "60"}), ("pro", {"30", "60", "120"})):
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                conn.execute("UPDATE user_subscriptions SET plan_id=? WHERE user_id=?", (plan,123456))
+                conn.commit()
+            with patch("external_factors.load_live_factors", return_value={}):
+                response = await self.client.get("/api/dashboard?work_type=taxi&period=week", headers=headers)
+            self.assertEqual(response.status, 200)
+            forecast = (await response.json())["forecast"]
+            self.assertEqual(forecast["status"], "available")
+            self.assertEqual(set(forecast["horizons_minutes"]), {int(value) for value in expected})
+            candidates = {item["district"]: item for item in forecast["after_delivery_candidates"]}
+            self.assertEqual(set(candidates), set(districts))
+            for item in list(candidates.values()) + forecast["items"]:
+                self.assertEqual(set(item["horizons"]), expected)
+            for item in forecast["items"]:
+                self.assertEqual(item["horizons"], candidates[item["district"]]["horizons"])
+
     async def test_dashboard_forecast_scopes_courier_data_to_current_user(self):
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers, plan_id="premium")

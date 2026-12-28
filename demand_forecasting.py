@@ -534,8 +534,22 @@ def _taxi_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             "Пока недостаточно замеров на это время. Добавляй коэффициенты, "
             "чтобы постепенно сформировать историю."
         ),
+        # Nearby recommendations must be able to use districts outside the
+        # seven citywide leaders, with exactly the same horizon scores.
+        "after_delivery_candidates": [
+            _nearby_candidate(item) for item in items
+            if item["confidence"] >= 45 and item["sample_count"] > 0
+        ],
         "items": items[:7],
     }
+
+
+def _nearby_candidate(item: dict) -> dict:
+    """Share only aggregate forecast fields needed on the map and nearby card."""
+    keys = ("district", "score", "score_base", "confidence", "sample_count",
+            "method", "horizons", "ranking_horizons")
+    return {key: (dict(item[key]) if isinstance(item[key], dict) else item[key])
+            for key in keys if key in item}
 
 
 def _courier_hints(inputs: dict) -> list[str]:
@@ -1211,14 +1225,7 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
         "empty_message": "Нет сохранённых смен с районом и часами работы.",
         "hints": _courier_hints(inputs),
         "after_delivery_candidates": [
-            {
-                "district": item["district"],
-                "score": item["score"],
-                "confidence": item["confidence"],
-                "sample_count": item["sample_count"],
-                "method": item.get("method", ""),
-            }
-            for item in items
+            _nearby_candidate(item) for item in items
             if item.get("method") != "poi_baseline"
             and int(item.get("effective_sample_count") or 0) >= 3
             and int(item.get("confidence") or 0) >= 50

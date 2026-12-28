@@ -627,10 +627,14 @@ async def dashboard(request: web.Request) -> web.Response:
     )
     if not subscriptions.has_feature(access["plan_id"], "long_forecast"):
         forecast["horizons_minutes"] = [30, 60]
-        for item in forecast.get("items", []):
-            horizons = item.get("horizons")
-            if isinstance(horizons, dict):
-                horizons.pop("120", None)
+        # Apply the entitlement to every forecast payload, not just the
+        # citywide cards. Nearby and map data must not expose Pro-only scores.
+        for collection in ("items", "after_delivery_candidates"):
+            for item in forecast.get(collection, []):
+                for key in ("horizons", "ranking_horizons"):
+                    horizons = item.get(key)
+                    if isinstance(horizons, dict):
+                        horizons.pop("120", None)
     summary = _summary_for_plan(summary, access["plan_id"])
     forecast_event_key = (
         f"forecast_view:{user['id']}:{work_type}:"

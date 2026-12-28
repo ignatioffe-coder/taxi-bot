@@ -135,6 +135,20 @@ class ForecastReleaseRegressions(unittest.TestCase):
         self.assertEqual(result["after_delivery_candidates"],[])
         self.assertLess(result["items"][0]["confidence"],45)
 
+    def test_taxi_nearby_candidates_include_reliable_districts_beyond_top_seven(self):
+        districts = list(config.MOSCOW_DISTRICTS)[:8]
+        reports = [report(4 - idx * 0.2, 1, uid, district)
+                   for idx, district in enumerate(districts) for uid in (1, 2, 3)]
+        result = build_forecast("taxi", {"reports": reports}, NOW)
+        self.assertEqual(result["status"], "available")
+        self.assertEqual(len(result["items"]), 7)
+        candidates = {item["district"]: item for item in result["after_delivery_candidates"]}
+        self.assertEqual(set(candidates), set(districts))
+        for item in result["items"]:
+            self.assertEqual(candidates[item["district"]]["horizons"], item["horizons"])
+            self.assertIsNot(candidates[item["district"]]["horizons"], item["horizons"])
+        self.assertFalse(any("user_id" in item for item in candidates.values()))
+
     def test_context_and_weak_forecasts_do_not_send_demand_push(self):
         import notifications
         for status, method, confidence in (

@@ -2084,9 +2084,7 @@
 
   function renderDistricts(groups, forecast = currentForecast) {
     currentForecast = forecast && forecast.work_type === workType ? forecast : null;
-    const forecastByDistrict = new Map(
-      (currentForecast ? currentForecast.items : []).map((item) => [item.district, item]),
-    );
+    const forecastByDistrict = forecastDistrictLookup(currentForecast);
     districtGroups = groups.map((group) => ({
       ...group,
       districts: group.districts.map((district) => ({
@@ -2132,14 +2130,16 @@
         statistic.textContent = mapLayer === "forecast" && district.forecast
           ? isContextForecast(district.forecast)
             ? contextForecastLabel
-            : `${scoreFor(district.forecast, selectedHorizon)}/100 · уверенность ${district.forecast.confidence}%`
+            : !hasMapForecast(district.forecast, selectedHorizon, workType)
+              ? `Нет оценки на ${selectedHorizon} мин`
+              : `${scoreFor(district.forecast, selectedHorizon)}/100 · уверенность ${district.forecast.confidence}%`
           : district.records
           ? `${district.avg_coefficient.toFixed(1)}x · ${district.records} зам. · ${formatCoefficientTime(district.last_update)}`
           : district.report_count
             ? `${district.report_count} ${plural(district.report_count, "сообщение", "сообщения", "сообщений")}`
             : "пока без замеров";
         if (mapLayer === "forecast" && district.forecast
-          ? !isContextForecast(district.forecast) : district.records || district.report_count) {
+          ? hasMapForecast(district.forecast, selectedHorizon, workType) : district.records || district.report_count) {
           statistic.classList.add("has-data");
         }
         row.append(name, statistic);
@@ -2325,7 +2325,7 @@
 
     const districts = groups.flatMap((group) => group.districts);
     const reportingDistricts = districts.filter((district) => (
-      mapLayer === "forecast" ? Boolean(district.forecast && !isContextForecast(district.forecast)) : district.records > 0
+      mapLayer === "forecast" ? hasMapForecast(district.forecast, selectedHorizon, workType) : district.records > 0
     )).length;
     const dataSignature = JSON.stringify(districts.map((district) => [
       district.name,
@@ -2385,7 +2385,7 @@
 
         const forecastItem = district.forecast;
         const hasData = mapLayer === "forecast"
-          ? Boolean(forecastItem && !isContextForecast(forecastItem))
+          ? hasMapForecast(forecastItem, selectedHorizon, workType)
           : district.records > 0;
         const reportCount = Number(district.report_count) || 0;
         const reporterCount = Number(district.reporters) || 0;
@@ -2401,6 +2401,7 @@
           ? forecastItem
             ? isContextForecast(forecastItem)
               ? contextForecastLabel
+              : !hasData ? `Нет оценки на ${selectedHorizon} мин`
               : `Сигнал: ${forecastScore}/100 · уверенность: ${forecastItem.confidence}% · наблюдений: ${forecastItem.sample_count}`
                 + (hasForecastHorizon(forecastItem, selectedHorizon) ? ` · горизонт: ${selectedHorizon} мин` : " · без выбранного горизонта")
             : "Для этого района пока недостаточно данных прогноза."
@@ -2417,7 +2418,7 @@
           },
           properties: {
             hintContent: mapLayer === "forecast" && forecastItem
-              ? `${district.name} · ${hasData ? `сигнал ${forecastScore}/100 · уверенность ${forecastItem.confidence}%` : contextForecastLabel}`
+              ? `${district.name} · ${hasData ? `сигнал ${forecastScore}/100 · уверенность ${forecastItem.confidence}%` : isContextForecast(forecastItem) ? contextForecastLabel : `Нет оценки на ${selectedHorizon} мин`}`
               : hasData
               ? `${district.name} · ${Number(district.avg_coefficient).toFixed(1)}x${reportCount ? ` · ${reportCount} сообщ.` : ""} · ${reportedAt}`
               : `${district.name} · ${reportCount ? `${reportCount} сообщ. сообщества` : "нет замеров"}`,
@@ -2490,6 +2491,20 @@
 
   function hasForecastHorizon(item, horizon) {
     return !isContextForecast(item) && Number.isFinite(item.horizons?.[String(horizon)]);
+  }
+
+  function hasMapForecast(item, horizon, role) {
+    return Boolean(item && !isContextForecast(item)
+      && (role !== "taxi" || hasForecastHorizon(item, horizon)));
+  }
+
+  function forecastDistrictLookup(forecast) {
+    // Nearby candidates outside the citywide top seven must also appear on
+    // the map; the full card wins when both collections contain the district.
+    return new Map([
+      ...(forecast?.after_delivery_candidates || []),
+      ...(forecast?.items || []),
+    ].map((item) => [item.district, item]));
   }
 
   function rankingScore(item, horizon) {
@@ -2602,7 +2617,9 @@
     $("horizon-switch").hidden = !available.length;
     renderNowDecision(forecast);
     $("forecast-chip").hidden = forecast.method !== "poi_baseline";
-    $("forecast-title").textContent = forecast.title || "Перспективные районы";
+    $("forecast-title").textContent = forecast.work_type === "taxi" && available.length
+      ? `Сигнал спроса на такси · ${selectedHorizon} мин`
+      : forecast.title || "Перспективные районы";
     $("forecast-eyebrow").textContent = forecast.work_type === "taxi"
       ? available.length ? "ПРОГНОЗ СПРОСА" : "ГОРОДСКОЙ ОРИЕНТИР"
       : "ЛИЧНАЯ АНАЛИТИКА";
@@ -2641,7 +2658,9 @@
     }
 
     const ranked = [...items].sort(
-      (a, b) => compareForecastItems(a, b, selectedHorizon)
+      (a, b) => (forecast.work_type === "taxi"
+        ? Number(hasMapForecast(b, selectedHorizon, "taxi")) - Number(hasMapForecast(a, selectedHorizon, "taxi")) : 0)
+        || compareForecastItems(a, b, selectedHorizon)
     );
     ranked.forEach((item, index) => {
       const card = document.createElement("article");
@@ -2736,10 +2755,17 @@
         delta.textContent = `база ${item.score_base} → ${item.score} с погодой`;
         info.append(delta);
       }
-      if (!isContextForecast(item)) info.append(track);
+      const hasDisplayScore = hasMapForecast(item, selectedHorizon, forecast.work_type);
+      if (hasDisplayScore) info.append(track);
+      else if (!isContextForecast(item)) {
+        const unavailable = document.createElement("span");
+        unavailable.className = "forecast-note";
+        unavailable.textContent = `Нет оценки на ${selectedHorizon} мин`;
+        info.append(unavailable);
+      }
       const score = document.createElement("strong");
       score.className = "recommendation-coef";
-      score.textContent = isContextForecast(item) ? "" : `${displayScore}/100`;
+      score.textContent = hasDisplayScore ? `${displayScore}/100` : "";
       card.append(rank, info, score);
       container.appendChild(card);
     });
@@ -2761,9 +2787,18 @@
       if (badge) badge.textContent = "MOVENTA";
       return;
     }
-    const items = [...forecast.items].sort(
+    const items = forecast.items.filter((item) => forecast.work_type !== "taxi"
+      || isContextForecast(item) || hasForecastHorizon(item, selectedHorizon)).sort(
       (a, b) => compareForecastItems(a, b, selectedHorizon)
     );
+    if (!items.length) {
+      title.textContent = `Нет оценки на ${selectedHorizon} мин`;
+      copy.textContent = "Для выбранного горизонта не хватает данных.";
+      income.textContent = "Нет оценки дохода";
+      confidence.textContent = "Мало данных";
+      if (badge) badge.textContent = "ОРИЕНТИР";
+      return;
+    }
     const best = items[0];
     const net = Number(best.metric_type === "net_income_per_hour"
        && best.ranking_basis && best.ranking_basis !== "observed"
@@ -2812,7 +2847,8 @@
       if (badge) badge.textContent = "ОРИЕНТИР";
       return;
     }
-    title.textContent = "Сейчас выгоднее: " + best.district;
+    title.textContent = forecast.work_type === "taxi"
+      ? `На ${selectedHorizon} мин: ${best.district}` : "Сейчас выгоднее: " + best.district;
     copy.textContent = hasNet
       ? "Оценка учитывает твою историю смен, расходы и доступные сигналы."
       : "Район лидирует по прогнозу. Добавь расходы и результаты смен для расчёта чистого дохода.";
@@ -2867,20 +2903,20 @@
     }
     const nearby = (forecast.after_delivery_candidates || forecast.items || [])
       .filter((item) => item.district !== originName && districtCenters[item.district]
-        && Number(item.confidence) >= 45 && item.method !== "poi_baseline"
-        && item.method !== "taxi_context_baseline")
+        && Number(item.confidence) >= 45
+        && !isContextForecast(item) && hasForecastHorizon(item, selectedHorizon))
       .map((item) => ({
         ...item,
         straightLineKm: straightLineKm(origin, districtCenters[item.district]),
       }))
       .filter((item) => item.straightLineKm <= 5)
-      .sort((a, b) => b.score - a.score);
+      .sort((a, b) => compareForecastItems(a, b, selectedHorizon));
     if (!nearby.length) {
-      result.textContent = "Рядом нет района с достаточно надёжной историей. Уверенность низкая — рекомендации нет.";
+      result.textContent = `На ${selectedHorizon} мин рядом нет района с достаточно надёжными данными. Рекомендации пока нет.`;
       return;
     }
     const best = nearby[0];
-    result.textContent = `Приблизительный ориентир: ${best.district} — относительный балл ${best.score}/100, уверенность ${best.confidence}%, около ${best.straightLineKm.toFixed(1)} км по прямой от центра района. Это не маршрут, ETA или гарантия заказа.`;
+    result.textContent = `На ${selectedHorizon} мин: ${best.district} — относительный балл ${scoreFor(best, selectedHorizon)}/100, уверенность ${best.confidence}%, около ${best.straightLineKm.toFixed(1)} км по прямой от центра района. Это не маршрут, ETA или гарантия заказа.`;
   }
 
   function renderMethod(forecast) {

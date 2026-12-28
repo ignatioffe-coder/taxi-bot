@@ -50,3 +50,53 @@ sandbox.renderNowDecision({items: [taxiContext]});
 assert.match(text("copy"), /Замеров такси пока нет/);
 sandbox.renderNowDecision({items: [taxiContext, a, measured]});
 assert.equal(text("title"), "Сейчас выгоднее: Арбат");
+
+// The same selected horizon drives the map and post-trip recommendation.
+// A leads at 60 min, B at 120 min. Context/unknown horizon/faraway rows
+// cannot silently win using their base score.
+vm.runInContext(source.slice(source.indexOf("  function straightLineKm("),
+  source.indexOf("  function renderMethod(")), sandbox);
+sandbox.districtCenters = {
+  Origin: {lat: 55.75, lon: 37.61},
+  A: {lat: 55.76, lon: 37.61},
+  B: {lat: 55.75, lon: 37.64},
+  Context: {lat: 55.75, lon: 37.62},
+  Missing: {lat: 55.75, lon: 37.63},
+  Far: {lat: 56, lon: 37.65},
+  Weak: {lat: 55.75, lon: 37.61},
+};
+const origin = sandbox.$("delivered-district");
+origin.value = "Origin";
+const postTrip = () => sandbox.$("after-delivery-result").textContent;
+const candidate = (district, score, horizons, extras={}) => ({district, score,
+  horizons, confidence: 70, sample_count: 3, ...extras});
+const districtA = candidate("A", 90, {30: 86, 60: 90, 120: 30});
+const districtB = candidate("B", 80, {30: 71, 60: 80, 120: 80});
+const distractors = [candidate("Origin", 100, {60: 100, 120: 100}),
+  candidate("Context", 100, {60: 100, 120: 100}, {method: "taxi_context_baseline", sample_count: 0}),
+  candidate("Far", 100, {30: 100, 60: 100, 120: 100}),
+  candidate("Weak", 100, {30: 100, 60: 100, 120: 100}, {confidence: 20}),
+  candidate("Missing", 99, {})];
+const forecast = {work_type: "taxi", status: "available", items: [districtA],
+  after_delivery_candidates: [districtB, districtA, ...distractors]};
+for (const [horizon, winner, value] of [[30, "A", 86], [60, "A", 90], [120, "B", 80]]) {
+  sandbox.selectedHorizon = horizon;
+  sandbox.renderAfterDeliveryRecommendation(forecast);
+  assert.match(postTrip(), new RegExp(`^На ${horizon} мин: ${winner} .*${value}/100`));
+  const map = sandbox.forecastDistrictLookup(forecast);
+  assert.equal(sandbox.scoreFor(map.get(winner), horizon), value);
+}
+sandbox.renderAfterDeliveryRecommendation({...forecast, after_delivery_candidates: distractors});
+assert.match(postTrip(), /Рекомендации пока нет/);
+sandbox.renderAfterDeliveryRecommendation({...forecast, status:"baseline"});
+assert.match(postTrip(), /рекомендацию не показываем/);
+sandbox.renderAfterDeliveryRecommendation({...forecast, after_delivery_candidates: [], items: [districtA]});
+assert.match(postTrip(), /Рекомендации пока нет/);
+console.log("Post-trip horizon and map checks passed");
+assert.equal(sandbox.hasMapForecast(candidate("Missing",99,{}),120,"taxi"),false);
+assert.equal(sandbox.hasMapForecast(districtB,120,"taxi"),true);
+sandbox.selectedHorizon=120;
+sandbox.renderNowDecision({work_type:"taxi",items:[candidate("Missing",99,{}),districtB]});
+assert.equal(text("title"),"На 120 мин: B");
+sandbox.renderNowDecision({work_type:"taxi",items:[candidate("Missing",99,{})]});
+assert.equal(text("title"),"Нет оценки на 120 мин");
