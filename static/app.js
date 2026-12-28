@@ -2557,23 +2557,35 @@
     }
   }
 
-  function renderCourierOcrObservations(id, observations = []) {
+  function renderCourierOcrObservations(id, observations = [], showEmpty = false) {
     const container = $(id);
     container.replaceChildren();
-    container.hidden = observations.length === 0;
+    container.hidden = !showEmpty && observations.length === 0;
     if (container.hidden) return;
+
+    const panel = document.createElement("details");
+    panel.className = "card";
+    const title = document.createElement("summary");
+    title.textContent = observations.length
+      ? `Личные надбавки за 72 ч · районов: ${observations.length}`
+      : "Личные надбавки за 72 ч · мало данных";
+    panel.append(title);
     const intro = document.createElement("p");
     intro.className = "forecast-note";
-    intro.textContent = "Твои надбавки за спрос за последние 72 часа по заказам Яндекс Про. Они показаны отдельно от прогноза по городу.";
-    container.append(intro);
-    for (const sample of observations) {
+    intro.textContent = observations.length
+      ? "Подтверждённые заказы Яндекс Про. Надбавка за спрос в п. п., отдельно от прогноза по городу."
+      : "Укажи район забора в истории заказа, чтобы увидеть наблюдение здесь.";
+    panel.append(intro);
+
+    const format = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+    for (const sample of [...observations].sort((a, b) => b.latest_at.localeCompare(a.latest_at))) {
       const row = document.createElement("p");
       row.className = "forecast-note";
-      const count = sample.orders === 1 ? "одно наблюдение" : `Заказов — ${sample.orders}, медиана`;
-      const value = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(sample.median_pp);
-      row.textContent = `${sample.district} · ${count} · ${value} п. п. · ${sample.latest_at.slice(0, 16)} МСК`;
-      container.append(row);
+      const count = sample.orders === 1 ? "1 наблюдение · мало данных" : `наблюдений: ${sample.orders} · медиана`;
+      row.textContent = `${sample.district} · ${format.format(sample.median_pp)} п. п. · ${count} · ${sample.latest_at.slice(5, 16)} МСК`;
+      panel.append(row);
     }
+    container.append(panel);
   }
 
   function renderRecommendations(forecast) {
@@ -5888,6 +5900,9 @@
     renderExpenseBreakdown(data.summary.expenses, data.summary.economic_expenses);
     renderCourierOcrObservations("courier-ocr-observations", data.courier_order_demand);
     renderCourierOcrObservations("courier-ocr-order-stats", data.courier_order_demand);
+    const showMapObservations = workType === "courier" && Boolean(data.forecast);
+    renderCourierOcrObservations("map-courier-observations",
+      showMapObservations ? data.courier_order_demand : [], showMapObservations);
     renderRecommendations(data.forecast);
     renderFinancePreview(data.summary.recent_shifts);
     renderShifts($("recent-shifts"), data.summary.recent_shifts, "За этот период смен ещё нет. Добавь первую в разделе «Смена».", true);
@@ -6927,6 +6942,7 @@
           $("privacy-ocr").focus();
           $("privacy-ocr").scrollIntoView({block: "start"});
         } else if (entry === "order") setView("order");
+        else if (entry === "orderlist") setView("orderlist");
         const candidateId = new URLSearchParams(window.location.search).get("order_candidate");
         if (/^[1-9][0-9]{0,15}$/.test(candidateId || "")) {
           openOrderCandidate(candidateId).catch((error) => {

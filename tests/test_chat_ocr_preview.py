@@ -117,6 +117,26 @@ class TestFinancialPreview(unittest.TestCase):
             self.assertEqual(process.call_args.kwargs["stderr"],ocr.subprocess.DEVNULL)
 
 
+class TestPickupAddress(unittest.TestCase):
+    def test_exact_address_only_and_destination_is_ignored(self):
+        from districts import MOSCOW_DISTRICTS
+        cases = [
+            ("Откуда: проспект Вернадского, 6\nКуда: проспект Вернадского, 19", "Раменки"),
+            ("Откуда: проспект Вернадского, 19", "Ломоносовский"),
+            ("Откуда: проспект Вернадского, 10 корп. 1", "Раменки"),
+            ("Откуда: проспект Вернадского", None),
+            ("Откуда: вымышленная улица, 6", None),
+            ("Откуда: проспект Вернадского, 6к99", None),
+            ("Куда: проспект Вернадского, 6", None),
+            ("Откуда: проспект Вернадского, 6\nОткуда: проспект Вернадского, 19", None),
+        ]
+        for source, expected in cases:
+            with self.subTest(source=source):
+                evidence = ocr.financial_evidence(source, MOSCOW_DISTRICTS)
+                self.assertEqual(ocr.merge_evidence([evidence])["district"], expected)
+                self.assertNotIn("Вернадского", str(evidence))
+
+
 class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
     async def test_jpeg_album_corrects_only_the_conflicting_field_and_confirms_once(self):
         import os
@@ -146,7 +166,7 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
             jpeg(["Яндекс Про", "Оплата за заказ: 94,34 руб.", "Расстояние: 0,2 км",
                   "Начало: 28.12.2026 13:14", "Завершение: 28.12.2026 13:35"]),
             jpeg(["Расстояние: 0,3 км", "Доплата 75%", "За заказ 60%", "За рейтинг 15%",
-                  "Куда: тестовый получатель"]),
+                  "Откуда: проспект Вернадского, 6", "Куда: проспект Вернадского, 19"]),
         ]
         user = {"id": 123, "is_bot": False, "first_name": "Synthetic"}
         def msg(num, **fields):
@@ -185,6 +205,7 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
             await bot.handle_chat_ocr_correction(msg(100, reply_to_message=msg(99).model_dump(by_alias=True), text="0,2"))
             preview = answer.await_args
             self.assertIn("60 п.п.", preview.args[0])
+            self.assertIn("Район забора: Раменки", preview.args[0])
             save = preview.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
             await callback(save)
             await callback(save)
@@ -192,3 +213,7 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
             with sqlite3.connect(config.DB_PATH) as db:
                 rows = db.execute("SELECT gross_payment_amount_kopeks, distance_km, started_at, completed_at FROM work_orders").fetchall()
             self.assertEqual(rows, [(9434, 0.2, "2026-12-28 13:14:00", "2026-12-28 13:35:00")])
+            observations = bot.database.get_courier_ocr_demand(123, datetime(2026, 12, 28, 15))
+            self.assertEqual([(row["district"], row["orders"], row["median_pp"]) for row in observations],
+                             [("Раменки", 1, 60)])
+            self.assertEqual(bot.database.get_courier_ocr_demand(124, datetime(2026, 12, 28, 15)), [])

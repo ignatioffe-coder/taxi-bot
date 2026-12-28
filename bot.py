@@ -433,6 +433,8 @@ async def _continue_chat_ocr(message, owner, result, work_type, profile):
     text = f"Проверь распознанный заказ:\nОплата: {_ruble_text(result['gross'])}\nРасстояние: {distance_text}\n{time_text}. Расходы неизвестны."
     if result["district"]:
         text += f"\nРайон забора: {result['district']} (проверь)."
+    elif work_type == "courier":
+        text += "\nРайон забора не определён. Заказ можно сохранить и дополнить район в истории."
     if valid:
         base = observation["base_percent"]
         real = observation["demand_pp"]
@@ -571,7 +573,13 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
             info = f" Реальный спрос: {saved_demand['demand_pp']:g} п.п." if saved_demand and saved_demand.get("status") == "valid" else ""
             if saved_demand and saved_demand.get("status") == "valid" and not saved_demand.get("district"):
                 info += " Чтобы учесть спрос на карте, выбери район забора в истории этого заказа."
-            await message.edit_text("Заказ сохранён в MOVENTA." + info + " Расходы пока неизвестны; уточни их в финансах.")
+            markup = None
+            if saved_demand and not saved_demand.get("district"):
+                markup = InlineKeyboardMarkup(inline_keyboard=[
+                    [_ocr_webapp_button("orderlist", "Открыть историю и уточнить район")],
+                ])
+            await message.edit_text("Заказ сохранён в MOVENTA." + info + " Расходы пока неизвестны; уточни их в финансах.",
+                                    reply_markup=markup)
         elif result.get("reason") == "possible_duplicate":
             await callback.answer("Возможный дубль", show_alert=True)
             await message.edit_text("Похожий заказ уже есть. Проверь историю MOVENTA; новый заказ не записан.")

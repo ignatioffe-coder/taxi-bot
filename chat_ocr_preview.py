@@ -19,6 +19,8 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from pickup_districts import lookup_district
+
 MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 12_000_000
 TTL = 600
@@ -122,7 +124,7 @@ DISTANCE = re.compile(r"^(?:расстояние|дистанция|distance)\s*
 MONEY = re.compile(r"^(\d{1,6}(?: \d{3})*(?:[,.]\d{1,2})?)\s*(?:₽|[рp]\.?|руб(?:\.|лей)?|RUB)(?:\s+[\^∧⌃˄АAаa®©])?$", re.I)
 KM = re.compile(r"^((?:\d{1,3}|[оo](?=[,.]))(?:[,.]\d{1,3})?)\s*(?:км|km)$", re.I)
 PRIVATE_LABEL = re.compile(r"^(?:откуда|куда|адрес(?: отправления| назначения| доставки)?|точка [абab]|получатель|отправитель|имя|фио|телефон|номер заказа|заказ №)\s*[:—–-]?\s*(.*)$", re.I)
-PICKUP = re.compile(r"^(?:откуда|адрес отправления|забрать|точка [аa])\s*(?:[:—–-]\s*)?(.*)$",re.I)
+PICKUP = re.compile(r"^(?:откуда|адрес отправления|забрать|точка [аa])(?:\s*[:—–-]\s*|\s+|$)(.*)$",re.I)
 PHONE = re.compile(r"(?<!\d)(?:\+7|8)[ -]?\(?\d{3}\)?[ -]?\d{3}[ -]?\d{2}[ -]?\d{2}(?!\d)")
 ADDRESS = re.compile(r"\b(?:ул(?:ица|\.)|проспект|переулок|бульвар|шоссе|квартира|подъезд)\s+\S+",re.I)
 ORDER_ID = re.compile(r"\b\d{6}-\d{4,}\b")
@@ -167,9 +169,14 @@ def financial_evidence(page, district_names=()):
         pickup=PICKUP.match(line)
         if pickup:
             value=pickup.group(1).strip() or following
-            key=re.sub(r"^(?:район|р-н)\s*[:]?\s*","",value,flags=re.I).casefold().replace("ё","е")
-            if key in known:evidence["district"].add(known[key])
-            else:evidence["pickup_unknown"]=True
+            label = re.match(r"^(?:район|р-н)(?:\s*:\s*|\s+)", value, re.I)
+            key = (value[label.end():] if label else value).casefold().replace("ё", "е")
+            street_like = re.match(r"^(?:улица|проспект|шоссе|переулок|бульвар)\s+", key)
+            district = (known.get(key) if label or not street_like else None) or lookup_district(value)
+            if district in district_names:
+                evidence["district"].add(district)
+            else:
+                evidence["pickup_unknown"] = True
             continue
         # Ignore all recipient/contact/order-number lines, including embedded phone/address text.
         if PRIVATE_LABEL.match(line) or PHONE.search(line) or ADDRESS.search(line) or ORDER_ID.search(line):
