@@ -23,6 +23,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 12_000_000
 TTL = 600
 LIMIT = 128
+CHAT_OCR_VERSION = "chat-ocr-3"
 
 @dataclass(frozen=True)
 class Upload:
@@ -47,6 +48,7 @@ class Sessions:
         self.clock = clock
         self.uploads: dict[str, Upload] = {}
         self.previews: dict[str, Preview] = {}
+        self.corrections = {}
 
     def _prune(self):
         for entries in (self.uploads, self.previews):
@@ -82,6 +84,32 @@ class Sessions:
         self._prune()
         item = self.previews.get(token)
         return self.previews.pop(token) if item and item.owner == owner else None
+
+    def correction(self, owner, message_id):
+        item = self.corrections.get(owner)
+        if item and item[0] == message_id and item[1] > self.clock():
+            return item[2:]
+        return None
+
+    def offer_correction(self, owner, message_id, result, work_type, profile):
+        self.corrections = {key: value for key, value in self.corrections.items()
+                            if value[1] > self.clock()}
+        if len(self.corrections) < LIMIT or owner in self.corrections:
+            self.corrections[owner] = (message_id, self.clock() + TTL, result, work_type, profile.get("base_bonus_level"))
+            return True
+        return False
+
+
+def parse_correction(field, text):
+    if not re.fullmatch(r"\d{1,6}(?:[,.]\d{1,2})?", text.strip()):
+        return None
+    value = Decimal(text.strip().replace(",", "."))
+    if field == "gross" and 0 < value <= 100000:
+        return int(value * 100)
+    if field == "distance" and 0 <= value <= 1000:
+        return float(value)
+    return None
+
 
 # Only financial labels, not paid delivery, base fare, or surcharge.
 GROSS = re.compile(r"^(?:оплата(?: за заказ)?|итого (?:исполнителю|к оплате)|order pay)\s*[:—–-]?\s*(.*)$", re.I)
@@ -205,12 +233,14 @@ def merge_evidence(pages):
         if (len(totals)==1 and Decimal("0.01")<=hint<=100000 and hint==fare+extra
                 and abs(extra-fare*next(iter(totals))/100)<=Decimal("0.01")):
             merged["gross"].add(hint)
-    if len(merged["gross"])!=1 or len(merged["distance"])>1:return {"status":"uncertain"}
+    missing = [field for field, invalid in (("gross", len(merged["gross"]) != 1),
+                                            ("distance", len(merged["distance"]) > 1)) if invalid]
     one=lambda key:next(iter(merged[key])) if len(merged[key])==1 else None
     start,complete=one("started_at"),one("completed_at")
     if len(merged["started_at"])>1 or len(merged["completed_at"])>1 or (start and complete and start>complete):
         start=complete=None
-    return {"status":"ok","gross":int(one("gross")*100),"distance":float(one("distance")) if one("distance") is not None else None,
+    return {"status":"uncertain" if missing else "ok","missing":missing,
+            "gross":int(one("gross")*100) if one("gross") is not None else None,"distance":float(one("distance")) if one("distance") is not None else None,
             "started_at":start,"completed_at":complete,
             "district":None if any(page["pickup_unknown"] for page in pages) else one("district"),
             "bonus":sorted(merged["bonus"]),"rating_component":sorted(merged["rating_component"]),
@@ -219,7 +249,9 @@ def merge_evidence(pages):
 
 def extract_financial(pages):
     result=merge_evidence([financial_evidence(page) for page in pages])
-    return {key:result[key] for key in ("status","gross","distance") if key in result}
+    if result["status"] != "ok":
+        return {"status": result["status"]}
+    return {key: result[key] for key in ("status", "gross", "distance")}
 
 def demand_observation(result, profile, details):
     """Build the existing safe observation schema; no exact addresses or identifiers.

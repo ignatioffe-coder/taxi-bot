@@ -391,12 +391,102 @@ async def _offer_chat_ocr_preview(messages: list[types.Message]) -> None:
     await message.answer(
          "Могу распознать эти снимки прямо в чате. Фото временно обрабатываются на сервере MOVENTA; "
         "адрес получателя, контакты, номер заказа и полный OCR-текст не сохраняются. "
-        "Проверь сумму, время, километры и надбавку перед записью.",
+        f"Проверь сумму, время, километры и надбавку перед записью. [{chat_ocr_preview.CHAT_OCR_VERSION}]",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="Распознать в чате", callback_data=f"chat_ocr:read:{token}")],
             [_ocr_webapp_button("order&local_ocr=1", "Распознать на телефоне")],
         ]),
     )
+
+
+async def _continue_chat_ocr(message, owner, result, work_type, profile):
+    if result["missing"]:
+        field = result["missing"][0]
+        title = "сумму выплаты в рублях" if field == "gross" else "расстояние в километрах"
+        prompt = await message.answer(
+            f"Уточни {title}. Ответь на это сообщение одним числом. "
+            f"Остальные данные уже в черновике. [{chat_ocr_preview.CHAT_OCR_VERSION}]",
+            reply_markup=types.ForceReply(),
+        )
+        if not _chat_ocr_sessions.offer_correction(owner, prompt.message_id, result, work_type, profile):
+            await message.answer("OCR занят. Попробуй отправить снимки позже.")
+        return
+    now = config.get_moscow_time()
+    start, complete = result["started_at"], result["completed_at"]
+    if any(value and (not "2000-01-01" <= value[:10] <= now.date().isoformat()
+                      or value > now.strftime("%Y-%m-%d %H:%M:%S")) for value in (start, complete)):
+        start = complete = None
+    day = (complete or start or now.date().isoformat())[:10]
+    details = {"entered_work_date": day, "started_at": start, "completed_at": complete}
+    observation = (chat_ocr_preview.demand_observation(result, profile, details)
+                   if work_type == "courier" else None)
+    valid = observation and observation.get("status") == "valid"
+    result_token = _chat_ocr_sessions.offer_preview(
+        owner, work_type, result["gross"], result["distance"], day,
+        started_at=start, completed_at=complete, observation=observation if valid else None,
+    )
+    if not result_token:
+        await message.answer("OCR занят. Запиши данные вручную.")
+        return
+    distance_text = f"{result['distance']:g} км" if result["distance"] is not None else "не определено"
+    time_text = f"Дата: {day}" + (f" · время {complete[11:16]} (завершение)" if complete else f" · время {start[11:16]} (начало)" if start else " · время не распознано")
+    text = f"Проверь распознанный заказ:\nОплата: {_ruble_text(result['gross'])}\nРасстояние: {distance_text}\n{time_text}. Расходы неизвестны."
+    if result["district"]:
+        text += f"\nРайон забора: {result['district']} (проверь)."
+    if valid:
+        base = observation["base_percent"]
+        real = observation["demand_pp"]
+        if base is not None:
+            total = real + base
+            level = observation["order_level"] or ""
+            names = {"bronze":"бронза", "silver":"серебро", "gold":"золото", "platinum":"платина"}
+            if result.get("rating_component") or result.get("order_component"):
+                text += (f"\n\nПо разбивке на снимке (Яндекс Про, Москва): общая надбавка {total:g}% − "
+                         f"{base:g}% за рейтинг ({names.get(level, level)}) = {real:g} п.п. реального спроса.")
+                if profile.get("base_bonus_level") != level:
+                    text += "\nУровень взят из этого заказа; профиль не изменён."
+            else:
+                text += (f"\n\nЕсли это Яндекс Про, Москва, обычная программа: общая надбавка {total:g}% − "
+                         f"{base:g}% уровень {names.get(level, level)} = {real:g} п.п. реального спроса.")
+        else:
+            text += f"\n\nЕсли это Яндекс Про: повышенный спрос распознан отдельно, {real:g} п.п. Уровень повторно не вычитается."
+        text += "\nПроверь программу, уровень на дату заказа и район; только подтверждённое значение попадёт в наблюдения."
+        if not (result["district"] and (start or complete)):
+            text += " Без района или времени оно останется в заказе, но не попадёт в сводку спроса."
+    elif result["bonus"] and work_type == "courier":
+        if not profile.get("base_bonus_level") and not (result.get("rating_component") or result.get("order_component")):
+            text += "\nИз снимка не видна разбивка надбавки. Выбери уровень Яндекс Про в профиле курьера и повтори распознавание."
+        else:
+            text += "\nНадбавка или её разбивка не совпадает с известными данными. Уточни её в истории заказа; пока в спрос не записываем."
+    if not (start or complete):
+        text += "\nПодтверждай, только если заказ выполнен сегодня; для другой даты уточни вручную."
+    buttons = ([[InlineKeyboardButton(text="Подтвердить заказ и спрос", callback_data=f"chat_ocr:save:{result_token}")],
+                [InlineKeyboardButton(text="Сохранить без спроса", callback_data=f"chat_ocr:save_no_demand:{result_token}")]]
+               if valid else [[InlineKeyboardButton(text="Подтвердить выполненный заказ", callback_data=f"chat_ocr:save_no_demand:{result_token}")]])
+    buttons += [[InlineKeyboardButton(text="Отменить", callback_data=f"chat_ocr:cancel:{result_token}")],
+                [_ocr_webapp_button("order", "Уточнить вручную")]]
+    await message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
+@dp.message(lambda message: bool(
+    message.text and message.from_user and message.chat.type == "private"
+    and message.chat.id == message.from_user.id and message.reply_to_message
+    and _chat_ocr_sessions.correction(message.from_user.id, message.reply_to_message.message_id)
+))
+async def handle_chat_ocr_correction(message: types.Message):
+    owner = message.from_user.id
+    pending = _chat_ocr_sessions.correction(owner, message.reply_to_message.message_id)
+    if not pending:
+        return
+    result, work_type, level = pending
+    field, *remaining = result["missing"]
+    value = chat_ocr_preview.parse_correction(field, message.text)
+    if value is None:
+        await message.answer("Не удалось прочитать число. Ответь на исходный запрос, например: 12,50.")
+        return
+    _chat_ocr_sessions.corrections.pop(owner, None)
+    await _continue_chat_ocr(message, owner, {**result, field: value, "missing": remaining},
+                             work_type, {"base_bonus_level": level})
 
 
 @dp.callback_query(lambda callback: bool(callback.data and callback.data.startswith("chat_ocr:")))
@@ -446,71 +536,14 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
                         data = None
                 result = chat_ocr_preview.merge_evidence(pages)
         except Exception:
-            await message.answer("OCR не смог прочитать снимки. Попробуй более чёткое изображение.")
+            await message.answer(f"OCR не смог прочитать снимки. Попробуй более чёткое изображение. [{chat_ocr_preview.CHAT_OCR_VERSION}]")
             return
         finally:
             pages.clear()
         if result["status"] == "cancelled":
             await message.answer("Заказ отмечен отменённым. Он не записан.")
             return
-        if result["status"] != "ok":
-            await message.answer("Сумма или расстояние не распознаны однозначно. Ничего не записано. Проверь снимки или внеси заказ вручную.")
-            return
-        now = config.get_moscow_time()
-        start, complete = result["started_at"], result["completed_at"]
-        if any(value and (not "2000-01-01" <= value[:10] <= now.date().isoformat()
-                          or value > now.strftime("%Y-%m-%d %H:%M:%S")) for value in (start, complete)):
-            start = complete = None
-        day = (complete or start or now.date().isoformat())[:10]
-        details = {"entered_work_date": day, "started_at": start, "completed_at": complete}
-        observation = (chat_ocr_preview.demand_observation(result, profile, details)
-                       if work_type == "courier" else None)
-        valid = observation and observation.get("status") == "valid"
-        result_token = _chat_ocr_sessions.offer_preview(
-            user.id, work_type, result["gross"], result["distance"], day,
-            started_at=start, completed_at=complete, observation=observation if valid else None,
-        )
-        if not result_token:
-            await message.answer("OCR занят. Запиши данные вручную.")
-            return
-        distance_text = f"{result['distance']:g} км" if result["distance"] is not None else "не определено"
-        time_text = f"Дата: {day}" + (f" · время {complete[11:16]} (завершение)" if complete else f" · время {start[11:16]} (начало)" if start else " · время не распознано")
-        text = f"Проверь распознанный заказ:\nОплата: {_ruble_text(result['gross'])}\nРасстояние: {distance_text}\n{time_text}. Расходы неизвестны."
-        if result["district"]:
-            text += f"\nРайон забора: {result['district']} (проверь)."
-        if valid:
-            base = observation["base_percent"]
-            real = observation["demand_pp"]
-            if base is not None:
-                total = real + base
-                level = observation["order_level"] or ""
-                names = {"bronze":"бронза", "silver":"серебро", "gold":"золото", "platinum":"платина"}
-                if result.get("rating_component") or result.get("order_component"):
-                    text += (f"\n\nПо разбивке на снимке (Яндекс Про, Москва): общая надбавка {total:g}% − "
-                             f"{base:g}% за рейтинг ({names.get(level, level)}) = {real:g} п.п. реального спроса.")
-                    if profile.get("base_bonus_level") != level:
-                        text += "\nУровень взят из этого заказа; профиль не изменён."
-                else:
-                    text += (f"\n\nЕсли это Яндекс Про, Москва, обычная программа: общая надбавка {total:g}% − "
-                             f"{base:g}% уровень {names.get(level, level)} = {real:g} п.п. реального спроса.")
-            else:
-                text += f"\n\nЕсли это Яндекс Про: повышенный спрос распознан отдельно, {real:g} п.п. Уровень повторно не вычитается."
-            text += "\nПроверь программу, уровень на дату заказа и район; только подтверждённое значение попадёт в наблюдения."
-            if not (result["district"] and (start or complete)):
-                text += " Без района или времени оно останется в заказе, но не попадёт в сводку спроса."
-        elif result["bonus"] and work_type == "courier":
-            if not profile.get("base_bonus_level") and not (result.get("rating_component") or result.get("order_component")):
-                text += "\nИз снимка не видна разбивка надбавки. Выбери уровень Яндекс Про в профиле курьера и повтори распознавание."
-            else:
-                text += "\nНадбавка или её разбивка не совпадает с известными данными. Уточни её в истории заказа; пока в спрос не записываем."
-        if not (start or complete):
-            text += "\nПодтверждай, только если заказ выполнен сегодня; для другой даты уточни вручную."
-        buttons = ([[InlineKeyboardButton(text="Подтвердить заказ и спрос", callback_data=f"chat_ocr:save:{result_token}")],
-                    [InlineKeyboardButton(text="Сохранить без спроса", callback_data=f"chat_ocr:save_no_demand:{result_token}")]]
-                   if valid else [[InlineKeyboardButton(text="Подтвердить выполненный заказ", callback_data=f"chat_ocr:save_no_demand:{result_token}")]])
-        buttons += [[InlineKeyboardButton(text="Отменить", callback_data=f"chat_ocr:cancel:{result_token}")],
-                    [_ocr_webapp_button("order", "Уточнить вручную")]]
-        await message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+        await _continue_chat_ocr(message, user.id, result, work_type, profile)
     elif action in {"save", "save_no_demand", "cancel"}:
         draft = _chat_ocr_sessions.take_preview(token, user.id)
         if not draft:

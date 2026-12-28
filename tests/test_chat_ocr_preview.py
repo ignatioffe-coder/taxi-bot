@@ -115,3 +115,80 @@ class TestFinancialPreview(unittest.TestCase):
             self.assertEqual(cmd[:3],["tesseract","stdin","stdout"])
             self.assertIsInstance(process.call_args.kwargs["input"],bytes)
             self.assertEqual(process.call_args.kwargs["stderr"],ocr.subprocess.DEVNULL)
+
+
+class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
+    async def test_jpeg_album_corrects_only_the_conflicting_field_and_confirms_once(self):
+        import os
+        from datetime import datetime
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from PIL import ImageDraw, ImageFont
+        from aiogram import types
+        import bot
+        import config
+
+        models = os.getenv("MOVENTA_TEST_TESSDATA")
+        if not models:
+            self.skipTest("Set MOVENTA_TEST_TESSDATA to rus+eng Tesseract models")
+        font = ImageFont.truetype("DejaVuSans.ttf", 42)
+
+        def jpeg(lines):
+            image = Image.new("RGB", (1050, 460), "white")
+            ImageDraw.Draw(image).multiline_text((30, 25), "\n".join(lines), fill="black", font=font, spacing=10)
+            data = io.BytesIO()
+            image.save(data, "JPEG", quality=73)
+            return data.getvalue()
+
+        pictures = [
+            jpeg(["Яндекс Про", "Оплата за заказ: 94,34 руб.", "Расстояние: 0,2 км",
+                  "Начало: 28.12.2026 13:14", "Завершение: 28.12.2026 13:35"]),
+            jpeg(["Расстояние: 0,3 км", "Доплата 75%", "За заказ 60%", "За рейтинг 15%",
+                  "Куда: тестовый получатель"]),
+        ]
+        user = {"id": 123, "is_bot": False, "first_name": "Synthetic"}
+        def msg(num, **fields):
+            return types.Message.model_validate({"message_id": num, "date": 1700000000,
+                "chat": {"id": 123, "type": "private"}, "from": user, **fields})
+        def photo(num):
+            return msg(num, media_group_id="album", photo=[{
+                "file_id": str(num), "file_unique_id": str(num), "width": 1050, "height": 460,
+            }])
+        async def callback(data):
+            await bot.handle_chat_ocr_preview(SimpleNamespace(
+                from_user=msg(1).from_user, message=msg(10), data=data, answer=AsyncMock(),
+            ))
+        real = ocr.recognize_evidence
+        def recognize(data, districts):
+            return real(data, districts, tessdata_dir=models)
+
+        with TemporaryDirectory() as directory, patch.object(config, "DB_PATH", str(Path(directory) / "test.sqlite")), \
+             patch.object(config, "get_moscow_time", return_value=datetime(2026, 12, 28, 15)), \
+             patch.object(bot, "_chat_ocr_sessions", ocr.Sessions()), \
+             patch.object(bot.bot, "get_file", new_callable=AsyncMock, side_effect=[
+                 SimpleNamespace(file_path="first"), SimpleNamespace(file_path="second"),
+             ]) as get_file, patch.object(bot.bot, "download_file", new_callable=AsyncMock,
+                 side_effect=[io.BytesIO(data) for data in pictures]) as download, \
+             patch.object(ocr, "recognize_evidence", side_effect=recognize), \
+             patch.object(types.Message, "answer", new_callable=AsyncMock, return_value=msg(99)) as answer, \
+             patch.object(types.Message, "edit_text", new_callable=AsyncMock):
+            bot.database.init_db()
+            bot.database.add_user(123, "", "Synthetic", "")
+            bot.database.complete_onboarding(123, "Synthetic", "courier")
+            await bot._process_order_screenshots([photo(1), photo(2)])
+            key = answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+            await callback(key)
+            self.assertEqual((get_file.await_count, download.await_count), (2, 2))
+            self.assertIn("Уточни расстояние", answer.await_args.args[0])
+            await bot.handle_chat_ocr_correction(msg(100, reply_to_message=msg(99).model_dump(by_alias=True), text="0,2"))
+            preview = answer.await_args
+            self.assertIn("60 п.п.", preview.args[0])
+            save = preview.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+            await callback(save)
+            await callback(save)
+            import sqlite3
+            with sqlite3.connect(config.DB_PATH) as db:
+                rows = db.execute("SELECT gross_payment_amount_kopeks, distance_km, started_at, completed_at FROM work_orders").fetchall()
+            self.assertEqual(rows, [(9434, 0.2, "2026-12-28 13:14:00", "2026-12-28 13:35:00")])
