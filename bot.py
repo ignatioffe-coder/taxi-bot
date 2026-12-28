@@ -434,7 +434,15 @@ async def _continue_chat_ocr(message, owner, result, work_type, profile):
     if result["district"]:
         text += f"\nРайон забора: {result['district']} (проверь)."
     elif work_type == "courier":
-        text += "\nРайон забора не определён. Заказ можно сохранить и дополнить район в истории."
+        reason = {
+            "no_label": "метка «Откуда» не распознана",
+            "no_house": "улица и дом не распознаны полностью",
+            "not_indexed": "адрес отсутствует в локальном справочнике",
+            "conflict": "данные о районе неоднозначны",
+            "index_unavailable": "локальный справочник недоступен",
+        }.get(result["pickup_status"], "недостаточно данных")
+        text += (f"\nРайон забора не определён: {reason}. "
+                 f"Заказ можно сохранить и дополнить район в истории. [{chat_ocr_preview.CHAT_OCR_VERSION}]")
     if valid:
         base = observation["base_percent"]
         real = observation["demand_pp"]

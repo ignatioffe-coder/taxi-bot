@@ -143,6 +143,26 @@ class TestPickupAddress(unittest.TestCase):
                 self.assertNotIn("Вернадского", str(evidence))
 
 
+class TestPickupDiagnostics(unittest.TestCase):
+    def test_category_contains_no_raw_address(self):
+        from districts import MOSCOW_DISTRICTS
+        cases = [
+            ("Куда: улица Арбат, 10", "no_label"),
+            ("Откуда: улица Арбат", "no_house"),
+            ("Откуда: улица Вымышленная, 655", "not_indexed"),
+            ("Откуда: улица Арбат, 10\nОткуда: проспект Вернадского, 6", "conflict"),
+            ("Откуда: проспект Вернадского, 6", "resolved"),
+        ]
+        for text, expected in cases:
+            with self.subTest(expected=expected):
+                evidence = ocr.financial_evidence(text, MOSCOW_DISTRICTS)
+                self.assertEqual(ocr.merge_evidence([evidence])["pickup_status"], expected)
+                self.assertNotIn(text, str(evidence))
+        with patch("pickup_districts._addresses", side_effect=FileNotFoundError):
+            evidence = ocr.financial_evidence("Откуда: улица Арбат, 10", MOSCOW_DISTRICTS)
+        self.assertEqual(ocr.merge_evidence([evidence])["pickup_status"], "index_unavailable")
+
+
 class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
     async def test_jpeg_album_corrects_only_the_conflicting_field_and_confirms_once(self):
         import os

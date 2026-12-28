@@ -19,13 +19,13 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from pickup_districts import lookup_district
+from pickup_districts import resolve_address
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 12_000_000
 TTL = 600
 LIMIT = 128
-CHAT_OCR_VERSION = "chat-ocr-4"
+CHAT_OCR_VERSION = "chat-ocr-5"
 
 @dataclass(frozen=True)
 class Upload:
@@ -172,25 +172,25 @@ def _pickup_district(value, following, known):
         if len(candidates) == 2:
             break
     if not candidates:
-        return None, False
+        return None, "no_house"
     value = re.sub(r"^(?:г\.\s*)?москва\s*,\s*", "", candidates[0], flags=re.I)
     marker = re.match(r"^(?:район|р-н)(?:\s*:\s*|\s+)", value, re.I)
     district_key = (value[marker.end():] if marker else value).casefold().replace("ё", "е")
     if (marker or not _STREET_PREFIX.match(value)) and district_key in known:
-        return known[district_key], False
+        return known[district_key], "resolved"
     if len(candidates) == 2:
         following = candidates[1]
         if "," not in value.rstrip(",") and _HOUSE_LINE.fullmatch(following):
             value = f"{value.rstrip(',')}, {following}"
         elif re.match(r"^(?:корпус|корп\.|строение|стр\.)\s*", following, re.I):
             value = f"{value} {following}"
-    return lookup_district(value), True
+    return resolve_address(value)
 
 
 def financial_evidence(page, district_names=()):
     """Return only typed allowlisted evidence. Never return any original line."""
     evidence={"gross":set(),"distance":set(),"started_at":set(),"completed_at":set(),
-              "district":set(),"pickup_unknown":False,"bonus":set(),"source":False,
+              "district":set(),"pickup_statuses":set(),"bonus":set(),"source":False,
               "ultima":False,"cancelled":False,"rating_component":set(),"order_component":set(),
               "gross_hint":set(),"fare":set(),"surcharge_money":set()}
     known={n.casefold().replace("ё","е"):n for n in district_names}
@@ -199,11 +199,10 @@ def financial_evidence(page, district_names=()):
         following=lines[i+1] if i+1<len(lines) else ""
         pickup=PICKUP.match(line)
         if pickup:
-            district, has_value = _pickup_district(pickup.group(1).strip(), lines[i + 1:i + 5], known)
+            district, pickup_status = _pickup_district(pickup.group(1).strip(), lines[i + 1:i + 5], known)
             if district in district_names:
                 evidence["district"].add(district)
-            elif has_value:
-                evidence["pickup_unknown"] = True
+            evidence["pickup_statuses"].add(pickup_status)
             continue
         # Ignore all recipient/contact/order-number lines, including embedded phone/address text.
         if PRIVATE_LABEL.match(line) or PHONE.search(line) or ADDRESS.search(line) or ORDER_ID.search(line):
@@ -273,10 +272,19 @@ def merge_evidence(pages):
     start,complete=one("started_at"),one("completed_at")
     if len(merged["started_at"])>1 or len(merged["completed_at"])>1 or (start and complete and start>complete):
         start=complete=None
+    pickup_statuses = set().union(*(page["pickup_statuses"] for page in pages))
+    district = one("district")
+    if len(merged["district"]) > 1 or "conflict" in pickup_statuses or (district and "not_indexed" in pickup_statuses):
+        district, pickup_status = None, "conflict"
+    elif district:
+        pickup_status = "resolved"
+    else:
+        pickup_status = next((status for status in ("index_unavailable", "not_indexed", "no_house")
+                              if status in pickup_statuses), "no_label")
     return {"status":"uncertain" if missing else "ok","missing":missing,
             "gross":int(one("gross")*100) if one("gross") is not None else None,"distance":float(one("distance")) if one("distance") is not None else None,
             "started_at":start,"completed_at":complete,
-            "district":None if any(page["pickup_unknown"] for page in pages) else one("district"),
+            "district": district, "pickup_status": pickup_status,
             "bonus":sorted(merged["bonus"]),"rating_component":sorted(merged["rating_component"]),
             "order_component":sorted(merged["order_component"]),"source":any(page["source"] for page in pages),
             "ultima":any(page["ultima"] for page in pages)}

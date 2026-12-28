@@ -1,4 +1,5 @@
 """Offline exact lookup against the public Moscow pilot address extract."""
+import gzip
 import json
 import re
 from functools import lru_cache
@@ -32,10 +33,23 @@ def address_key(value):
 
 @lru_cache(maxsize=1)
 def _addresses():
-    path = Path(__file__).with_name("data") / "moscow_pickup_pilot.json"
-    return json.loads(path.read_text(encoding="utf-8"))["addresses"]
+    path = Path(__file__).with_name("data") / "moscow_pickup_index.json.gz"
+    with gzip.open(path, "rt", encoding="utf-8") as stream:
+        data = json.load(stream)
+    return data["addresses"], frozenset(data["ambiguous"])
 
 
-def lookup_district(value):
-    district = _addresses().get(key) if (key := address_key(value)) else None
-    return district if district in MOSCOW_DISTRICTS else None
+def resolve_address(value):
+    key = address_key(value)
+    if not key:
+        return None, "no_house"
+    try:
+        addresses, ambiguous = _addresses()
+    except (OSError, ValueError, KeyError, EOFError):
+        return None, "index_unavailable"
+    if key in ambiguous:
+        return None, "conflict"
+    district = addresses.get(key)
+    if district in MOSCOW_DISTRICTS:
+        return district, "resolved"
+    return None, "not_indexed"
