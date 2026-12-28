@@ -3139,8 +3139,14 @@
       return;
     }
     const max = Math.max(1, ...chart.map((day) => Math.abs(day.net_income)));
+    const dayDetail = document.createElement("p");
+    dayDetail.className = "pulse-day";
+    dayDetail.setAttribute("role","status");
+    container.appendChild(dayDetail);
+    dayDetail.textContent = "Выбери день, чтобы увидеть точную сумму";
     chart.forEach((day) => {
-      const column = document.createElement("div");
+      const column = document.createElement("button");
+      column.type = "button";
       column.className = "chart-day";
       const value = document.createElement("span");
       value.className = "chart-value";
@@ -3154,8 +3160,17 @@
       track.className = "chart-track";
       const bar = document.createElement("div");
       bar.className = `chart-bar${day.net_income < 0 ? " negative" : ""}`;
-      bar.style.height = `${Math.abs(day.net_income) / max * 92}px`;
+      bar.style.height = `${Math.abs(day.net_income) / max * 72}px`;
       bar.title = valueLabel;
+      bar.hidden = absent || unknown || day.net_income === 0;
+      const description = day.date.split("-").reverse().join(".") + " · " + valueLabel;
+      column.setAttribute("aria-label", description);
+      column.setAttribute("aria-pressed", "false");
+      column.addEventListener("click", () => {
+        container.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+        column.setAttribute("aria-pressed", "true");
+        dayDetail.textContent = description;
+      });
       track.appendChild(bar);
       const label = document.createElement("span");
       label.className = "chart-label";
@@ -4133,6 +4148,8 @@
       || [profile.first_name, profile.last_name].filter(Boolean).join(" ")
       || "Водитель";
     $("profile-name").textContent = fullName;
+    $("pulse-name").hidden = !profile.preferred_name;
+    $("pulse-name").textContent = profile.preferred_name ? "Привет, " + profile.preferred_name : "";
     $("profile-avatar").textContent = Array.from(fullName.trim())[0] || "В";
     renderDocumentStatuses(profile);
     sections = profile.sections || {};

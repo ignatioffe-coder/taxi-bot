@@ -200,3 +200,46 @@ html { background: #080b10; }
 #launch-progress { width:100%; accent-color:var(--amber); margin-bottom:12px; height:12px; }
 #launch-metrics div { padding:10px; border-radius:12px; background:#10171ecc; color:#c3ced9; font-size:12px; }
 #launch-metrics strong { display:block; font-size:20px; color:var(--text); }
+
+/* City Pulse • shared surfaces and controls */
+:root {
+  --bg:#0e1013; --surface:#1a1d22; --surface-soft:#22252b; --surface-raised:#25282e;
+  --line:#30343b; --border-subtle:#33373f; --amber:#ff8c43; --orange:#ff8c43;
+  --mint:#a2e8b3; --text:#f4f4f5; --muted:#b1b7c1;
+}
+.app-shell { background:var(--bg); }
+.app-shell :is(button,summary,input,select,a):focus-visible { outline:2px solid #ffad71; outline-offset:2px; }
+.app-shell .brandmark,.app-shell .primary-button:not(:disabled) {
+  background:linear-gradient(115deg,#ffac69,#ff8c43 76%); color:#24160d;
+  box-shadow:inset 0 1px #ffffff42,0 4px 16px #ff803414;
+}
+.app-shell .nav-button.active,.period-switch .period-button.active {
+  color:#ffbc8b; background:#39271d; box-shadow:inset 0 0 0 1px #75472c;
+}
+#view-overview #my-shift-today, #view-diary .hero, #view-gamification .journey-hero {
+  border:1px solid #65432f; border-radius:22px;
+  background:radial-gradient(ellipse at 86% 12%,#583019 0,transparent 58%),linear-gradient(140deg,#2c2622,#1c1c20 63%);
+}
+#my-shift-today .overview-hero-art { inset:0; width:100%; opacity:.78; mask-image:linear-gradient(90deg,transparent 25%,black 96%); }
+.overview-hero-art .flow { height:100%; width:100%; }
+.pulse-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:80%; color:#ffbf91; font-weight:650; margin-bottom:5px; font-size:13px; }
+#my-shift-today #my-shift-finance-note { max-width:78%; color:#eee3da; text-shadow:0 1px 3px #161311; }
+#my-shift-today .metric { background:#171619ce; }
+#view-overview .overview-quick { border-radius:17px; }
+#view-overview .overview-quick-primary { background:linear-gradient(135deg,#50321f,#272120); }
+#view-overview .overview-quick-primary .quick-icon { background:#ff9d58; color:#24160d; }
+#view-profile .profile-avatar { background:linear-gradient(145deg,#ffbd81,#ff8c43); color:#26190f; }
+.app-shell :is(.chart-card,.district-group,.journey-card,.compact-menu,.map-card) {
+  background-color:var(--surface); border:1px solid var(--line); border-radius:18px;
+}
+.app-shell :is(.order-row,.district-row) { min-height:46px; font-variant-numeric:tabular-nums; }
+.app-shell :is(.order-row,.district-row):active { background-color:#ff8c4314; }
+#view-gamification .journey-card[open],.district-group[open] { border-color:#905736; }
+.journey-card[open] summary { background:linear-gradient(100deg,#ff8c431c,transparent); }
+.journey-city li { border-radius:12px; }
+.pulse-day { grid-column:1/-1; margin:0 0 10px; font-size:13px; color:#ffc296; font-variant-numeric:tabular-nums; }
+.pulse-day:empty { display:none; }
+.week-chart button.chart-day { height:125px; min-width:0; padding:4px 0; font:inherit; background:none; color:inherit; border:0; border-radius:10px; }
+.week-chart button[aria-pressed=true] { background:#ff8c431c; box-shadow:inset 0 0 0 1px #aa673b; }
+.week-chart .chart-bar:not(.negative) { background:linear-gradient(#ffb877,#ed762c); }
+.week-chart .chart-bar[hidden] { display:none; }

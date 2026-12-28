@@ -92,6 +92,16 @@ async def smoke(browser, base, width, role, plan, uid):
         await page.wait_for_selector('#my-shift-next[data-action="orders"]')
         await click("#my-shift-next").click()
         await fits("diary")
+        await click("[data-finance-tab=summary]").click()
+        await click("#finance-trends summary").first.click()
+        await page.wait_for_selector("#finance-chart button, #finance-chart .empty-note")
+        if await click("#finance-chart button").count():
+            print("Chart", width, plan, flush=True)
+            await click("#finance-chart button").last.click()
+            assert "·" in await click("#finance-chart .pulse-day").inner_text()
+            assert await click("#finance-chart button[aria-pressed=true]").count() == 1
+        await fits("diary")
+        await click("[data-finance-tab=orders]").click()
         await click(".order-row").first.click()
         await click('#order-accounting button').first.click()
         await click('#order-cost').fill("24.25")
