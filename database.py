@@ -4816,7 +4816,17 @@ def revise_work_order(user_id, order_id, expected_revision, details, reviewed_ma
     return {"saved": True, "order": get_work_order(user_id, order_id) or _public_work_order(updated)}
 
 
-def save_manual_work_order(user_id, work_type, request_key, details, reviewed_matches=()):
+def save_manual_work_order(user_id, work_type, request_key, details, reviewed_matches=(), *, chat_ocr=False, observation=None):
+    # The HTTP manual entry endpoint cannot supply these keyword-only arguments.
+    # Trusted bot callback attaches only a user-confirmed allowlisted observation.
+    demand = None
+    if chat_ocr and work_type == "courier" and observation:
+        valid = courier_bonus.safe_observation(observation)
+        if valid:
+            calculated = courier_bonus.recalculate(valid, details)
+            if calculated.get("status") == "valid" and calculated.get("demand_pp") is not None:
+                demand = json.dumps(calculated, ensure_ascii=False)
+    source = "telegram_screenshot" if chat_ocr else "manual"
     now = config.moscow_time_str()
     work_date = _order_work_date(details, now)
     with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
@@ -4841,11 +4851,11 @@ def save_manual_work_order(user_id, work_type, request_key, details, reviewed_ma
                 INSERT INTO work_orders (
                     user_id, work_type, source, status, verification_status, manual_request_key,
                     registered_at, work_date, duration_minutes, xp_pending, gross_payment_amount_kopeks,
-                    cash_cost_kopeks, distance_km, entered_work_date, started_at, completed_at
-                ) VALUES (?, ?, 'manual', 'completed', 'confirmed', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+                    cash_cost_kopeks, distance_km, entered_work_date, started_at, completed_at, courier_demand
+                ) VALUES (?, ?, ?, 'completed', 'confirmed', ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (user_id, work_type, request_key, now, work_date, _order_duration_minutes(details),
-                 *[details[key] for key in ORDER_EDIT_FIELDS]),
+                (user_id, work_type, source, request_key, now, work_date, _order_duration_minutes(details),
+                 *[details[key] for key in ORDER_EDIT_FIELDS], demand),
             ).lastrowid
             _record_product_event(conn, user_id, "order_confirmed", str(order_id))
             _sync_screenshot_order_shift(conn, user_id, work_type, work_date)

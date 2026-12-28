@@ -1489,7 +1489,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             await upload("revoked", 9)
             get_file.assert_not_awaited()
 
-    async def test_anonymous_chat_ocr_without_document_and_manual_save(self):
+    async def test_chat_ocr_ignores_recipient_and_records_real_demand(self):
         import bot as telegram
         import database
         import chat_ocr_preview
@@ -1500,6 +1500,10 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         import time
 
         await self.complete_onboarding(work_type="courier")
+        profile = database.get_driver_profile(123456, "courier")
+        database.save_driver_profile(123456, {**profile, "base_bonus_level": "bronze"})
+        test_today = datetime(2026, 12, 28, 12, 0)
+        district = config.MOSCOW_DISTRICTS[0]
         chat = {"id": 123456, "type": "private"}
         user = {"id": 123456, "is_bot": False, "first_name": "Synthetic"}
         count = 0
@@ -1521,7 +1525,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                     "message": {"chat": where, "message_id": 20, "date": int(time.time())}},
             }))
 
-        with patch.object(config, "LEGAL_DOCUMENTS_DIR", ""), patch.object(telegram, "_chat_ocr_sessions", chat_ocr_preview.Sessions()), \
+        with patch.object(config, "get_moscow_time", return_value=test_today), patch.object(database, "get_moscow_time", return_value=test_today), patch.object(config, "LEGAL_DOCUMENTS_DIR", ""), patch.object(telegram, "_chat_ocr_sessions", chat_ocr_preview.Sessions()), \
                 patch.object(telegram, "ORDER_ALBUM_DEBOUNCE_SECONDS", 0.01), \
                 patch.object(types.Message, "answer", new_callable=AsyncMock) as answer, \
                 patch.object(types.Message, "edit_text", new_callable=AsyncMock), \
@@ -1529,7 +1533,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(telegram.bot, "get_file", new=AsyncMock(side_effect=lambda f: SimpleNamespace(file_path=f, file_size=20))) as get_file, \
                 patch.object(telegram.bot, "download_file", new=AsyncMock(side_effect=lambda f: io.BytesIO(f.encode()))), \
                 patch.object(chat_ocr_preview, "recognize_image", side_effect=lambda data:
-                             "Оплата за заказ\n111,00 ₽" if data == b"financial" else "Расстояние\n1 км"):
+                             f"Яндекс Про\nОткуда: район {district}\nКуда: TEST-RECIPIENT\nТелефон: +7 999 123-45-67\nОплата за заказ\n111,00 ₽\nДоплата 25%" if data == b"financial" else "Расстояние\n1 км\nЗавершение\n2026.12.28 10:30"):
             await submit_photo("financial", 100)
             await submit_photo("distance", 101)
             await asyncio.gather(*tuple(telegram._pending_order_album_tasks.values()))
@@ -1543,14 +1547,22 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(get_file.await_count, 2)
             self.assertIn("111 ₽", answer.await_args.args[0])
             self.assertIn("1 км", answer.await_args.args[0])
+            self.assertIn("15 п.п.", answer.await_args.args[0])
+            self.assertNotIn("TEST-RECIPIENT", answer.await_args.args[0])
             save = answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
             await click(save)
             await click(save)
             with sqlite3.connect(config.DB_PATH) as conn:
-                rows = conn.execute("SELECT source, gross_payment_amount_kopeks, distance_km, cash_cost_kopeks, image_sha256 FROM work_orders WHERE user_id = ?", (123456,)).fetchall()
-                self.assertEqual(rows, [("manual", 11100, 1.0, None, None)])
+                rows = conn.execute("SELECT source, gross_payment_amount_kopeks, distance_km, cash_cost_kopeks, image_sha256, origin_address, destination_address, ocr_text, external_order_number, courier_demand FROM work_orders WHERE user_id = ?", (123456,)).fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0][:9], ("telegram_screenshot", 11100, 1.0, None, None, None, None, "", None))
+                observation = json.loads(rows[0][9])
+                self.assertEqual(observation["demand_pp"], 15)
+                self.assertEqual(observation["district"], district)
+                self.assertNotIn("TEST-RECIPIENT", rows[0][9])
                 self.assertEqual(conn.execute("SELECT count(*) FROM work_order_candidates").fetchone()[0], 0)
             self.assertIsNone(database.last_consent(123456, "ocr"))
+            self.assertEqual(database.get_courier_ocr_demand(123456, test_today)[0]["median_pp"], 15)
 
     async def test_order_lifecycle_manual_edit_and_cancel(self):
         import database

@@ -167,7 +167,8 @@ async def _send_ocr_entry(message: types.Message, *, blocked_upload: bool = Fals
                [_ocr_webapp_button("order", "Записать заказ вручную")]]
     prefix = "Фото не скачаны. Не отправляй их повторно в чат.\n\n" if blocked_upload else ""
     if document is None:
-        text = ("OCR в чате доступен для обезличенных снимков. Отправь 1–2 скриншота без имён, телефонов, точных адресов и номера заказа; затем нажми «Распознать в чате». Для исходных снимков используй OCR на телефоне.")
+        text = ("OCR в чате доступен в тестовом режиме. Отправь 1–2 скриншота, затем нажми «Распознать в чате». "
+                "Адрес получателя, чужие контакты, фото и полный текст MOVENTA не сохраняет.")
     else:
         version = document["version"]
         buttons.insert(0, [_ocr_webapp_button("ocr", "Правовая информация → OCR")])
@@ -381,17 +382,18 @@ async def _offer_chat_ocr_preview(messages: list[types.Message]) -> None:
         or (item.photo[-1].file_size or 0) > chat_ocr_preview.MAX_BYTES
         for item in messages
     ):
-        await message.answer("Для OCR отправь один или два обезличенных снимка до 8 МБ каждый.")
+        await message.answer("Для OCR отправь один или два снимка до 8 МБ каждый.")
         return
     token = _chat_ocr_sessions.offer(user.id, [item.photo[-1].file_id for item in messages])
     if not token:
         await message.answer("OCR сейчас занят. Попробуй немного позже.")
         return
     await message.answer(
-        "Могу распознать эти снимки прямо в чате. Подтверди, что на них нет имён, телефонов, точных адресов и номера заказа. "
-        "Фото и полный текст не сохраняются; будут извлечены только сумма и расстояние. Для исходных снимков доступен OCR на телефоне.",
+         "Могу распознать эти снимки прямо в чате. Фото временно обрабатываются на сервере MOVENTA; "
+        "адрес получателя, контакты, номер заказа и полный OCR-текст не сохраняются. "
+        "Проверь сумму, время, километры и надбавку перед записью.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="Распознать в чате · данные скрыты", callback_data=f"chat_ocr:read:{token}")],
+            [InlineKeyboardButton(text="Распознать в чате", callback_data=f"chat_ocr:read:{token}")],
             [_ocr_webapp_button("order&local_ocr=1", "Распознать на телефоне")],
         ]),
     )
@@ -426,7 +428,7 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
             await callback.answer("OCR занят, отправь снимки чуть позже", show_alert=True)
             return
         await callback.answer("Распознаю снимки")
-        await message.answer("Распознаю обезличенные снимки…")
+        await message.answer("Распознаю снимки…")
         pages = []
         try:
             async with _chat_ocr_workers:
@@ -437,39 +439,70 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
                     downloaded = await bot.download_file(telegram_file.file_path)
                     try:
                         data = downloaded.getvalue() if hasattr(downloaded, "getvalue") else bytes(downloaded)
-                        pages.append(await asyncio.to_thread(chat_ocr_preview.recognize_image, data))
+                        pages.append(await asyncio.to_thread(chat_ocr_preview.recognize_evidence, data, config.MOSCOW_DISTRICTS))
                     finally:
                         if hasattr(downloaded, "close"):
                             downloaded.close()
                         data = None
-                result = chat_ocr_preview.extract_financial(pages)
+                result = chat_ocr_preview.merge_evidence(pages)
         except Exception:
             await message.answer("OCR не смог прочитать снимки. Попробуй более чёткое изображение.")
             return
         finally:
             pages.clear()
-        if result["status"] == "private_fields":
-            await message.answer("На снимке обнаружены возможные персональные данные. Ничего не сохранено. Для такого снимка используй распознавание на телефоне.")
+        if result["status"] == "cancelled":
+            await message.answer("Заказ отмечен отменённым. Он не записан.")
             return
         if result["status"] != "ok":
             await message.answer("Сумма или расстояние не распознаны однозначно. Ничего не записано. Проверь снимки или внеси заказ вручную.")
             return
-        day = config.get_moscow_time().date().isoformat()
-        result_token = _chat_ocr_sessions.offer_preview(user.id, work_type, result["gross"], result["distance"], day)
+        now = config.get_moscow_time()
+        start, complete = result["started_at"], result["completed_at"]
+        if any(value and (not "2000-01-01" <= value[:10] <= now.date().isoformat()
+                          or value > now.strftime("%Y-%m-%d %H:%M:%S")) for value in (start, complete)):
+            start = complete = None
+        day = (complete or start or now.date().isoformat())[:10]
+        details = {"entered_work_date": day, "started_at": start, "completed_at": complete}
+        observation = (chat_ocr_preview.demand_observation(result, profile, details)
+                       if work_type == "courier" else None)
+        valid = observation and observation.get("status") == "valid"
+        result_token = _chat_ocr_sessions.offer_preview(
+            user.id, work_type, result["gross"], result["distance"], day,
+            started_at=start, completed_at=complete, observation=observation if valid else None,
+        )
         if not result_token:
             await message.answer("OCR занят. Запиши данные вручную.")
             return
         distance_text = f"{result['distance']:g} км" if result["distance"] is not None else "не определено"
-        await message.answer(
-            f"Проверь распознанный заказ:\nОплата: {_ruble_text(result['gross'])}\nРасстояние: {distance_text}\n"
-            f"Дата записи: {day} (сегодня). Расходы неизвестны. Подтверждай, только если заказ выполнен сегодня; для другой даты запиши вручную.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="Подтвердить выполненный сегодня", callback_data=f"chat_ocr:save:{result_token}")],
-                [InlineKeyboardButton(text="Отменить", callback_data=f"chat_ocr:cancel:{result_token}")],
-                [_ocr_webapp_button("order", "Уточнить вручную")],
-            ]),
-        )
-    elif action in {"save", "cancel"}:
+        time_text = f"Дата: {day}" + (f" · время {complete[11:16]} (завершение)" if complete else f" · время {start[11:16]} (начало)" if start else " · время не распознано")
+        text = f"Проверь распознанный заказ:\nОплата: {_ruble_text(result['gross'])}\nРасстояние: {distance_text}\n{time_text}. Расходы неизвестны."
+        if result["district"]:
+            text += f"\nРайон забора: {result['district']} (проверь)."
+        if valid:
+            base = observation["base_percent"]
+            real = observation["demand_pp"]
+            if base is not None:
+                total = real + base
+                level = observation["order_level"] or ""
+                names = {"bronze":"бронза", "silver":"серебро", "gold":"золото", "platinum":"платина"}
+                text += (f"\n\nЕсли это Яндекс Про, Москва, обычная программа: общая надбавка {total:g}% − "
+                         f"{base:g}% уровень {names.get(level, level)} = {real:g} п.п. реального спроса.")
+            else:
+                text += f"\n\nЕсли это Яндекс Про: повышенный спрос распознан отдельно, {real:g} п.п. Уровень повторно не вычитается."
+            text += "\nПроверь программу, уровень на дату заказа и район; только подтверждённое значение попадёт в наблюдения."
+            if not (result["district"] and (start or complete)):
+                text += " Без района или времени оно останется в заказе, но не попадёт в сводку спроса."
+        elif result["bonus"] and work_type == "courier":
+            text += "\nНадбавка не определена однозначно или неизвестен уровень/программа. В спрос не записываем."
+        if not (start or complete):
+            text += "\nПодтверждай, только если заказ выполнен сегодня; для другой даты уточни вручную."
+        buttons = ([[InlineKeyboardButton(text="Подтвердить заказ и спрос", callback_data=f"chat_ocr:save:{result_token}")],
+                    [InlineKeyboardButton(text="Сохранить без спроса", callback_data=f"chat_ocr:save_no_demand:{result_token}")]]
+                   if valid else [[InlineKeyboardButton(text="Подтвердить выполненный заказ", callback_data=f"chat_ocr:save_no_demand:{result_token}")]])
+        buttons += [[InlineKeyboardButton(text="Отменить", callback_data=f"chat_ocr:cancel:{result_token}")],
+                    [_ocr_webapp_button("order", "Уточнить вручную")]]
+        await message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    elif action in {"save", "save_no_demand", "cancel"}:
         draft = _chat_ocr_sessions.take_preview(token, user.id)
         if not draft:
             await callback.answer("Черновик истёк или уже обработан", show_alert=True)
@@ -478,20 +511,23 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
             await callback.answer("Отменено")
             await message.edit_text("Заказ не сохранён.")
             return
-        # The user explicitly confirms a manual entry of ONLY the financial fields.
-        # Never fabricate an OCR consent or store raw text/order number/image hash.
+        # Only the allowlisted values and explicitly confirmed demand are persisted.
+        # Never fabricate a legal consent or store raw text, order number or image hash.
         details = {"gross_payment_amount_kopeks": draft.gross, "cash_cost_kopeks": None,
                    "distance_km": draft.distance, "entered_work_date": draft.work_date,
-                   "started_at": None, "completed_at": None}
+                   "started_at": draft.started_at, "completed_at": draft.completed_at}
         try:
             result = await asyncio.to_thread(database.save_manual_work_order, user.id, draft.work_type,
-                                             "chat-ocr-preview-" + token, details)
+                                             "chat-ocr-preview-" + token, details, chat_ocr=True,
+                                             observation=draft.observation if action == "save" else None)
         except Exception:
             await callback.answer("Не удалось сохранить", show_alert=True)
             return
         if result.get("saved"):
             await callback.answer("Заказ сохранён")
-            await message.edit_text("Заказ сохранён в MOVENTA. Расходы пока неизвестны; уточни их в финансах.")
+            saved_demand = (result.get("order") or {}).get("courier_demand")
+            info = f" Реальный спрос: {saved_demand['demand_pp']:g} п.п." if saved_demand and saved_demand.get("status") == "valid" else ""
+            await message.edit_text("Заказ сохранён в MOVENTA." + info + " Расходы пока неизвестны; уточни их в финансах.")
         elif result.get("reason") == "possible_duplicate":
             await callback.answer("Возможный дубль", show_alert=True)
             await message.edit_text("Похожий заказ уже есть. Проверь историю MOVENTA; новый заказ не записан.")
@@ -608,7 +644,7 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     document = await asyncio.to_thread(legal_documents.load_document, "ocr")
     if not document:
         # Without a valid legal basis for original images, offer the separate
-        # financial-only anonymous chat flow. No download before explicit confirmation.
+        # private chat test flow. No download before explicit confirmation.
         await _offer_chat_ocr_preview(messages)
         return
     if not await asyncio.to_thread(database.get_consent, user.id, "ocr", document["version"]):
@@ -701,9 +737,14 @@ async def _process_order_screenshots(messages: list[types.Message]) -> None:
     if work_type not in {"taxi", "courier"}:
         work_type = "taxi"
     if work_type == "courier":
-        parsed["courier_demand"] = courier_bonus.snapshot(
+        profile = await asyncio.to_thread(database.get_driver_profile, user.id, work_type)
+        observed = courier_bonus.snapshot(
             [result["text"] for result in available_ocr], parsed
         )
+        level = profile.get("base_bonus_level")
+        if level in courier_bonus.BASE_LEVELS:
+            observed = courier_bonus.recalculate(observed, {**parsed, "demand_context": {"order_level": level}})
+        parsed["courier_demand"] = observed
         if len(available_ocr) == len(messages):
             parsed["pickup_suggestion"] = courier_bonus.suggest_pickup_district(available_ocr)
     else:

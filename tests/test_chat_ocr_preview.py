@@ -9,13 +9,39 @@ class TestFinancialPreview(unittest.TestCase):
         actual=ocr.extract_financial(["Оплата за заказ\n111,00 ₽\nСтоимость заказа\n92,50 ₽",
                                      "Платная доставка\n119,00 ₽\nРасстояние\n1 км"])
         self.assertEqual(actual,{"status":"ok","gross":11100,"distance":1.0})
-    def test_no_private_fields_returned(self):
+    def test_private_fields_ignored_not_returned(self):
         for text in ("Куда: TEST-RECIPIENT", "Куда\nTEST-RECIPIENT", "Телефон: +7 999 123-45-67",
                      "Номер заказа: ABC123", "ул. TEST", "261220-3525622"):
             with self.subTest(text=text):
-                self.assertEqual(ocr.extract_financial(["Оплата за заказ: 100 ₽\n"+text]),{"status":"private_fields"})
-        self.assertEqual(ocr.extract_financial(["Откуда: [скрыто]\nКуда: [скрыто]\nОплата за заказ: 100 ₽"]),
-                         {"status":"ok","gross":10000,"distance":None})
+                self.assertEqual(ocr.extract_financial(["Оплата за заказ: 100 ₽\n"+text]),
+                                 {"status":"ok","gross":10000,"distance":None})
+        result=ocr.merge_evidence([ocr.financial_evidence(
+            "Откуда: Таганский\nКуда: Арбат\nТЕСТОВЫЙ АДРЕС, квартира 9\nОплата за заказ: 100 ₽\nДоплата 25%",
+            ["Таганский","Арбат"])])
+        self.assertEqual(result["district"],"Таганский")
+        self.assertNotIn("Арбат",str(result))
+        self.assertNotIn("ТЕСТОВЫЙ",str(result))
+        self.assertEqual(result["bonus"],[("ambiguous",25.0)])
+    def test_profile_bonus_four_levels_and_no_double_subtraction(self):
+        import config
+        district=config.MOSCOW_DISTRICTS[0]
+        result=ocr.merge_evidence([ocr.financial_evidence(
+            f"Яндекс Про\nОткуда: район {district}\nКуда: TEST-RECIPIENT\nОплата за заказ: 111 ₽\nДоплата 25%\nЗавершение\n2026.12.28 10:30", [district])])
+        details={"entered_work_date":"2026-12-28","completed_at":result["completed_at"]}
+        for level,demand in {"bronze":15,"silver":10,"gold":5,"platinum":0}.items():
+            observation=ocr.demand_observation(result,{"base_bonus_level":level},details)
+            self.assertEqual(observation["status"],"valid")
+            self.assertEqual(observation["demand_pp"],demand)
+            self.assertEqual(observation["district"],district)
+            self.assertNotIn("TEST",str(observation))
+        no_level=ocr.demand_observation(result,{},details)
+        self.assertIsNone(no_level["demand_pp"])
+        after=ocr.demand_observation(result,{"base_bonus_level":"bronze"},{"entered_work_date":"2027-01-15"})
+        self.assertIsNone(after["demand_pp"])
+        explicit=ocr.merge_evidence([ocr.financial_evidence("Оплата за заказ: 111 ₽\nПовышенный спрос: 25%")])
+        self.assertEqual(ocr.demand_observation(explicit,{"base_bonus_level":"bronze"},details)["demand_pp"],25)
+        conflicting=ocr.merge_evidence([ocr.financial_evidence("Оплата за заказ: 111 ₽\nДоплата 25%"),ocr.financial_evidence("Доплата 45%")])
+        self.assertIsNone(ocr.demand_observation(conflicting,{"base_bonus_level":"bronze"},details))
     def test_conflicts_and_unrelated_numbers(self):
         self.assertEqual(ocr.extract_financial(["Оплата за заказ: 100 ₽","Оплата за заказ: 101 ₽"]),{"status":"uncertain"})
         self.assertEqual(ocr.extract_financial(["Платная доставка: 100 ₽","Стоимость заказа: 90 ₽"]),{"status":"uncertain"})

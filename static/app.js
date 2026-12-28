@@ -1835,7 +1835,7 @@
     status.textContent = "Проверяем доступность OCR в чате…";
     try {
       const { ocr } = await (await api("/api/privacy/consents")).json();
-      if (!ocr.version) status.textContent = "OCR в чате доступен для обезличенных снимков. Исходные фото безопаснее распознавать на телефоне.";
+      if (!ocr.version) status.textContent = "OCR в чате доступен в тестовом режиме. Адрес получателя и полный текст не сохраняются.";
       else if (!ocr.accepted) status.textContent = "Для распознавания в чате нужно согласие. Ручной ввод доступен.";
       else status.textContent = "Распознавание доступно в чате с ботом.";
     } catch (error) {
