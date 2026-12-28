@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src https://bot-1792186571-5969-taxi-bot.bothost.tech/static/local-ocr-preview/; img-src blob: data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MOVENTA — распознавание заказа</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#171514;color:#fff}
+main{max-width:33rem;margin:.5rem auto;padding:0 .8rem} body{margin:0} h1{font-size:1.15rem;margin:.5rem 0} p{line-height:1.35;margin:.65rem 0} input,select{box-sizing:border-box;width:100%;padding:.4rem;border:1px solid #444;border-radius:.5rem} button:disabled{opacity:.55}
+label{display:grid;gap:.35rem;margin:1rem 0}
+input,select,button{font:inherit;min-height:44px;max-width:100%}
+button{padding:.5rem .8rem;border:0;border-radius:.5rem;background:#ffad68;color:#22140a}
+output{display:block;margin:1rem 0}
+</style>
+<main>
+<h1>Распознавание заказа</h1><p>Выбери 1–2 скриншота и проверь результат. Фото остаются на телефоне. Адрес получателя не сохраняется.</p>
+<label>Выбери снимки PNG или JPEG <input id="files" type="file" accept="image/png,image/jpeg" multiple></label>
+<button id="read">Распознать</button>
+<button id="cancel" disabled>Отмена</button>
+<output id="status" role="status"></output>
+<label>Оплата, ₽ <input id="gross" type="number" min="0" step="0.01"></label>
+<label>Расстояние, км <input id="distance" type="number" min="0" step="0.01"></label>
+<label>Подтверди район забора <select id="district"><option value="">Район не указан</option></select></label>
+<p><small>Проверь сумму и район перед использованием. <a style="color:#ffad68" href="../local-ocr-preview/NOTICE.txt">Лицензии OCR</a>.</small></p></main>
+<script src="../local-ocr-preview/tesseract.js" defer></script>
+<script src="./parser.js" defer></script>
+<script src="./app.js" defer></script>
+</html>

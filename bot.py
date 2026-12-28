@@ -160,10 +160,11 @@ async def _send_ocr_entry(message: types.Message, *, blocked_upload: bool = Fals
         asyncio.to_thread(legal_documents.load_document, "ocr"),
         asyncio.to_thread(database.last_consent, user_id, "ocr"),
     )
-    buttons = [[_ocr_webapp_button("order", "Записать заказ вручную")]]
-    prefix = "Фото не скачаны. После согласия отправь альбом заново.\n\n" if blocked_upload else ""
+    buttons = [[_ocr_webapp_button("order&local_ocr=1", "Распознать на телефоне")],
+               [_ocr_webapp_button("order", "Записать заказ вручную")]]
+    prefix = "Фото не скачаны. Не отправляй их повторно в чат.\n\n" if blocked_upload else ""
     if document is None:
-        text = "Документ о согласии на OCR пока недоступен. Можно сразу записать заказ вручную."
+        text = "OCR в чате пока недоступен. Открой распознавание на телефоне и выбери снимки прямо в приложении. Фото не отправляются боту."
     else:
         version = document["version"]
         buttons.insert(0, [_ocr_webapp_button("ocr", "Правовая информация → OCR")])

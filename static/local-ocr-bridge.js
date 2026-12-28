@@ -1,16 +1,11 @@
-/* Closed local OCR beta. No image, OCR text, or recipient data enters the app. */
+/* Local OCR for every authenticated profile. No image, OCR text, or recipient data enters the app. */
 (() => {
   'use strict';
   const tg = window.Telegram?.WebApp;
   const initData = tg?.initData;
   if (!initData) return;
-  const betaAdmins = new Set([7925732814, 6965289477]);
-  let user;
-  try { user = JSON.parse(new URLSearchParams(initData).get('user') || 'null'); }
-  catch { return; }
-  if (!betaAdmins.has(user?.id)) return;
-
-  const BASE = '/static/local-ocr-preview/';
+  const BASE = '/static/local-ocr-v3/';
+  const ASSETS = '/static/local-ocr-preview/';
   const byId = id => document.getElementById(id);
   const title = byId('order-editor-title');
   const view = byId('view-order');
@@ -22,10 +17,10 @@
   const panel = document.createElement('section');
   panel.id = 'local-ocr-beta';
   panel.hidden = true;
-  panel.setAttribute('aria-label','Локальный OCR: закрытый тест');
+  panel.setAttribute('aria-label','Распознавание на телефоне');
   panel.style.cssText = 'display:grid;gap:8px;margin:12px 0';
   const open = document.createElement('button');
-  open.type = 'button'; open.className = 'secondary'; open.textContent = 'Распознать скриншоты на телефоне · бета';
+  open.type = 'button'; open.className = 'secondary'; open.textContent = 'Распознать скриншоты на телефоне';
   const frameBox = document.createElement('div'); frameBox.hidden = true;
   const apply = document.createElement('button');
   apply.type = 'button'; apply.className = 'primary-button'; apply.textContent = 'Перенести поля в заказ'; apply.hidden = true;
@@ -48,23 +43,25 @@
     generation++;
     if (frame) { frame.remove(); frame = null; }
     frameBox.hidden = true; apply.hidden = true;
-    open.textContent = 'Распознать скриншоты на телефоне · бета';
+    open.textContent = 'Распознать скриншоты на телефоне';
     if (clear) note.textContent = '';
   }
   let catalog;
+  let requested = new URLSearchParams(location.search || '').get('local_ocr') === '1';
   async function ready() {
     try {
       // Validate the actual signed Telegram session using the existing read-only API.
       const profile = await fetch('/api/profile',{headers:{'X-Telegram-Init-Data':initData},cache:'no-store'});
       if (!profile.ok || !(await profile.json()).onboarding_complete) return;
-      const [asset, districts] = await Promise.all([
+      const [asset, districts, engine] = await Promise.all([
         fetch(BASE+'index.html',{method:'HEAD',cache:'no-store'}),
-        fetch(BASE+'districts.json',{cache:'no-store'}),
+        fetch(ASSETS+'districts.json',{cache:'no-store'}),
+        fetch(ASSETS+'tesseract.js',{method:'HEAD',cache:'no-store'}),
       ]);
-      if (!asset.ok || !districts.ok) return;
+      if (!asset.ok || !districts.ok || !engine.ok) return;
       catalog = await districts.json();
       if (!Array.isArray(catalog)) return;
-      const refresh = () => { panel.hidden = !isManual(); cardEntry.hidden = panel.hidden; if (panel.hidden) close(); };
+      const refresh = () => { panel.hidden = !isManual(); cardEntry.hidden = panel.hidden; if (panel.hidden) close(); else if (requested) { requested=false; open.click(); panel.scrollIntoView({block:'start'}); } };
       new MutationObserver(refresh).observe(view,{attributes:true,attributeFilter:['class']});
       new MutationObserver(refresh).observe(title,{childList:true,subtree:true,characterData:true});
       refresh();
@@ -79,7 +76,7 @@
     frame=document.createElement('iframe');
     frame.title='Распознавание на телефоне'; frame.src=BASE+'index.html';
     frame.referrerPolicy='no-referrer';
-    frame.style.cssText='width:100%;height:720px;border:0;border-radius:12px';
+    frame.style.cssText='width:100%;height:620px;border:0;border-radius:12px';
     frameBox.replaceChildren(frame);frameBox.hidden=false;apply.hidden=false;
     open.textContent='Закрыть распознавание';
     note.textContent='Фото не отправляются. Сначала проверь цифры и выбери район забора.';
