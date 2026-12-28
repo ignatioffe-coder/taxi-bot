@@ -169,12 +169,14 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
         from datetime import datetime
         from pathlib import Path
         from tempfile import TemporaryDirectory
+        from shutil import copyfile
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
         from PIL import ImageDraw, ImageFont
         from aiogram import types
         import bot
         import config
+        import pickup_districts
 
         models = os.getenv("MOVENTA_TEST_TESSDATA")
         if not models:
@@ -211,7 +213,18 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
         def recognize(data, districts):
             return real(data, districts, tessdata_dir=models)
 
-        with TemporaryDirectory() as directory, patch.object(config, "DB_PATH", str(Path(directory) / "test.sqlite")), \
+        directory = self.enterContext(TemporaryDirectory())
+        app = Path(directory) / "app"
+        data_mount = app / "data"
+        data_mount.mkdir(parents=True)
+        resources = app / "resources" / "pickup"
+        resources.mkdir(parents=True)
+        index = "moscow_pickup_index.json.gz"
+        copyfile(Path(pickup_districts.__file__).parent / "resources" / "pickup" / index, resources / index)
+        pickup_districts._addresses.cache_clear()
+        self.addCleanup(pickup_districts._addresses.cache_clear)
+        with patch.object(pickup_districts, "__file__", str(app / "pickup_districts.py")), \
+             patch.object(config, "DB_PATH", str(data_mount / "test.sqlite")), \
              patch.object(config, "get_moscow_time", return_value=datetime(2026, 12, 28, 15)), \
              patch.object(bot, "_chat_ocr_sessions", ocr.Sessions()), \
              patch.object(bot.bot, "get_file", new_callable=AsyncMock, side_effect=[
@@ -221,6 +234,8 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
              patch.object(ocr, "recognize_evidence", side_effect=recognize), \
              patch.object(types.Message, "answer", new_callable=AsyncMock, return_value=msg(99)) as answer, \
              patch.object(types.Message, "edit_text", new_callable=AsyncMock):
+            self.assertGreater(pickup_districts.address_index_count(), 70000)
+            self.assertEqual(list(data_mount.iterdir()), [])
             bot.database.init_db()
             bot.database.add_user(123, "", "Synthetic", "")
             bot.database.complete_onboarding(123, "Synthetic", "courier")

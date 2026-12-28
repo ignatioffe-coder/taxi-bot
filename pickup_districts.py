@@ -33,10 +33,15 @@ def address_key(value):
 
 @lru_cache(maxsize=1)
 def _addresses():
-    path = Path(__file__).with_name("data") / "moscow_pickup_index.json.gz"
+    path = Path(__file__).resolve().parent / "resources" / "pickup" / "moscow_pickup_index.json.gz"
     with gzip.open(path, "rt", encoding="utf-8") as stream:
         data = json.load(stream)
     return data["addresses"], frozenset(data["ambiguous"])
+
+
+def address_index_count():
+    addresses, _ = _addresses()
+    return len(addresses)
 
 
 def resolve_address(value):

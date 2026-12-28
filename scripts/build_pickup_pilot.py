@@ -60,5 +60,5 @@ metadata = {
     "boundaries_sha256": hashlib.sha256(bounds_file).hexdigest(),
     "addresses": output,
 }
-(ROOT / "data/moscow_pickup_pilot.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+(ROOT / "resources/pickup/moscow_pickup_pilot.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 print(len(output), sorted(set(output.values())))

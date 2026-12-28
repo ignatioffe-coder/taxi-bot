@@ -77,7 +77,7 @@ output = {
     "ambiguous": ambiguous,
 }
 encoded = json.dumps(output, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
-target = ROOT / "data/moscow_pickup_index.json.gz"
+target = ROOT / "resources/pickup/moscow_pickup_index.json.gz"
 target.write_bytes(gzip.compress(encoded, compresslevel=9, mtime=0))
 print(f"{len(resolved)} addresses, {len(set(resolved.values()))} districts, "
       f"{len(ambiguous)} ambiguous, {target.stat().st_size} bytes")

@@ -26,6 +26,7 @@ import legal_documents
 import notifications
 import screenshot_orders
 import chat_ocr_preview
+import pickup_districts
 import subscriptions
 import yookassa
 
@@ -1064,6 +1065,12 @@ async def ocr_draft_cleanup_loop():
 
 
 async def main():
+    try:
+        address_count = pickup_districts.address_index_count()
+        logger.info("Pickup index %s: %d addresses", chat_ocr_preview.CHAT_OCR_VERSION, address_count)
+    except (OSError, ValueError, KeyError, EOFError):
+        logger.warning("Pickup index %s: unavailable", chat_ocr_preview.CHAT_OCR_VERSION)
+
     database.init_db()
     await asyncio.to_thread(database.process_order_xp)
     logger.info("База данных инициализирована")

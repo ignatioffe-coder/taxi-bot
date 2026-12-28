@@ -25,7 +25,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 12_000_000
 TTL = 600
 LIMIT = 128
-CHAT_OCR_VERSION = "chat-ocr-5"
+CHAT_OCR_VERSION = "chat-ocr-6"
 
 @dataclass(frozen=True)
 class Upload:
