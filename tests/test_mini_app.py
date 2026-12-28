@@ -726,6 +726,63 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 selected = (await (await self.client.get(endpoint, headers=headers)).json())["shift_comparison"]
                 self.assertEqual(selected["district"], "Арбат" if role == "courier" else "Басманный")
 
+    async def test_taxi_planner_is_private_role_scoped_and_excludes_unknown_expenses(self):
+        import database
+
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        second = {"X-Telegram-Init-Data": signed_init_data({"id": 654321}, config.BOT_TOKEN, int(time.time()))}
+        await self.complete_onboarding(headers, work_type="taxi")
+        await self.complete_onboarding(second, work_type="courier")
+        endpoint = "/api/taxi/shift-planner"
+        prefs = {"district": "Тверской", "vehicle_type": "car", "start_hour": 9, "end_hour": 22}
+        self.assertEqual((await self.client.get(endpoint)).status,401)
+        self.assertEqual((await self.client.get(endpoint,headers=second)).status,403)
+        with patch.object(config,"TAXI_PLANNER_ENABLED",True), patch.object(config,"get_moscow_time", return_value=datetime(2026,12,23,10)), patch("external_factors.get_weather",return_value=None):
+            setup = await (await self.client.get(endpoint,headers=headers)).json()
+            self.assertEqual((setup["status"],setup["default_vehicle"]),("setup","car"))
+            self.assertEqual((await self.client.put(endpoint,headers=headers,json={**prefs,"latitude":55.75})).status,400)
+            self.assertEqual((await self.client.put(endpoint,headers=headers,json={**prefs,"vehicle_type":"foot"})).status,400)
+            self.assertEqual((await self.client.put(endpoint,headers=headers,json=prefs)).status,200)
+            self.assertIsNone(database.get_courier_planner_preferences(123456))
+            cold=await self.client.get(endpoint+"?day=tomorrow",headers=headers)
+            self.assertEqual(cold.headers["Cache-Control"],"no-store")
+            self.assertEqual((await cold.json())["date"],"2026-12-24")
+            with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+                for user,role,district,vehicle,cash_known in (
+                    (123456,"taxi","Тверской","car",1),
+                    (654321,"taxi","Тверской","car",1),
+                    (123456,"courier","Тверской","car",1),
+                    (123456,"taxi","Арбат","car",1),
+                    (123456,"taxi","Тверской","",1),
+                    (123456,"taxi","Тверской","car",None),
+                ):
+                    own = user == 123456 and role == "taxi" and district == "Тверской" and vehicle == "car" and cash_known == 1
+                    for day in (10,11,14,15,16):
+                        for hour in (12,18):
+                            start=f"2026-12-{day:02d} {hour:02d}:00:00"
+                            end=f"2026-12-{day:02d} {hour+2:02d}:00:00"
+                            gross=(500 if hour==12 else 1800) if own else 10000
+                            conn.execute("""INSERT INTO work_shifts(user_id,work_type,district,vehicle_type,started_at,timestamp,hours_worked,gross_income,fuel_cost,orders_count,orders_count_known,cash_expenses_known,depreciation_cost) VALUES(?,?,?,?,?,?,2,?,200,8,1,?,100)""",(user,role,district,vehicle,start,end,gross,cash_known))
+            measured=await (await self.client.get(endpoint,headers=headers)).json()
+            self.assertEqual(measured["metric"],"net_income_per_hour")
+            noon, evening=(next(slot for slot in measured["hours"] if slot["hour"]==h) for h in (12,18))
+            self.assertEqual(evening["estimates"]["net_income_per_hour"]["days"],5)
+            self.assertGreater(evening["estimates"]["net_income_per_hour"]["value"],noon["estimates"]["net_income_per_hour"]["value"])
+            self.assertLess(evening["estimates"]["net_income_per_hour"]["value"],800)
+            self.assertLess(evening["estimates"]["economic_income_per_hour"]["value"],evening["estimates"]["net_income_per_hour"]["value"])
+            with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+                conn.execute("UPDATE work_shifts SET cash_expenses_known=0 WHERE user_id=123456 AND work_type='taxi'")
+            unknown=await (await self.client.get(endpoint,headers=headers)).json()
+            self.assertFalse(unknown["windows"])
+            self.assertIsNone(unknown["metric"])
+            self.assertTrue(all(s["estimates"]["net_income_per_hour"] is None for s in unknown["hours"]))
+            exported=await (await self.client.get("/api/privacy/export",headers=headers)).json()
+            self.assertEqual(exported["taxi_planner_preferences"][0]["district"],"Тверской")
+            database.delete_user_data(123456)
+            self.assertIsNone(database.get_courier_planner_preferences(123456,"taxi"))
+        with patch.object(config,"TAXI_PLANNER_ENABLED",False):
+            self.assertEqual((await self.client.get(endpoint,headers=second)).status,404)
+
     async def test_courier_planner_persists_timezone_and_filters_history(self):
         import database
 

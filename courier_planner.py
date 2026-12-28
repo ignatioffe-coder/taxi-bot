@@ -1,4 +1,4 @@
-"""Personal shift-start comparisons for one courier district and transport."""
+"""Personal shift-start comparisons for one district and transport."""
 
 from datetime import datetime, time, timedelta
 from math import isfinite
@@ -38,7 +38,9 @@ def _observations(rows, now, day):
             continue
         count = row["orders_count"]
         order_rate = count / hours if row["orders_count_known"] and 0 <= count / hours <= 80 else None
+        economic = row.get("economic_income")
         history.append({
+            "economic_income_per_hour": economic / hours if economic is not None and isfinite(economic) else None,
             "date": start.date(), "start_hour": start.hour + start.minute / 60,
             "hours": hours, "recency": 2 ** (-age_days / 30), "recent": age_days <= RECENT_DAYS,
             "net_income_per_hour": cash / hours if cash is not None and isfinite(cash) else None, "orders_per_hour": order_rate,
@@ -103,15 +105,18 @@ def _windows(slots):
     return ranges
 
 
-def build_plan(preferences, rows, now, offset=0, *, weather=None, context=None):
+def build_plan(preferences, rows, now, offset=0, *, weather=None, context=None, work_type="courier"):
     now = _local_time(now)
     day = now.date() + timedelta(days=offset)
-    base = {"date": day.isoformat(), "timezone": "Europe/Moscow", "preferences": preferences}
+    base = {"date": day.isoformat(), "timezone": "Europe/Moscow", "preferences": preferences,
+            "work_type": work_type}
     if not preferences:
         return {**base, "status": "setup", "decision": "setup", "hours": [], "windows": []}
 
     history = _observations(rows, now, day)
-    metrics = ("orders_per_hour", "net_income_per_hour")
+    taxi = work_type == "taxi"
+    metrics = ("net_income_per_hour", "economic_income_per_hour", "orders_per_hour") if taxi else (
+        "orders_per_hour", "net_income_per_hour")
     priors = {metric: _by_day(history, metric) for metric in metrics}
     forecast = _weather_for_slots(weather, now)
     slots = []
@@ -124,11 +129,17 @@ def build_plan(preferences, rows, now, offset=0, *, weather=None, context=None):
             "hour": hour, "available": available, "sample_days": len({shift["date"] for shift in samples}),
             "estimates": {metric: _estimate(samples, metric, priors[metric]) for metric in metrics},
             "weather": forecast.get(moment) if available else None,
-            "is_example": not history and (12 <= hour < 15 or 18 <= hour < 21),
+            "is_example": not taxi and not history and (12 <= hour < 15 or 18 <= hour < 21),
         })
 
     available_slots = [slot for slot in slots if slot["available"]]
-    metric = next((key for key in metrics if sum(bool(slot["estimates"][key]) for slot in available_slots) >= 2), None)
+    if taxi:
+        # Avoid calling two overlapping +/-90 minute bands independent evidence.
+        # A taxi recommendation compares only known cash net income, not ride count.
+        comparable = [slot["hour"] for slot in available_slots if slot["estimates"]["net_income_per_hour"]]
+        metric = "net_income_per_hour" if comparable and max(comparable) - min(comparable) > 2 * START_RADIUS_HOURS else None
+    else:
+        metric = next((key for key in metrics if sum(bool(slot["estimates"][key]) for slot in available_slots) >= 2), None)
     selected = []
     reason = "outside_availability"
     if available_slots:
@@ -147,6 +158,8 @@ def build_plan(preferences, rows, now, offset=0, *, weather=None, context=None):
                 reason = "personal_history"
             else:
                 reason = "nonpositive_history"
+        elif taxi:
+            reason = "insufficient_history"
         elif not history:
             selected = [slot for slot in available_slots if slot["is_example"]]
             reason = "illustrative_profile" if selected else "no_example_in_availability"
@@ -165,7 +178,7 @@ def build_plan(preferences, rows, now, offset=0, *, weather=None, context=None):
         decision = "now" if now.hour in selected_hours else "wait"
     return {
         **base, "status": reason, "decision": decision, "metric": metric,
-        "source": "personal_history" if history else "illustrative_profile",
+        "source": "personal_history" if history else "no_history" if taxi else "illustrative_profile",
         "confidence": "limited" if reason == "personal_history" else "low",
         "hours": slots, "windows": windows, "nearest_window": windows[0] if windows else None,
         "context": context or {},

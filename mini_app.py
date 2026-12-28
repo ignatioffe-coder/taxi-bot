@@ -453,12 +453,20 @@ def _courier_planner_context(district: str, day: date, now: datetime) -> dict:
 
 
 async def courier_shift_planner(request: web.Request) -> web.Response:
-    if not config.COURIER_PLANNER_ENABLED:
+    return await _shift_planner(request, "courier")
+
+
+async def taxi_shift_planner(request: web.Request) -> web.Response:
+    return await _shift_planner(request, "taxi")
+
+
+async def _shift_planner(request: web.Request, work_type: str) -> web.Response:
+    if not (config.TAXI_PLANNER_ENABLED if work_type == "taxi" else config.COURIER_PLANNER_ENABLED):
         raise web.HTTPNotFound()
     user = await _onboarded_user(request)
     user_id = user["id"]
-    if "courier" not in await asyncio.to_thread(database.get_driver_directions, user_id):
-        raise web.HTTPForbidden(text="A courier profile is required")
+    if work_type not in await asyncio.to_thread(database.get_driver_directions, user_id):
+        raise web.HTTPForbidden(text=f"A {work_type} profile is required")
     headers = {"Cache-Control": "no-store"}
     if request.method == "PUT":
         payload = await _order_json(request)
@@ -468,11 +476,11 @@ async def courier_shift_planner(request: web.Request) -> web.Response:
         start, end = payload["start_hour"], payload["end_hour"]
         if (
             not isinstance(district, str) or district not in config.MOSCOW_DISTRICTS
-            or vehicle not in courier_planner.VEHICLES
+            or vehicle not in (("car",) if work_type == "taxi" else courier_planner.VEHICLES)
             or type(start) is not int or type(end) is not int or not 0 <= start < end <= 24
         ):
             raise web.HTTPBadRequest(text="Choose a known district and hours within one day")
-        if not await asyncio.to_thread(database.save_courier_planner_preferences, user_id, payload):
+        if not await asyncio.to_thread(database.save_courier_planner_preferences, user_id, payload, work_type):
             raise web.HTTPConflict(text="Profile is unavailable")
         return web.json_response({"preferences": payload}, headers=headers)
 
@@ -481,19 +489,21 @@ async def courier_shift_planner(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Choose today or tomorrow")
     now = config.get_moscow_time()
     offset = int(day == "tomorrow")
-    prefs = await asyncio.to_thread(database.get_courier_planner_preferences, user_id)
+    prefs = await asyncio.to_thread(database.get_courier_planner_preferences, user_id, work_type)
     if not prefs:
-        profile = await asyncio.to_thread(database.get_driver_profile, user_id, "courier")
-        result = courier_planner.build_plan(None, [], now, offset)
-        result["default_vehicle"] = profile.get("vehicle_type") or ""
+        profile = await asyncio.to_thread(database.get_driver_profile, user_id, work_type)
+        result = courier_planner.build_plan(None, [], now, offset, work_type=work_type)
+        result["default_vehicle"] = "car" if work_type == "taxi" else profile.get("vehicle_type") or ""
         return web.json_response(result, headers=headers)
     rows, meteo, context = await asyncio.gather(
         asyncio.to_thread(database.get_courier_planner_shifts, user_id, prefs["district"],
-                          prefs["vehicle_type"], now - timedelta(days=courier_planner.HISTORY_DAYS + 1)),
+                          prefs["vehicle_type"], now - timedelta(days=courier_planner.HISTORY_DAYS + 1), work_type),
         asyncio.to_thread(external_factors.get_weather),
         asyncio.to_thread(_courier_planner_context, prefs["district"], now.date() + timedelta(days=offset), now),
     )
-    result = courier_planner.build_plan(prefs, rows, now, offset, weather=meteo, context=context)
+    result = courier_planner.build_plan(prefs, rows, now, offset, weather=meteo, context=context, work_type=work_type)
+    if work_type == "taxi":
+        result["context"].pop("poi_food_present", None)
     return web.json_response(result, headers=headers)
 
 
@@ -2976,6 +2986,8 @@ def create_app() -> web.Application:
     app.router.add_get("/api/weather", city_weather)
     app.router.add_get("/api/courier/shift-planner", courier_shift_planner)
     app.router.add_put("/api/courier/shift-planner", courier_shift_planner)
+    app.router.add_get("/api/taxi/shift-planner", taxi_shift_planner)
+    app.router.add_put("/api/taxi/shift-planner", taxi_shift_planner)
     app.router.add_get("/api/dashboard", dashboard)
     app.router.add_get("/api/overview/insights", overview_insights)
     app.router.add_get("/api/profile", get_profile)

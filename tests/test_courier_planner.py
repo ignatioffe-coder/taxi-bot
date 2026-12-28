@@ -84,3 +84,41 @@ class CourierPlanTests(unittest.TestCase):
         self.assertEqual(today["windows"], plain["windows"])
         stale = build_plan(PREFS, [], NOW + timedelta(hours=7), weather=weather)
         self.assertTrue(all(x["weather"] is None for x in stale["hours"]))
+
+
+class TaxiPlanTests(unittest.TestCase):
+    prefs = dict(PREFS, vehicle_type="car")
+
+    def test_no_invented_taxi_peak_or_rate_from_empty_history(self):
+        plan = build_plan(self.prefs, [], NOW, work_type="taxi")
+        self.assertEqual((plan["status"], plan["decision"], plan["source"]),
+                         ("insufficient_history", "none", "no_history"))
+        self.assertFalse(plan["windows"])
+        self.assertTrue(all(not slot["is_example"] and all(v is None for v in slot["estimates"].values())
+                            for slot in plan["hours"]))
+
+    def test_taxi_ranks_known_profit_not_rides_and_displays_wear_separately(self):
+        weekdays = (10, 11, 14, 15, 16, 17)
+        rows = [dict(shift(day, 12, 24, 600), economic_income=300) for day in weekdays]
+        rows += [dict(shift(day, 18, 8, 2400), economic_income=1800) for day in weekdays]
+        plan = build_plan(self.prefs, rows, NOW, work_type="taxi")
+        self.assertEqual((plan["metric"], plan["decision"]), ("net_income_per_hour", "wait"))
+        noon, evening = (next(s for s in plan["hours"] if s["hour"] == h) for h in (12,18))
+        self.assertGreater(noon["estimates"]["orders_per_hour"]["value"], evening["estimates"]["orders_per_hour"]["value"])
+        self.assertTrue(evening["is_peak"])
+        self.assertFalse(noon["is_peak"])
+        self.assertLess(evening["estimates"]["economic_income_per_hour"]["value"], evening["estimates"]["net_income_per_hour"]["value"])
+
+    def test_unknown_expenses_never_rank_taxi_and_adjacent_slots_not_independent(self):
+        weekdays = (10, 11, 14, 15, 16, 17)
+        only_noon = [shift(day, 12, 8, 900) for day in weekdays]
+        plan = build_plan(self.prefs, only_noon, NOW, work_type="taxi")
+        self.assertIsNone(plan["metric"])
+        self.assertTrue(any(s["estimates"]["net_income_per_hour"] for s in plan["hours"]))
+        self.assertFalse(plan["windows"])
+        unknown = [shift(day, hour, 15, None) for day in weekdays for hour in (12,18)]
+        plan = build_plan(self.prefs, unknown, NOW, work_type="taxi")
+        self.assertIsNone(plan["metric"])
+        self.assertTrue(any(s["estimates"]["orders_per_hour"] for s in plan["hours"]))
+        self.assertTrue(all(s["estimates"]["net_income_per_hour"] is None for s in plan["hours"]))
+        self.assertFalse(plan["windows"])

@@ -1736,8 +1736,8 @@
     if (view === "order") refreshOcrEntry();
     if (view === "news") loadNews().catch(showError);
     if (view === "support") renderSupportRequests().catch(showError);
-    if (view === "shiftplanner") loadCourierPlanner(plannerDay, true);
-    if (view === "overview") { loadCourierPlanner(); loadOverviewInsights(); }
+    if (view === "shiftplanner") loadShiftPlanner(plannerDay, true);
+    if (view === "overview") { loadShiftPlanner(); loadOverviewInsights(); }
     if (view === "gamification") loadOverviewInsights();
     if (["overview", "gamification", "profile"].includes(view)) {
       loadRewards();
@@ -1959,7 +1959,11 @@
       $("my-week-note").textContent = "Загружаем ставки и смены для выбранной роли…";
       renderMyShift();
       updateWorkTypeButtons();
-      if (workType !== "courier") loadCourierPlanner();
+      plannerDay = "today";
+      $("courier-planner-card").hidden = true;
+      $("planner-results").hidden = true;
+      ++plannerRequest;
+      if (shell.dataset.activeView === "shiftplanner") loadShiftPlanner("today", true);
       await Promise.all([
         loadDashboard(),
         ...(financeTab === "orders" || shell.dataset.activeView === "orderlist"
@@ -5345,7 +5349,7 @@
     $("finance-tabs").querySelector('[aria-pressed="true"]')?.focus();
   }
 
-  const plannerEndpoint = "/api/courier/shift-planner";
+  const plannerEndpoint = (role) => `/api/${role}/shift-planner`;
   const plannerHour = (hour) => String(hour).padStart(2, "0") + ":00";
   const plannerWindow = (window) => `${plannerHour(window.start_hour)}–${plannerHour(window.end_hour)}`;
   let plannerRequest = 0;
@@ -5370,10 +5374,12 @@
 
   function plannerSummary(plan) {
     const labels = {
-      setup: "Выбери постоянный район, транспорт и доступные часы.",
+      setup: plan.work_type === "taxi" ? "Выбери район начала смены и доступные часы." : "Выбери постоянный район, транспорт и доступные часы.",
       outside_availability: "На этот день доступные часы закончились.",
       no_example_in_availability: "В доступные часы пока нет сопоставимых данных или условных окон.",
-      insufficient_history: "Смен пока мало для сравнения часов. Сохраняй время начала, район и транспорт.",
+      insufficient_history: plan.work_type === "taxi"
+        ? "Пока мало сопоставимых смен с известными расходами. Укажи автомобиль в профиле и записывай начало смены, район, часы и расходы."
+        : "Смен пока мало для сравнения часов. Сохраняй время начала, район и транспорт.",
       nonpositive_history: "История пока не показывает выигрышного окна.",
     };
     if (labels[plan.status]) return labels[plan.status];
@@ -5387,9 +5393,12 @@
     const interval = `${plannerHour(slot.hour)}–${plannerHour(slot.hour + 1)}`;
     const orderRate = slot.estimates.orders_per_hour;
     const cashRate = slot.estimates.net_income_per_hour;
+    const economicRate = slot.estimates.economic_income_per_hour;
     const details = [];
     if (orderRate) details.push(`${orderRate.value.toLocaleString("ru-RU")} заказа/ч · ${orderRate.days} дн.`);
     if (cashRate) details.push(`${currency.format(cashRate.value)}/ч по записанным расходам · ${cashRate.days} дн.`);
+    if (economicRate) details.push(`${currency.format(economicRate.value)}/ч с учтённым износом · ${economicRate.days} дн.`);
+    if (plan.work_type === "taxi" && !cashRate) details.push("нет оценки чистого дохода");
     if (!details.length) details.push(slot.is_example ? "условное окно без замеров" : "недостаточно сопоставимых смен");
     if (!slot.available) details.push("время уже прошло или осталось меньше 30 минут");
     if (slot.weather) details.push(`Open-Meteo · ${slot.weather}`);
@@ -5427,11 +5436,15 @@
     $("planner-source").textContent = (plan.confidence === "low" ? "Уверенность низкая. " : "История ограничена. ")
       + "История — начало смен в пределах 90 минут, тот же район, транспорт и тип дня. "
       + "Ставки относятся ко всей смене. Нужно не менее 4 дней и 8 часов, включая 2 недавних дня. "
-      + "Штриховка обозначает условные окна обеда или вечера. Погода и афиша служат справкой.";
+      + (plan.work_type === "taxi"
+        ? "Окна сравниваем по чистому доходу только при наличии известной суммы расходов и двух непересекающихся диапазонов начала смен. Износ показан отдельно, если внесён. Это история, не гарантия заработка. Погода и афиша — справка."
+        : "Штриховка обозначает условные окна обеда или вечера. Погода и афиша служат справкой.");
     const container = $("planner-hours");
     container.replaceChildren();
-    const metric = plan.metric || (plan.hours.some((slot) => slot.estimates.orders_per_hour)
+    const metric = plan.metric || (plan.work_type === "taxi" && plan.hours.some((slot) => slot.estimates.net_income_per_hour)
+      ? "net_income_per_hour" : plan.hours.some((slot) => slot.estimates.orders_per_hour)
       ? "orders_per_hour" : "net_income_per_hour");
+    $("planner-chart-label").textContent = metric === "orders_per_hour" ? "Заказы в час по истории" : "Чистый доход в час по учтённым расходам";
     const max = Math.max(1, ...plan.hours.map((slot) => slot.estimates[metric]?.value || 0));
     const selectSlot = (slot, button) => {
       container.querySelectorAll("button").forEach((entry) => entry.setAttribute("aria-pressed", String(entry === button)));
@@ -5461,17 +5474,21 @@
     if (plan.hours[index]) selectSlot(plan.hours[index], container.children[index]);
   }
 
-  async function loadCourierPlanner(day = "today", details = false) {
+  async function loadShiftPlanner(day = "today", details = false) {
     const request = ++plannerRequest;
-    if (workType !== "courier" || !hasTelegramAuth) {
+    const role = workType;
+    if (!["courier", "taxi"].includes(role) || !hasTelegramAuth) {
       $("courier-planner-card").hidden = true;
       return;
     }
-    const path = `${plannerEndpoint}?day=${day}`;
-    if (details) $("planner-summary").textContent = "Сравниваем часы…";
+    const path = `${plannerEndpoint(role)}?day=${day}`;
+    if (details) {
+      $("planner-summary").textContent = "Сравниваем часы…";
+      $("planner-results").hidden = true;
+    }
     try {
       const plan = await (await api(path)).json();
-      if (request !== plannerRequest || workType !== "courier") return;
+      if (request !== plannerRequest || workType !== role || plan.work_type !== role) return;
       const summary = plannerSummary(plan);
       $("courier-planner-card").hidden = false;
       if (day === "today") {
@@ -5486,14 +5503,18 @@
       if (!plan.preferences) $("planner-settings").open = true;
       renderPlannerHours(plan);
       await plannerDistricts();
-      if (request !== plannerRequest) return;
+      if (request !== plannerRequest || workType !== role) return;
       const prefs = plan.preferences;
       $("planner-district").value = prefs?.district || "";
-      $("planner-vehicle").value = prefs?.vehicle_type || plan.default_vehicle || "";
+      for (const option of $("planner-vehicle").options) {
+        option.disabled = role === "taxi" && option.value !== "car";
+        option.hidden = option.disabled;
+      }
+      $("planner-vehicle").value = role === "taxi" ? "car" : prefs?.vehicle_type || plan.default_vehicle || "";
       $("planner-start").value = prefs?.start_hour ?? "9";
       $("planner-end").value = prefs?.end_hour ?? "22";
     } catch (error) {
-      if (request !== plannerRequest) return;
+      if (request !== plannerRequest || workType !== role) return;
       if (!details) {
         $("courier-planner-card").hidden = error.status === 404 || error.status === 403;
         $("planner-card-summary").textContent = "План временно недоступен.";
@@ -5510,7 +5531,7 @@
   for (const day of ["today", "tomorrow"]) {
     $(`planner-${day}`).addEventListener("click", () => {
       plannerDay = day;
-      loadCourierPlanner(day, true);
+      loadShiftPlanner(day, true);
     });
   }
   $("planner-location").addEventListener("click", async (event) => {
@@ -5529,7 +5550,8 @@
     event.preventDefault();
     const message = $("planner-form-message");
     const button = event.currentTarget.querySelector('[type="submit"]');
-    const payload = { district: $("planner-district").value, vehicle_type: $("planner-vehicle").value,
+    const role = workType;
+    const payload = { district: $("planner-district").value, vehicle_type: role === "taxi" ? "car" : $("planner-vehicle").value,
       start_hour: Number($("planner-start").value), end_hour: Number($("planner-end").value) };
     if (payload.start_hour >= payload.end_hour) {
       message.textContent = "Укажи промежуток в пределах одного дня.";
@@ -5538,11 +5560,12 @@
     button.disabled = true;
     message.textContent = "";
     try {
-      await api(plannerEndpoint, { method: "PUT", body: JSON.stringify(payload) });
+      await api(plannerEndpoint(role), { method: "PUT", body: JSON.stringify(payload) });
+      if (workType !== role) return;
       dirtyForms.delete(button.form);
       $("planner-settings").open = false;
-      if (plannerDay !== "today") await loadCourierPlanner();
-      await loadCourierPlanner(plannerDay, true);
+      if (plannerDay !== "today") await loadShiftPlanner();
+      await loadShiftPlanner(plannerDay, true);
     } catch (error) { message.textContent = error.message; }
     finally { button.disabled = false; }
   });
@@ -5781,7 +5804,7 @@
     }
     if (request !== dashboardRequest) return;
     financeScope = scope;
-    if (shell.dataset.activeView === "overview") loadCourierPlanner();
+    if (shell.dataset.activeView === "overview") loadShiftPlanner();
     renderFinancialSummary(data);
     $("gross-income").textContent = currency.format(data.summary.gross_income + data.summary.tips);
     $("screenshot-order-income").textContent = currency.format(
