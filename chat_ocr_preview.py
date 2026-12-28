@@ -102,7 +102,7 @@ BASE = re.compile(r"^(?:базовая\s+(?:доплата|надбавка)|(?:
 GENERAL = re.compile(r"^(?:доплата|надбавка|бонус)\s*[:+]?\s*\d|^\+\s*\d",re.I)
 # The expanded Yandex Pro surcharge card lists two separate components.
 RATING_COMPONENT = re.compile(r"^за\s+рейтинг\s*[^\w\d]*\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%$", re.I)
-ORDER_COMPONENT = re.compile(r"^за\s+заказ\s*[^\w\d]*\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%$", re.I)
+ORDER_COMPONENT = re.compile(r"^[з3][аa]\s*[з3][аa][кk][аa][з3]\s*[^\w\d]*\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%$", re.I)
 CANCELLED = re.compile(r"^(?:статус\s*[:—–-]?\s*)?отмен[её]н(?:а|о)?$",re.I)
 
 def normalize(text):
@@ -209,29 +209,40 @@ def demand_observation(result, profile, details):
     ratings=result.get("rating_component", [])
     orders=result.get("order_component", [])
     known_level=profile.get("base_bonus_level")
-    level_percent=courier_bonus.BASE_LEVELS[known_level][0] if known_level in courier_bonus.BASE_LEVELS else None
-    if len(ratings)>1 or len(orders)>1 or (ratings and level_percent is not None and ratings[0]!=level_percent):
+    totals=values["total"] | values["ambiguous"]
+    if len(ratings)>1 or len(orders)>1:
         return None
-    totals=values["total"] or values["ambiguous"]
-    if orders and len(totals)==1 and level_percent is not None and abs(orders[0]+level_percent-next(iter(totals)))>0.01:
-        return None
-    if ratings and orders:
-        # Never treat a separate rating reward as demand or double subtract it.
-        # Both components, the total and the selected level must be consistent.
-        if (len(ratings)!=1 or len(orders)!=1 or len(totals)!=1
-                or abs(ratings[0]+orders[0]-next(iter(totals)))>0.01
-                or (values["base"] and values["base"]!={ratings[0]})
-                or (values["demand"] and values["demand"]!={orders[0]})):
+    if ratings or orders:
+        # A labelled breakdown belongs to the order date, not the current
+        # profile. The profile may be unset or have changed since that order.
+        # With one missing component, use the displayed total only when the
+        # implied rating matches a real programme tier. Never guess a total.
+        if len(totals)!=1 or result["ultima"]:
             return None
-        values["base"].add(ratings[0])
-        values["total"].update(totals)
-        # Require a known programme and level, as for the original combined flow.
-        if profile.get("base_bonus_level") not in courier_bonus.BASE_LEVELS:
+        total=next(iter(totals))
+        base=ratings[0] if ratings else round(total-orders[0],2)
+        demand=orders[0] if orders else round(total-base,2)
+        if not (0<=demand<=300 and abs(base+demand-total)<=0.01):
             return None
+        if ((values["base"] and values["base"]!={base})
+                or (values["demand"] and values["demand"]!={demand})):
+            return None
+        matching_level=next((key for key,entry in courier_bonus.BASE_LEVELS.items() if entry[0]==base),None)
+        stamp=details.get("completed_at") or details.get("started_at") or details.get("entered_work_date")
+        try:
+            day=datetime.fromisoformat(stamp).date()
+        except (ValueError,TypeError):
+            return None
+        if matching_level is None or not courier_bonus.PROGRAM_START <= day <= courier_bonus.PROGRAM_END:
+            return None
+        known_level=matching_level
+        values["total"].add(total)
+        if ratings:
+            values["base"].add(base)
     sample={"rules_version":2,"source":"yandex_pro","ocr_source":"yandex_pro" if result["source"] else None,
             "ocr_ultima":result["ultima"],"ocr_conflict":any(len(v)>1 for v in values.values()),
             "format":"combined" if values["ambiguous"] and not values["total"] and not values["demand"] else None,
-            "order_level":profile.get("base_bonus_level") or None,
+            "order_level":known_level or None,
             "program":"moscow_rating" if not result["ultima"] else "moscow_other",
             "district":result["district"],
             "district_source":courier_bonus.OCR_PICKUP_SOURCE if result["district"] else None}
@@ -246,14 +257,6 @@ def demand_observation(result, profile, details):
     if not values["demand"]:
         if result["ultima"]:return None
         if values["base"] and level in courier_bonus.BASE_LEVELS and next(iter(values["base"])) != courier_bonus.BASE_LEVELS[level][0]:
-            return None
-    if ratings and orders:
-        stamp=details.get("completed_at") or details.get("started_at") or details.get("entered_work_date")
-        try:
-            day=datetime.fromisoformat(stamp).date()
-        except (ValueError,TypeError):
-            return None
-        if not courier_bonus.PROGRAM_START <= day <= courier_bonus.PROGRAM_END or result["ultima"]:
             return None
     return courier_bonus.recalculate(sample,details)
 

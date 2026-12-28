@@ -49,8 +49,15 @@ class TestFinancialPreview(unittest.TestCase):
         observation=ocr.demand_observation(result,{"base_bonus_level":"silver"},details)
         self.assertEqual(observation["demand_pp"],60)
         self.assertEqual(observation["base_percent"],15)
-        self.assertIsNone(ocr.demand_observation(result,{"base_bonus_level":"bronze"},details))
-        self.assertIsNone(ocr.demand_observation(result,{},details))
+        for profile in ({"base_bonus_level":"bronze"},{}):
+            observed=ocr.demand_observation(result,profile,details)
+            self.assertEqual(observed["demand_pp"],60)
+            self.assertEqual(observed["order_level"],"silver")
+        for missing in ("За заказ • 60%","За рейтинг • 15%"):
+            partial=ocr.merge_evidence([ocr.financial_evidence(text.replace(missing,""))])
+            observed=ocr.demand_observation(partial,{},details)
+            self.assertEqual(observed["demand_pp"],60)
+        self.assertIsNone(ocr.demand_observation(result,{},{"entered_work_date":"2027-01-15"}))
         conflict=ocr.merge_evidence([ocr.financial_evidence(text+"\nЗа рейтинг 20%")])
         self.assertIsNone(ocr.demand_observation(conflict,{"base_bonus_level":"silver"},details))
         wrong=ocr.merge_evidence([ocr.financial_evidence(text.replace("60%","50%"))])

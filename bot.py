@@ -485,15 +485,24 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
                 total = real + base
                 level = observation["order_level"] or ""
                 names = {"bronze":"бронза", "silver":"серебро", "gold":"золото", "platinum":"платина"}
-                text += (f"\n\nЕсли это Яндекс Про, Москва, обычная программа: общая надбавка {total:g}% − "
-                         f"{base:g}% уровень {names.get(level, level)} = {real:g} п.п. реального спроса.")
+                if result.get("rating_component") or result.get("order_component"):
+                    text += (f"\n\nПо разбивке на снимке (Яндекс Про, Москва): общая надбавка {total:g}% − "
+                             f"{base:g}% за рейтинг ({names.get(level, level)}) = {real:g} п.п. реального спроса.")
+                    if profile.get("base_bonus_level") != level:
+                        text += "\nУровень взят из этого заказа; профиль не изменён."
+                else:
+                    text += (f"\n\nЕсли это Яндекс Про, Москва, обычная программа: общая надбавка {total:g}% − "
+                             f"{base:g}% уровень {names.get(level, level)} = {real:g} п.п. реального спроса.")
             else:
                 text += f"\n\nЕсли это Яндекс Про: повышенный спрос распознан отдельно, {real:g} п.п. Уровень повторно не вычитается."
             text += "\nПроверь программу, уровень на дату заказа и район; только подтверждённое значение попадёт в наблюдения."
             if not (result["district"] and (start or complete)):
                 text += " Без района или времени оно останется в заказе, но не попадёт в сводку спроса."
         elif result["bonus"] and work_type == "courier":
-            text += "\nНадбавка не определена однозначно или неизвестен уровень/программа. В спрос не записываем."
+            if not profile.get("base_bonus_level") and not (result.get("rating_component") or result.get("order_component")):
+                text += "\nИз снимка не видна разбивка надбавки. Выбери уровень Яндекс Про в профиле курьера и повтори распознавание."
+            else:
+                text += "\nНадбавка или её разбивка не совпадает с известными данными. Уточни её в истории заказа; пока в спрос не записываем."
         if not (start or complete):
             text += "\nПодтверждай, только если заказ выполнен сегодня; для другой даты уточни вручную."
         buttons = ([[InlineKeyboardButton(text="Подтвердить заказ и спрос", callback_data=f"chat_ocr:save:{result_token}")],
@@ -527,6 +536,8 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
             await callback.answer("Заказ сохранён")
             saved_demand = (result.get("order") or {}).get("courier_demand")
             info = f" Реальный спрос: {saved_demand['demand_pp']:g} п.п." if saved_demand and saved_demand.get("status") == "valid" else ""
+            if saved_demand and saved_demand.get("status") == "valid" and not saved_demand.get("district"):
+                info += " Чтобы учесть спрос на карте, выбери район забора в истории этого заказа."
             await message.edit_text("Заказ сохранён в MOVENTA." + info + " Расходы пока неизвестны; уточни их в финансах.")
         elif result.get("reason") == "possible_duplicate":
             await callback.answer("Возможный дубль", show_alert=True)
