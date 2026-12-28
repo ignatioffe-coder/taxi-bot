@@ -113,7 +113,7 @@ class ForecastReleaseRegressions(unittest.TestCase):
                 with sqlite3.connect(config.DB_PATH) as c:
                     timestamp=(NOW+timedelta(minutes=65)).isoformat(sep=" ")
                     for reporter,coeff in [(10,4.0)]*20+[(11,2.0)]:
-                        c.execute("INSERT INTO coefficients(user_id,district,coefficient,timestamp) VALUES (?,?,?,?)",
+                        c.execute("INSERT INTO coefficients(work_type, user_id,district,coefficient,timestamp) VALUES ('taxi', ?,?,?,?)",
                                   (reporter,A,coeff,timestamp))
                     metric=c.execute("SELECT predicted_metric FROM forecast_evaluations WHERE run_id=?",(run,)).fetchone()[0]
                 self.assertEqual(metric,2.0)

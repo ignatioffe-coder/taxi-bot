@@ -534,15 +534,21 @@
     }
   }
 
+  let marketRequest = 0;
+  let reportsRequest = 0;
+  let goalsRequest = 0;
+
   async function refreshMarketStats() {
+    const request = ++marketRequest;
     if (!hasPlanFeature("map")) return;
     const query = new URLSearchParams({ work_type: workType });
     const response = await api(`/api/districts?${query}`, { cache: "no-store" });
     const data = await response.json();
-    renderDistricts(data.district_groups);
+    if (request === marketRequest) renderDistricts(data.district_groups);
   }
 
   async function loadDriverReports() {
+    const request = ++reportsRequest;
     if (!hasPlanFeature("observations")) {
       renderDriverReports([]);
       return;
@@ -550,7 +556,7 @@
     const query = new URLSearchParams({ work_type: workType });
     const response = await api(`/api/reports?${query}`, { cache: "no-store" });
     const data = await response.json();
-    renderDriverReports(data.reports || []);
+    if (request === reportsRequest) renderDriverReports(data.reports || []);
   }
 
   async function loadCityWeather() {
@@ -574,49 +580,29 @@
     const suffix = userId
       ? `?user_id=${encodeURIComponent(userId)}`
       : "";
-    const response = await fetch(`/api/admin/users${suffix}`, { headers });
-    if (!response.ok) {
-      throw new Error("Не удалось загрузить список пользователей.");
-    }
+    const response = await api(`/api/admin/users${suffix}`);
     return (await response.json()).users || [];
   }
 
-  async function loadAdminPanel() {
-    if (!hasTelegramAuth) return;
-    const response = await fetch("/api/admin/summary", { headers });
-    if (response.status === 401 || response.status === 403) {
-      $("admin-panel").hidden = true;
+  async function loadAdminPanel(number = ++sectionRequest) {
+    if (!hasTelegramAuth || !sections.admin) return;
+    const read = async (name) => (await api("/api/admin/" + name)).json();
+    let summary, users, reports, partnerOverview, partnerRegister, gamification, news;
+    try {
+      summary = await read("summary");
+      if (number !== sectionRequest) return;
+      [users, { reports = [] }, partnerOverview, partnerRegister, gamification, news] = await Promise.all([
+        loadAdminUsers(), read("reports"), read("partners"), read("partners/register"),
+        read("gamification"), read("news"),
+      ]);
+    } catch (error) {
+      if (number !== sectionRequest) return;
+      if (error.status !== 401 && error.status !== 403) throw error;
+      sections.admin = false;
       updateProfilePrivileges();
       return;
     }
-    if (!response.ok) throw new Error("Не удалось загрузить панель администратора.");
-    const summary = await response.json();
-    const users = await loadAdminUsers();
-    const reportsResponse = await fetch("/api/admin/reports", { headers });
-    if (!reportsResponse.ok) {
-      throw new Error("Не удалось загрузить сообщения для модерации.");
-    }
-    const reports = (await reportsResponse.json()).reports || [];
-    const partnerResponse = await fetch("/api/admin/partners", { headers });
-    if (!partnerResponse.ok) {
-      throw new Error("Не удалось загрузить запросы партнёров.");
-    }
-    const partnerOverview = await partnerResponse.json();
-    const registerResponse = await fetch("/api/admin/partners/register", { headers });
-    if (!registerResponse.ok) {
-      throw new Error("Не удалось загрузить недельный реестр выплат.");
-    }
-    const partnerRegister = await registerResponse.json();
-    const gamificationResponse = await fetch("/api/admin/gamification", { headers });
-    if (!gamificationResponse.ok) {
-      throw new Error("Не удалось загрузить настройки геймификации.");
-    }
-    const gamification = await gamificationResponse.json();
-    const newsResponse = await fetch("/api/admin/news", { headers });
-    if (!newsResponse.ok) {
-      throw new Error("Не удалось загрузить управление новостями.");
-    }
-    const news = await newsResponse.json();
+    if (number !== sectionRequest || !sections.admin) return;
     renderAdminPanel(
       summary,
       reports,
@@ -1630,6 +1616,32 @@
   const shell = document.querySelector(".app-shell");
   const mainViews = new Set(["overview", "districts", "diary", "profile"]);
   const protectedViews = { partner: "partner-profile-card", admin: "admin-panel" };
+  let sections = {};
+  let sectionRequest = 0;
+
+  async function openPrivateSection(view) {
+    const number = ++sectionRequest;
+    const panel = $(protectedViews[view]);
+    const status = $(view + "-loading");
+    const retry = $(view + "-retry");
+    retry.hidden = panel.hidden = true;
+    status.textContent = "Обновляем данные…";
+    try {
+      if (view === "admin") await loadAdminPanel(number);
+      else await loadPartnerProfile(number);
+      if (number !== sectionRequest) return;
+      status.textContent = panel.hidden ? "Доступ к разделу закрыт." : "";
+    } catch (error) {
+      if (number !== sectionRequest) return;
+      panel.hidden = true;
+      status.textContent = "Не удалось загрузить раздел.";
+      retry.hidden = false;
+      showError(error);
+    }
+  }
+  for (const view of Object.keys(protectedViews)) {
+    $(view + "-retry").addEventListener("click", () => openPrivateSection(view));
+  }
   const pageHistory = ["overview"];
   let restoringHistoryDepth = null;
   const dirtyForms = new Set();
@@ -1676,9 +1688,10 @@
 
   function updateProfilePrivileges() {
     for (const [view, id] of Object.entries(protectedViews)) {
-      document.querySelector(`#profile-privileged [data-open-view="${view}"]`).hidden = $(id).hidden;
+      if (!sections[view]) $(id).hidden = true;
+      document.querySelector(`#profile-privileged [data-open-view="${view}"]`).hidden = !sections[view];
     }
-    $("profile-privileged").hidden = Object.values(protectedViews).every((id) => $(id).hidden);
+    $("profile-privileged").hidden = Object.keys(protectedViews).every((view) => !sections[view]);
   }
 
   function renderFinanceTab() {
@@ -1694,6 +1707,7 @@
 
   function renderView(view) {
     const page = $(`view-${view}`);
+    ++sectionRequest;
     shell.dataset.activeView = view;
     shell.classList.toggle("subnav", !mainViews.has(view));
     document.querySelectorAll(".view").forEach((section) => {
@@ -1732,13 +1746,21 @@
       owner.append($("orders-card"));
       if (view === "orderlist" || financeTab === "orders") loadScreenshotOrders();
     }
+    if (protectedViews[view]) openPrivateSection(view);
     if (view === "privacy") renderPrivacyConsents().catch(showError);
     if (view === "order") refreshOcrEntry();
     if (view === "news") loadNews().catch(showError);
     if (view === "support") renderSupportRequests().catch(showError);
     if (view === "shiftplanner") loadShiftPlanner(plannerDay, true);
-    if (view === "overview") { loadShiftPlanner(); loadOverviewInsights(); }
-    if (view === "gamification") loadOverviewInsights();
+    if (view === "overview") {
+      loadShiftPlanner();
+      loadOverviewInsights();
+      if ($("active-shift-card").hidden) loadActiveShift().catch(showError);
+    }
+    if (view === "gamification") {
+      loadOverviewInsights();
+      loadGamification().catch(showError);
+    }
     if (["overview", "gamification", "profile"].includes(view)) {
       loadRewards();
       loadJourney();
@@ -1751,7 +1773,7 @@
   function setView(view) {
     if (!$(`view-${view}`)) return false;
     if (view === shell.dataset.activeView) return true;
-    if (protectedViews[view] && $(protectedViews[view]).hidden) return false;
+    if (protectedViews[view] && !sections[view]) return false;
     if (view === "districts" && !hasPlanFeature("map")) {
       if (!hasTelegramAuth) {
         showError({ status: 401 });
@@ -1791,7 +1813,7 @@
       }
       return;
     }
-    const allowed = !(protectedViews[view] && $(protectedViews[view]).hidden)
+    const allowed = !(protectedViews[view] && !sections[view])
       && (view !== "districts" || hasPlanFeature("map"));
     pageHistory.length = depth;
     pageHistory[depth - 1] = allowed ? view : "overview";
@@ -1897,11 +1919,11 @@
     const coefficientInput = $("coefficient");
     const courierCoefficient = workType === "courier";
     $("coefficient-label").textContent = courierCoefficient
-      ? "Повышение коэффициента"
+      ? "Надбавка за спрос"
       : "Коэффициент";
     $("coefficient-unit").textContent = courierCoefficient ? "%" : "x";
     $("coefficient-hint").textContent = courierCoefficient
-      ? "Укажи процент повышения: 80% означает +80% к базовой ставке."
+      ? "Укажи только надбавку за спрос, без рейтинга. Если разбивка неизвестна, пропусти замер."
       : "Например, 1.8x";
     coefficientInput.min = courierCoefficient ? "0" : "0.5";
     coefficientInput.max = courierCoefficient ? "400" : "5";
@@ -1914,6 +1936,8 @@
     });
     const roleLabel = workType === "courier" ? "Курьер" : "Таксист";
     $("role-label").textContent = roleLabel;
+    const mapLink = $("view-overview").querySelector('.overview-quick[data-open-view="districts"] small');
+    mapLink.textContent = hasPlanFeature("map") ? "Районы Москвы" : "Premium и Pro";
     $("profile-role-copy").textContent = `${roleLabel} · Telegram`;
     const roleIcon = document.querySelector(`[data-work-type="${workType}"] .icon`);
     $("role-control").querySelector(".icon").replaceWith(roleIcon.cloneNode(true));
@@ -1956,8 +1980,44 @@
         body: JSON.stringify({ work_type: value }),
       });
       workType = value;
+      ++marketRequest;
+      ++reportsRequest;
+      ++ordersRequest;
+      showMissingPickup = false;
+      $("coefficient").value = "";
+      $("shift-district").value = "";
+      $("delivered-district").value = "";
+      $("diary-goals").replaceChildren();
+      $("courier-shift-insights").hidden = true;
+      $("active-shift-card").hidden = true;
+      $("shift-message").textContent = "";
+      $("weekly-goal-progress").style.width = "0%";
+      $("weekly-goal-caption").textContent = "";
+      $("weekly-goal-title").textContent = "—";
+      for (const id of ["week-chart", "weekday-efficiency", "expense-breakdown"]) $(id).replaceChildren();
+      for (const id of ["period-comparison", "gross-income", "screenshot-order-income", "total-expenses",
+        "hours-worked", "economic-profit", "expenses-per-km", "average-check", "average-order-duration"]) {
+        $(id).textContent = "—";
+        $(id).removeAttribute("title");
+      }
+      $("active-shift-message").textContent = "";
+      for (const id of ["courier-ocr-observations", "courier-ocr-order-stats", "map-courier-observations"]) {
+        renderCourierOcrObservations(id, []);
+      }
+      renderDriverReports([]);
+      renderDistricts([], null);
+      renderRecommendations(null);
+      if (hasPlanFeature("map")) {
+        $("recommendations").replaceChildren();
+        $("forecast-note").textContent = "Загружаем прогноз для выбранной роли…";
+        $("forecast-title").textContent = "Прогноз по районам";
+      }
       activeShift = null;
+      $("shift-form").reset();
+      setWorkDate();
       resetShiftEditMode();
+      updateShiftPreview();
+      prepareOrderEditor("manual");
       lastOverview = null;
       renderWeeklyDiary();
       $("my-week-metrics").replaceChildren();
@@ -1969,7 +2029,7 @@
       $("planner-results").hidden = true;
       ++plannerRequest;
       if (shell.dataset.activeView === "shiftplanner") loadShiftPlanner("today", true);
-      await Promise.all([
+      const results = await Promise.allSettled([
         loadDashboard(),
         ...(financeTab === "orders" || shell.dataset.activeView === "orderlist"
           ? [loadScreenshotOrders()] : []),
@@ -1977,7 +2037,11 @@
         loadDiaryGoals(),
         loadActiveShift(),
         loadOverviewInsights(),
+        loadJourney(),
       ]);
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+      return true;
     } catch (error) {
       $("profile-work-type").value = workType;
       showError(error);
@@ -2143,7 +2207,7 @@
               ? `Нет оценки на ${selectedHorizon} мин`
               : `${scoreFor(district.forecast, selectedHorizon)}/100 · уверенность ${district.forecast.confidence}%`
           : district.records
-          ? `${district.avg_coefficient.toFixed(1)}x · ${district.records} зам. · ${formatCoefficientTime(district.last_update)}`
+          ? `${marketReading(district.avg_coefficient)} · ${district.records} зам. · ${formatCoefficientTime(district.last_update)}`
           : district.report_count
             ? `${district.report_count} ${plural(district.report_count, "сообщение", "сообщения", "сообщений")}`
             : "пока без замеров";
@@ -2205,6 +2269,12 @@
     delivered.value = selectedDelivery;
   }
 
+  function marketReading(coefficient) {
+    return workType === "courier"
+      ? "+" + Math.round((coefficient - 1) * 100) + "%"
+      : Number(coefficient).toLocaleString("ru-RU", { maximumFractionDigits: 2 }) + "×";
+  }
+
   function coefficientColor(value, hasData) {
     if (!hasData) return "#87939e";
     if (value >= 2.5) return "#d781ff";
@@ -2235,7 +2305,11 @@
         ["peak", "80–100"],
         ["community", "есть сообщения"],
       ]
-      : [
+      : workType === "courier" ? [
+        ["no-data", "Нет данных"], ["low", "<30%"], ["mid-low", "30–59%"],
+        ["medium", "60–99%"], ["high", "100–149%"], ["peak", "от 150%"],
+        ["community", "есть сообщения"],
+      ] : [
         ["no-data", "Нет данных"],
         ["low", "<1,3x"],
         ["mid-low", "1,3–1,5x"],
@@ -2323,8 +2397,8 @@
     updateMapLegend();
     if (yandexMapsApiKey === null) return;
     if (!yandexMapsApiKey) {
-      badge.textContent = "Нужен API-ключ";
-      $("map-message").textContent = "Добавь YANDEX_MAPS_API_KEY в переменные окружения и ограничь ключ доменом Mini App.";
+      badge.textContent = "Список районов";
+      $("map-message").textContent = "Карта недоступна. Открой район в списке ниже.";
       return;
     }
     if (!document.querySelector("#view-districts").classList.contains("active")) {
@@ -2337,7 +2411,7 @@
       mapLayer === "forecast" ? hasMapForecast(district.forecast, selectedHorizon, workType) : district.records > 0
     )).length;
     const dataSignature = JSON.stringify(districts.map((district) => [
-      district.name,
+      workType, district.name,
       mapLayer,
       district.records,
       district.avg_coefficient,
@@ -2347,7 +2421,7 @@
       district.report_categories,
       district.forecast && scoreFor(district.forecast, selectedHorizon),
       district.forecast && district.forecast.confidence,
-      district.forecast && district.forecast.sample_count,
+      district.forecast && (district.forecast.effective_sample_count ?? district.forecast.sample_count),
       district.forecast && isContextForecast(district.forecast),
       district.forecast && hasForecastHorizon(district.forecast, selectedHorizon),
       selectedHorizon,
@@ -2411,11 +2485,11 @@
             ? isContextForecast(forecastItem)
               ? contextForecastLabel
               : !hasData ? `Нет оценки на ${selectedHorizon} мин`
-              : `Сигнал: ${forecastScore}/100 · уверенность: ${forecastItem.confidence}% · наблюдений: ${forecastItem.sample_count}`
+              : `Сигнал: ${forecastScore}/100 · уверенность: ${forecastItem.confidence}% · наблюдений: ${forecastItem.effective_sample_count ?? forecastItem.sample_count}`
                 + (hasForecastHorizon(forecastItem, selectedHorizon) ? ` · горизонт: ${selectedHorizon} мин` : " · без выбранного горизонта")
             : "Для этого района пока недостаточно данных прогноза."
           : hasData
-            ? `Средний коэффициент: ${Number(district.avg_coefficient).toFixed(1)}x · замеров: ${sampleCount} · последний: ${reportedAt}`
+            ? `Средний замер: ${marketReading(district.avg_coefficient)} · замеров: ${sampleCount} · последний: ${reportedAt}`
             : "Пока нет замеров коэффициента.";
         const details = reportCount
           ? `${description} Сообщений сообщества: ${reportCount}, авторов: ${reporterCount}.`
@@ -2429,7 +2503,7 @@
             hintContent: mapLayer === "forecast" && forecastItem
               ? `${district.name} · ${hasData ? `сигнал ${forecastScore}/100 · уверенность ${forecastItem.confidence}%` : isContextForecast(forecastItem) ? contextForecastLabel : `Нет оценки на ${selectedHorizon} мин`}`
               : hasData
-              ? `${district.name} · ${Number(district.avg_coefficient).toFixed(1)}x${reportCount ? ` · ${reportCount} сообщ.` : ""} · ${reportedAt}`
+              ? `${district.name} · ${marketReading(district.avg_coefficient)}${reportCount ? ` · ${reportCount} сообщ.` : ""} · ${reportedAt}`
               : `${district.name} · ${reportCount ? `${reportCount} сообщ. сообщества` : "нет замеров"}`,
           },
         }, {
@@ -2645,7 +2719,7 @@
       ? available.length ? "ПРОГНОЗ СПРОСА" : "ГОРОДСКОЙ ОРИЕНТИР"
       : "ЛИЧНАЯ АНАЛИТИКА";
     $("forecast-note").textContent = forecast.note || "";
-    $("courier-shift-insights").hidden = workType !== "courier";
+    $("courier-shift-insights").hidden = workType !== "courier" || !hasPlanFeature("advanced_analytics");
     $("after-delivery").hidden = false;
     $("pickup-delay-panel").hidden = workType !== "courier";
     $("delivered-district-label").textContent = workType === "taxi"
@@ -2712,7 +2786,7 @@
       if (isContextForecast(item)) {
         note.textContent = contextForecastLabel;
       } else {
-        note.textContent = `${item.sample_count} наблюдений · уверенность ${item.confidence}% · ${trendLabels[item.trend] || trendLabels.unknown}`;
+        note.textContent = `${item.effective_sample_count ?? item.sample_count} наблюдений · уверенность ${item.confidence}% · ${trendLabels[item.trend] || trendLabels.unknown}`;
       }
       const metric = document.createElement("span");
       metric.className = "forecast-metric";
@@ -2738,7 +2812,11 @@
           details.push(`${item.orders_per_hour} заказов/ч`);
         }
         if (item.net_income_per_hour !== null && item.net_income_per_hour !== undefined) {
-          details.push(`${currency.format(item.net_income_per_hour)}/ч чистыми`);
+          const basis = item.metric_type === "orders_per_hour" && item.income_sample_count != null
+            ? " (смен с расходами: " + item.income_sample_count + ")" : "";
+          details.push(orderCurrency.format(item.net_income_per_hour) + "/ч чистыми" + basis);
+        } else if (item.metric_type === "orders_per_hour") {
+          details.push("чистый доход неизвестен");
         }
         if (Number.isFinite(item.economic_profit_per_hour) && item.economic_profit_per_hour !== item.net_income_per_hour) {
           details.push(`${currency.format(item.economic_profit_per_hour)}/ч с амортизацией`);
@@ -2800,6 +2878,14 @@
     const confidence = $("now-decision-confidence");
     const badge = $("now-decision-badge");
     if (!title || !copy || !income || !confidence) return;
+    if (!forecast && !hasPlanFeature("map")) {
+      title.textContent = "Сравнение районов";
+      copy.textContent = "Карта и прогноз доступны в Premium и Pro. Для плана смены и учёта заказов подписка не нужна.";
+      income.textContent = "";
+      confidence.textContent = "";
+      if (badge) badge.textContent = "PREMIUM";
+      return;
+    }
     if (!forecast || !(forecast.items || []).length) {
       title.textContent = "Пока недостаточно данных";
       copy.textContent = "Добавь результаты смен — MOVENTA начнёт сравнивать районы по твоей реальной выгоде.";
@@ -2821,10 +2907,10 @@
       return;
     }
     const best = items[0];
-    const net = Number(best.metric_type === "net_income_per_hour"
+    const net = best.metric_type === "net_income_per_hour"
        && best.ranking_basis && best.ranking_basis !== "observed"
-       ? best.ranking_rate : best.net_income_per_hour);
-    const hasNet = Number.isFinite(net) && net > 0;
+       ? best.ranking_rate : best.net_income_per_hour;
+    const hasNet = Number.isFinite(net);
     const confidenceValue = Number(best.confidence) || 0;
     const isReliable = confidenceValue >= 45;
     const peers = items.filter((item) =>
@@ -2868,14 +2954,16 @@
       if (badge) badge.textContent = "ОРИЕНТИР";
       return;
     }
-    title.textContent = forecast.work_type === "taxi"
-      ? `На ${selectedHorizon} мин: ${best.district}` : "Сейчас выгоднее: " + best.district;
-    copy.textContent = hasNet
-      ? "Оценка учитывает твою историю смен, расходы и доступные сигналы."
-      : "Район лидирует по прогнозу. Добавь расходы и результаты смен для расчёта чистого дохода.";
-    income.textContent = hasNet
-      ? currency.format(Math.round(net)) + "/ч · ориентир по истории"
-      : "Высокий потенциал";
+    const taxi = forecast.work_type === "taxi";
+    const byOrders = best.metric_type === "orders_per_hour";
+    title.textContent = taxi
+      ? `На ${selectedHorizon} мин: ${best.district}` : "По истории смен · " + best.district;
+    copy.textContent = taxi ? "Сигнал спроса по замерам такси. Заработок и расходы на переезд не рассчитаны."
+      : byOrders ? "Сравнение по заказам в час. Расходы нужны для отдельной оценки дохода."
+        : "Сравнение по чистому доходу за час в сменах с известными расходами.";
+    income.textContent = taxi ? "Спрос · " + scoreFor(best, selectedHorizon) + "/100"
+      : byOrders && Number.isFinite(best.orders_per_hour) ? best.orders_per_hour + " заказов/ч · по истории"
+      : hasNet ? currency.format(net) + "/ч · ориентир по истории" : "Нет оценки дохода";
     confidence.textContent = "Уверенность · " + confidenceValue + "%";
     if (badge) badge.textContent = "MOVENTA";
   }
@@ -3191,7 +3279,7 @@
       money.className = "shift-money";
       const netValue = document.createElement("strong");
       netValue.className = screenshotOrders || net === null ? "shift-net" : `shift-net ${net >= 0 ? "positive" : "negative"}`;
-      netValue.textContent = screenshotOrders || net === null ? "—" : currency.format(net);
+      netValue.textContent = screenshotOrders || net === null ? "—" : orderCurrency.format(net);
       const gross = document.createElement("span");
       gross.className = "shift-gross";
       gross.textContent = `выручка ${orderCurrency.format(Number(shift.gross_income) + Number(shift.tips))}`;
@@ -3313,7 +3401,7 @@
     + read("connectivity_cost");
     const net = income - expenses;
     const known = $("shift-expenses-known").checked;
-    $("shift-net-preview").textContent = known ? currency.format(net) : "Расходы не подтверждены";
+    $("shift-net-preview").textContent = known ? orderCurrency.format(net) : "Расходы не подтверждены";
     $("shift-net-preview").style.color = known ? (net >= 0 ? "var(--mint)" : "var(--red)") : "";
   }
 
@@ -3527,14 +3615,26 @@
     bar.value = active;
     $("journey-level-label").textContent = "Знаки маршрута · " + active + " из " + bar.max;
     $("journey-badge-count").textContent = active ? "· " + active : "";
-    const actionable = state.missions.filter((item) => item.state === "ready"
-      || (item.state === "progress" && item.selectable !== false));
+    const actionable = state.missions.filter((item) => item.selectable !== false
+      && (item.state === "ready" || item.state === "progress"));
     journeyNearest = actionable.find((item) => item.id === state.selected_id)
       || actionable.find((item) => item.state === "ready")
       || actionable.reduce((best, item) => !best || item.progress / item.target > best.progress / best.target ? item : best, null);
     $("journey-nearest").hidden = !journeyNearest || journeyTab !== "missions";
     $("journey-week").hidden = journeyTab !== "missions";
-    $("journey-overview").textContent = journeyNearest ? "Цель · " + journeyNearest.title : "Коллекция · " + active + " знаков";
+    const ready = actionable.find((item) => item.state === "ready");
+    const target = ready || journeyNearest;
+    const shortcut = $("journey-overview");
+    shortcut.dataset.ready = String(Boolean(ready));
+    shortcut.textContent = ready ? "Знак готов · " + target.title + " ›"
+      : target ? target.title + " · " + Math.min(target.progress, target.target) + "/" + target.target + " ›"
+        : "Коллекция · " + active + " ›";
+    shortcut.onclick = () => {
+      if (!setView("gamification")) return;
+      journeyTab = target ? "missions" : "collection";
+      if (target) revealMission(target);
+      else renderJourney();
+    };
     if (journeyNearest) {
       $("journey-nearest-title").textContent = (journeyNearest.id === state.selected_id ? "Моя цель · " : "Ближайшая цель · ") + journeyNearest.title;
       $("journey-nearest-detail").textContent = journeyLabels[journeyNearest.state] + " · "
@@ -3653,9 +3753,10 @@
   });
   $("journey-filter").addEventListener("change", renderJourney);
   $("journey-retry").addEventListener("click", loadJourney);
-  $("journey-find").addEventListener("click", () => {
-    if (!journeyNearest) return;
-    const { id, chapter } = journeyNearest;
+  $("journey-find").addEventListener("click", () => revealMission(journeyNearest));
+  function revealMission(mission) {
+    if (!mission) return;
+    const { id, chapter } = mission;
     journeyTab = "missions";
     journeyChapter = chapter;
     $("journey-filter").value = "all";
@@ -3664,8 +3765,9 @@
     if (card) {
       card.open = true;
       card.querySelector("summary").focus();
+      card.scrollIntoView({ block: "center" });
     }
-  });
+  }
 
   let rewardsState = null;
   let rewardsRequest = 0;
@@ -3916,11 +4018,12 @@
     }
   }
 
-  async function loadPartnerProfile() {
+  async function loadPartnerProfile(number = ++sectionRequest) {
     if (!hasTelegramAuth) return;
     try {
       const response = await api("/api/partner/dashboard");
       const dashboard = await response.json();
+      if (number !== sectionRequest || !sections.partner) return;
       $("partner-profile-card").hidden = false;
       updateProfilePrivileges();
       $("partner-profile-info").textContent =
@@ -3949,8 +4052,10 @@
         container.appendChild(row);
       });
     } catch (error) {
-      if (error.status !== 403) showError(error);
+      if (number !== sectionRequest) return;
       $("partner-profile-card").hidden = true;
+      if (error.status !== 403) throw error;
+      sections.partner = false;
       updateProfilePrivileges();
     }
   }
@@ -3997,8 +4102,9 @@
     $("profile-name").textContent = fullName;
     $("profile-avatar").textContent = Array.from(fullName.trim())[0] || "В";
     renderDocumentStatuses(profile);
-    loadPartnerProfile().catch(showError);
-    loadGamification().catch(showError);
+    sections = profile.sections || {};
+    updateProfilePrivileges();
+    if (profile.onboarding_complete && currentSubscription?.active) loadGamification().catch(showError);
     return profile;
   }
 
@@ -4046,7 +4152,7 @@
       if (!orders.length) {
         const empty = document.createElement("p");
         empty.className = "empty-note";
-        empty.textContent = pickupOnly ? "В загруженной истории нет заказов с надбавкой без района."
+        empty.textContent = pickupOnly ? "В загруженной истории нет курьерских заказов без района."
           : "За выбранный период заказов нет. Запиши выполненный заказ вручную, и он появится в истории за дату заказа.";
         container.appendChild(empty);
         return;
@@ -4073,6 +4179,8 @@
           parts.push(`${order.duration_minutes} мин на заказ`);
         }
         if (order.pickup_district) parts.push(order.pickup_district);
+        if (order.accounting_status === "counted" && order.verification_status === "confirmed"
+            && order.cash_cost_kopeks == null) parts.push("уточни расходы");
         if (order.distance_km != null) parts.push(`${order.distance_km} км`);
         if (order.weight_kg != null) parts.push(`${order.weight_kg} кг`);
         subtitle.textContent = parts.join(" · ") || "Данные сохранены";
@@ -4080,9 +4188,16 @@
         const money = document.createElement("div");
         money.className = "shift-money";
         const net = document.createElement("strong");
-        net.className = "shift-net positive";
+        net.className = order.verification_status === "cancelled" ? "shift-net voided" : "shift-net";
         net.textContent = orderCurrency.format(order.gross_payment_amount_kopeks / 100);
         money.append(net);
+        if (order.verification_status === "confirmed" && Number.isSafeInteger(order.cash_cost_kopeks)) {
+          const earned = document.createElement("span");
+          const amount = order.gross_payment_amount_kopeks - order.cash_cost_kopeks;
+          earned.className = "order-earned " + (amount < 0 ? "negative" : "positive");
+          earned.textContent = "Чистыми " + orderCurrency.format(amount / 100);
+          money.append(earned);
+        }
         row.append(info, money);
         row.addEventListener("click", () => showOrderDetail(order).catch(showError));
         return row;
@@ -4116,14 +4231,21 @@
       const empty = document.createElement("p");
       empty.className = "empty-note";
       empty.textContent = "Не удалось загрузить заказы.";
-      container.appendChild(empty);
+      const retry = document.createElement("button");
+      retry.className = "secondary";
+      retry.type = "button";
+      retry.textContent = "Загрузить снова";
+      retry.addEventListener("click", loadScreenshotOrders);
+      container.append(empty, retry);
     }
   }
 
   async function loadDiaryGoals() {
+    const request = ++goalsRequest;
     if (!hasTelegramAuth) return [];
     const response = await api(`/api/goals?${new URLSearchParams({ work_type: workType })}`);
     const data = await response.json();
+    if (request !== goalsRequest) return [];
     const container = $("diary-goals");
     container.replaceChildren();
     const periodLabels = { day: "День", week: "Неделя", month: "Месяц" };
@@ -4398,6 +4520,7 @@
     const data = await response.json();
     if (request !== activeShiftRequest || workType !== role) return null;
     activeShift = data.shift;
+    $("active-shift-card").hidden = false;
     $("start-shift").hidden = Boolean(activeShift);
     $("pause-shift").hidden = !activeShift || activeShift.status !== "active";
     $("resume-shift").hidden = !activeShift || activeShift.status !== "paused";
@@ -5055,8 +5178,7 @@
     $("order-detail-expenses").textContent = hasCosts ? orderCurrency.format(costs / 100) : "—";
     $("order-detail-net").textContent = net == null ? "—" : orderCurrency.format(net);
 
-    const manual = order.source === "manual";
-    const rates = calculateIncomeRates(manual && !cancelled ? net : null,
+    const rates = calculateIncomeRates(!cancelled ? net : null,
       manualOrderMinutes(order.started_at, order.completed_at), order.distance_km);
     $("order-detail-hour-metric").hidden = rates.rate == null;
     $("order-detail-km-metric").hidden = rates.perKm == null;
@@ -5065,7 +5187,8 @@
     $("order-detail-km").textContent = rates.perKm == null ? "" : orderCurrency.format(rates.perKm) + "/км";
     const notes = [];
     if (!cancelled && !hasCosts) notes.push("Укажи расходы по заказу, чтобы увидеть чистый доход и ставки.");
-    if (!cancelled && manual && net != null) {
+    if (!cancelled && net != null) {
+      if (rates.rate != null) notes.push("Ставка за время заказа, без простоев между заказами.");
       if (rates.rate == null) notes.push("Для ставки за час укажи начало и завершение заказа.");
       if (rates.perKm == null) notes.push("Для ставки за километр укажи расстояние больше нуля.");
     }
@@ -5103,11 +5226,11 @@
       edit.type = "button";
       edit.className = "text-button";
       edit.textContent = isMissingPickup(order) ? "Указать район забора"
-        : !hasCosts && order.source === "manual" ? "Указать расходы" : "Исправить заказ";
+        : !hasCosts ? "Указать расходы" : "Исправить заказ";
       edit.addEventListener("click", () => {
         if (!setView("order")) return;
         prepareOrderEditor("edit", order);
-        if (!hasCosts && order.source === "manual") $("order-cost").focus();
+        if (!hasCosts) $("order-cost").focus();
         else if (isMissingPickup(order)) $("order-demand-district").scrollIntoView({ block: "center" });
         else $("order-editor-title").scrollIntoView({ block: "start" });
       });
@@ -5185,7 +5308,7 @@
           : data.accounting_mode === "additional" ? "отдельный доход" : "учёт по дате";
         return [data.work_date, gross, cost, data.distance_km == null ? null : `${data.distance_km} км`,
           data.started_at, data.completed_at, accounting,
-          data.courier_demand?.district,
+          data.pickup_district || data.courier_demand?.district,
           data.courier_demand ? orderDemandDescription(data.courier_demand) : null].filter(Boolean).join(" · ");
       };
       history.forEach((change) => {
@@ -5352,7 +5475,7 @@
   });
 
   function nullableMoney(value, suffix = "") {
-    return value == null ? "—" : currency.format(value) + suffix;
+    return value == null ? "—" : orderCurrency.format(value) + suffix;
   }
 
   function renderFinancialSummary({ summary, period: selectedPeriod }) {
@@ -5393,6 +5516,7 @@
     $("finance-cost-actions").querySelector('[data-cost-tab="orders"]').hidden = !needOrders;
   }
 
+  $("forecast-retry").addEventListener("click", () => loadDashboard().catch(showError));
   $("finance-retry").addEventListener("click", () => loadDashboard().catch(showError));
   $("finance-cost-actions").addEventListener("click", (event) => {
     const button = event.target.closest("[data-cost-tab]");
@@ -5636,7 +5760,8 @@
   function myShiftNextAction(active, totals) {
     if (active) return { label: "Завершить текущую смену", action: "complete" };
     if (totals?.pending_orders) return { label: "Сверить заказы со сменами", action: "orders" };
-    if (totals?.unknown_expense_records) return { label: "Уточнить расходы", action: "shifts" };
+    if (totals?.unknown_order_costs) return { label: "Уточнить расходы по заказам", action: "orders" };
+    if (totals?.unknown_expense_records) return { label: "Уточнить расходы по сменам", action: "edit-shifts" };
     if (totals?.records) return { label: "Открыть финансы", action: "diary" };
     return { label: "Записать первую смену", action: "shifts" };
   }
@@ -5667,7 +5792,11 @@
     if (!hasTelegramAuth) return showError({status: 401});
     const action = $("my-shift-next").dataset.action;
     if (action === "complete") openActiveShiftForCompletion();
-    else if (action === "orders") setView("orderlist");
+    else if (action === "orders" || action === "edit-shifts") {
+      if (!setView("diary")) return;
+      if (period !== "day") setPeriod("day");
+      openFinanceTab(action === "orders" ? "orders" : "shifts");
+    }
     else if (action === "diary") setView("diary");
     else openManualShift();
   });
@@ -5789,7 +5918,6 @@
       if (!activeShift) $("my-shift-status").textContent = "Статус недоступен";
     });
     loadDashboard().catch(showError);
-    loadDiaryGoals().catch(() => {});
   }
 
   function calculateIncomeRates(net, minutes, distance) {
@@ -5804,7 +5932,8 @@
 
   function calculateOffer(payout, expenses, minutes, distance, target) {
     if (!Number.isFinite(payout) || payout < 0) return null;
-    const net = Number.isFinite(expenses) && expenses >= 0 ? payout - expenses : null;
+    const net = Number.isFinite(expenses) && expenses >= 0
+      ? (Math.round(payout * 100) - Math.round(expenses * 100)) / 100 : null;
     const { rate, perKm } = calculateIncomeRates(net, minutes, distance);
     return {
       net, rate, perKm,
@@ -5820,10 +5949,10 @@
     if (!result) return;
     const notes = [];
     if (result.net === null) notes.push("Чистый доход неизвестен без расходов.");
-    else notes.push(currency.format(result.net) + " после введённых расходов.");
+    else notes.push(orderCurrency.format(result.net) + " после введённых расходов.");
     if (result.rate === null) notes.push("Ставка требует расходов и времени.");
-    else notes.push(currency.format(result.rate) + "/ч по этому предложению.");
-    if (result.perKm !== null) notes.push(currency.format(result.perKm) + "/км.");
+    else notes.push(orderCurrency.format(result.rate) + "/ч по этому предложению.");
+    if (result.perKm !== null) notes.push(orderCurrency.format(result.perKm) + "/км.");
     if (result.reachesTarget === true) notes.push("По введённым параметрам достигает твоего минимума.");
     if (result.reachesTarget === false) notes.push("По введённым параметрам ниже твоего минимума.");
     $("offer-result").textContent = notes.join(" ");
@@ -5860,14 +5989,19 @@
         ? "Не удалось обновить финансы. Показаны загруженные данные."
         : "Финансы не загрузились.";
       $("finance-retry").hidden = false;
+      if (!currentForecast && hasPlanFeature("map")) {
+        $("forecast-note").textContent = "Прогноз не загрузился. Повтори запрос.";
+        $("forecast-retry").hidden = false;
+      }
       throw error;
     }
     if (request !== dashboardRequest) return;
     financeScope = scope;
+    $("forecast-retry").hidden = true;
     if (shell.dataset.activeView === "overview") loadShiftPlanner();
     renderFinancialSummary(data);
-    $("gross-income").textContent = currency.format(data.summary.gross_income + data.summary.tips);
-    $("screenshot-order-income").textContent = currency.format(
+    $("gross-income").textContent = orderCurrency.format(data.summary.gross_income + data.summary.tips);
+    $("screenshot-order-income").textContent = orderCurrency.format(
       data.summary.screenshot_order_income || 0,
     );
     $("screenshot-order-income").title = `${
@@ -5877,11 +6011,13 @@
     $("hours-worked").textContent = `${data.summary.hours_worked} ч`;
     $("economic-profit").textContent = nullableMoney(data.summary.economic_profit);
     $("expenses-per-km").textContent = nullableMoney(data.summary.expenses_per_km, "/км");
-    $("average-check").textContent = currency.format(data.summary.average_check);
-    $("average-order-duration").textContent = data.summary.orders_count
+    $("average-check").textContent = nullableMoney(data.summary.average_check);
+    $("average-order-duration").textContent = data.summary.average_order_duration_minutes != null
       ? `${data.summary.average_order_duration_minutes} мин`
       : "—";
-    $("courier-shift-insights").hidden = workType !== "courier";
+    $("courier-shift-insights").hidden = workType !== "courier" || !hasPlanFeature("advanced_analytics");
+    $("duration-basis").textContent = data.summary.duration_measured ? "По времени заказов"
+      : data.summary.average_order_duration_minutes != null ? "На заказ с простоями" : "Время на заказ";
     if (workType === "courier") {
       const insights = data.summary.courier_insights || {};
       $("courier-net-hour").textContent = insights.recorded_net_per_hour === null
@@ -5896,7 +6032,7 @@
         || insights.recorded_net_per_order === undefined
         ? "—"
         : currency.format(insights.recorded_net_per_order);
-      $("courier-distance-cost").textContent = `${insights.distance_km || 0} км · ${
+      $("courier-distance-cost").textContent = `${data.summary.distance_complete ? insights.distance_km + " км" : "Пробег неполный"} · ${
         insights.cash_expenses_per_km === null
           || insights.cash_expenses_per_km === undefined
           ? "расходы/км —"
@@ -5955,6 +6091,7 @@
       "За выбранный период смен ещё нет.",
       true,
     );
+    ++marketRequest;
     renderDistricts(data.district_groups);
     await loadDriverReports();
   }
@@ -5988,15 +6125,14 @@
     const direction = availableWorkTypes.includes("taxi") ? "courier" : "taxi";
     button.disabled = true;
     try {
-      await api("/api/profile/directions", {
+      const response = await api("/api/profile/directions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ work_type: direction }),
       });
-      workType = direction;
-      await loadProfile(direction);
-      await loadDashboard();
-      showToast("Направление добавлено.");
+      availableWorkTypes = (await response.json()).directions;
+      updateWorkTypeButtons();
+      if (await setWorkType(direction)) showToast("Направление добавлено.");
     } catch (error) {
       showError(error);
     } finally {
@@ -6767,6 +6903,19 @@
     $("onboarding-policy").checked = false;
   }
 
+  $("onboarding-form").addEventListener("change", (event) => {
+    if (event.target.name !== "work_type") return;
+    const taxi = event.target.value === "taxi";
+    const vehicle = $("onboarding-vehicle");
+    for (const option of vehicle.options) {
+      option.hidden = option.disabled = taxi && !["", "car", "other"].includes(option.value);
+    }
+    if (vehicle.selectedOptions[0]?.disabled) vehicle.value = "";
+    $("onboarding-intro").textContent = taxi
+      ? "Запиши поездку и расходы, чтобы увидеть, сколько осталось. Можно начать без фото."
+      : "Запиши доставку вручную или выбери район для плана смены. Фото не обязательно.";
+  });
+
   $("onboarding-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -6807,7 +6956,6 @@
       $("onboarding-screen").hidden = true;
       loadHomePanels();
       if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
-      loadAdminPanel().catch(showError);
       loadCityWeather().catch(showError);
       loadMapResources().catch(showError);
     } catch (error) {
@@ -6951,6 +7099,7 @@
         if (!profile.onboarding_complete) {
           const { documents, required } = await (await api("/api/onboarding/documents")).json();
           if (required && !documents) {
+            $("onboarding-retry").hidden = false;
             $("onboarding-message").textContent = "Регистрация временно недоступна. Документы ещё не готовы.";
             return;
           }
@@ -6996,7 +7145,6 @@
               ? "Проверь согласие на OCR в разделе «Правовая информация»." : "Черновик заказа недоступен.";
           });
         }
-        loadAdminPanel().catch(showError);
         loadCityWeather().catch(showError);
         loadMapResources().catch(showError);
       } catch (error) {

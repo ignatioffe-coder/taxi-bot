@@ -194,6 +194,11 @@ def init_db():
         )
     """)
 
+    # Never attribute pre-migration observations to a role based on the multiplier.
+    if "work_type" not in {row[1] for row in cursor.execute("PRAGMA table_info(coefficients)")}:
+        cursor.execute("ALTER TABLE coefficients ADD COLUMN work_type TEXT CHECK(work_type IN ('taxi', 'courier'))")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_coefficients_role_time ON coefficients(work_type, timestamp)")
+
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
             user_id INTEGER PRIMARY KEY,
@@ -3908,8 +3913,10 @@ def cancel_payment_support_pending(user_id: int) -> bool:
 
 
 def add_coefficient(user_id: int, username: str, district: str, 
-                    coefficient: float, weather: str = "", notes: str = "") -> bool:
+                    coefficient: float, weather: str = "", notes: str = "", *, work_type: str = "taxi") -> bool:
     """Добавляет запись о коэффициенте"""
+    if work_type not in ("taxi", "courier"):
+        return False
     conn = None
     try:
         now = get_moscow_time()  # ← ИСПРАВЛЕНО: московское время
@@ -3917,10 +3924,10 @@ def add_coefficient(user_id: int, username: str, district: str,
         cursor = conn.cursor()
         cursor.execute("""
             INSERT INTO coefficients 
-            (user_id, username, district, coefficient, weather, day_of_week, hour, notes, timestamp)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (user_id, username, district, coefficient, weather, day_of_week, hour, notes, timestamp, work_type)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (user_id, username, district, coefficient, weather, 
-              now.weekday(), now.hour, notes, now.strftime('%Y-%m-%d %H:%M:%S')))
+              now.weekday(), now.hour, notes, now.strftime('%Y-%m-%d %H:%M:%S'), work_type))
         conn.commit()
         return True
     except Exception as e:
@@ -4466,7 +4473,7 @@ def get_districts_stats() -> List[Dict]:
     return [dict(row) for row in rows]
 
 
-def get_user_stats(user_id: int) -> Dict:
+def get_user_stats(user_id: int, work_type: str | None = None) -> Dict:
     """Статистика пользователя"""
     conn = sqlite3.connect(config.DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -4475,9 +4482,9 @@ def get_user_stats(user_id: int) -> Dict:
         SELECT COUNT(*) as total_records, 
                AVG(coefficient) as avg_coef,
                MAX(timestamp) as last_record
-        FROM coefficients 
-        WHERE user_id = ?
-    """, (user_id,))
+        FROM coefficients
+        WHERE user_id = ? AND (? IS NULL OR work_type = ?)
+    """, (user_id, work_type, work_type))
     row = cursor.fetchone()
     conn.close()
     return dict(row) if row else {}
@@ -5708,6 +5715,7 @@ def get_overview_insights(user_id: int, work_type: str, today: date) -> Dict:
             "gross": gross, "expenses": expenses,
             "net": round(gross - expenses, 2) if known and not pending else None,
             "pending_orders": pending, "records": len(items),
+            "unknown_order_costs": any(row["source"] == "screenshot_orders" and row["cash_expenses_known"] != 1 for row in items),
             "unknown_expense_records": sum(row["cash_expenses_known"] != 1 for row in items),
         }
 
@@ -5785,7 +5793,9 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                    SUM(source = 'screenshot_orders') AS order_days,
                    COUNT(CASE WHEN source <> 'screenshot_orders' AND cash_expenses_known = 1 THEN 1 END)
                        AS shifts_with_known_costs,
-                   SUM(hours_worked <= 0) AS shifts_without_hours,
+                   SUM(COALESCE(hours_worked, 0) <= 0) AS shifts_without_hours,
+                   SUM(orders_count_known IS NOT 1 OR orders_count IS NULL) AS missing_counts,
+                   SUM(source <> 'screenshot_orders' AND COALESCE(distance_km, 0) <= 0) AS missing_distance,
                    COALESCE(SUM(gross_income), 0) AS gross_income,
                    COALESCE(SUM(tips), 0) AS tips,
                    COALESCE(SUM(fuel_cost), 0) AS fuel_cost,
@@ -5813,6 +5823,8 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
                    COALESCE(SUM(gross_payment_amount_kopeks), 0) AS gross_kopeks,
                    SUM(accounting_status = 'needs_reconciliation') AS unresolved,
                    COUNT(CASE WHEN accounting_status = 'counted' THEN 1 END) AS counted,
+                   COUNT(CASE WHEN accounting_status = 'counted' AND COALESCE(distance_km, 0) <= 0
+                              THEN 1 END) AS missing_distance,
                    COUNT(CASE WHEN accounting_status = 'counted' AND cash_cost_kopeks IS NOT NULL THEN 1 END)
                        AS counted_with_known_costs,
                    SUM(started_at IS NULL AND completed_at IS NULL AND entered_work_date IS NULL) AS unknown_dates
@@ -5830,7 +5842,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
             WHERE user_id = ? AND work_type = ?
               AND verification_status = 'confirmed'
               AND (work_date || ' 00:00:00') >= ?
-              AND duration_minutes IS NOT NULL
+              AND duration_minutes > 0
             """,
             (user_id, work_type, since_text),
         ).fetchone()[0]
@@ -5962,6 +5974,9 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     known_counted_orders = screenshot_order_totals["counted_with_known_costs"]
     pending_orders = int(screenshot_order_totals["unresolved"] or 0)
     incomplete = bool(pending_orders or known_shifts < shifts or known_counted_orders < counted_orders)
+    complete_count = orders_count > 0 and not totals["missing_counts"] and not pending_orders
+    complete_distance = distance_km > 0 and not (totals["missing_distance"] or screenshot_order_totals["missing_distance"])
+    per_km = round(total_expenses / distance_km, 2) if complete_distance and not incomplete else None
     only_shift_hours = not totals["order_days"]
     average_per_hour = (
         net_income / hours_worked
@@ -6014,30 +6029,31 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
         "hours_worked": hours_worked,
         "average_per_hour": None if average_per_hour is None else round(average_per_hour, 2),
         "distance_km": distance_km,
-        "expenses_per_km": round(total_expenses / distance_km, 2) if distance_km > 0 and not incomplete else None,
+        "expenses_per_km": per_km,
+        "distance_complete": complete_distance,
         "orders_count": orders_count,
         "average_check": round((gross_income + tips) / orders_count, 2)
-            if orders_count else 0,
+            if complete_count else None,
+        "duration_measured": screenshot_duration is not None,
         "average_order_duration_minutes": (
             round(float(screenshot_duration), 2)
             if screenshot_duration is not None
             else (
                 round(hours_worked * 60 / orders_count, 2)
-                if orders_count and screenshot_order_count == 0 else 0
+                if complete_count and not totals["shifts_without_hours"] and screenshot_order_count == 0 else None
             )
         ),
         "courier_insights": {
             "recorded_net_per_hour": round(net_income / hours_worked, 2)
                 if average_per_hour is not None else None,
             "orders_per_hour": round(known_orders / known_order_hours, 2)
-                if average_per_hour is not None and known_order_hours > 0 else None,
+                if only_shift_hours and known_order_hours > 0 and not totals["shifts_without_hours"] else None,
             "recorded_net_per_order": round(known_order_net / known_orders, 2)
                 if known_orders > 0 and not incomplete else None,
             "known_orders": known_orders,
             "known_order_hours": round(known_order_hours, 2),
             "distance_km": distance_km,
-            "cash_expenses_per_km": round(total_expenses / distance_km, 2)
-                if distance_km > 0 and not incomplete else None,
+            "cash_expenses_per_km": per_km,
             "known_order_shifts": int(courier_totals[3] or 0),
         },
         "previous_period_net_income": None if previous_incomplete else previous_period_net_income,
@@ -6054,7 +6070,7 @@ def get_work_summary(user_id: int, work_type: str, since: datetime) -> Dict:
     }
 
 
-def get_market_district_stats() -> Dict[str, Dict]:
+def get_market_district_stats(work_type: str = "taxi") -> Dict[str, Dict]:
     """Return two-hour coefficient summaries for valid Moscow districts."""
     active_since = config.moscow_time_str(timedelta(hours=-2))
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
@@ -6064,10 +6080,10 @@ def get_market_district_stats() -> Dict[str, Dict]:
             SELECT district, AVG(coefficient) AS avg_coefficient,
                    COUNT(*) AS records, MAX(timestamp) AS last_update
             FROM coefficients
-            WHERE timestamp >= ?
+            WHERE work_type = ? AND timestamp >= ?
             GROUP BY district
             """,
-            (active_since,),
+            (work_type, active_since),
         ).fetchall()
 
     valid_districts = set(config.MOSCOW_DISTRICTS)
@@ -7213,7 +7229,7 @@ def evaluate_forecast_snapshots(now: datetime | None = None) -> Dict[str, int]:
                             FROM (
                                 SELECT AVG(coefficient) AS reporter_coefficient
                                 FROM coefficients
-                                WHERE district = ? AND timestamp >= ? AND timestamp <= ?
+                                WHERE work_type = 'taxi' AND district = ? AND timestamp >= ? AND timestamp <= ?
                                   AND coefficient BETWEEN 0.5 AND 5
                                 GROUP BY user_id
                             )
@@ -7253,7 +7269,7 @@ def evaluate_forecast_snapshots(now: datetime | None = None) -> Dict[str, int]:
                                   AND district = ?
                                   AND COALESCE(NULLIF(started_at, ''), timestamp) >= ?
                                   AND COALESCE(NULLIF(started_at, ''), timestamp) <= ?
-                                  AND hours_worked > 0
+                                  AND hours_worked > 0 AND cash_expenses_known = 1
                                 """,
                                 (
                                     run["user_id"],
@@ -7487,7 +7503,7 @@ def get_district_coverage(work_type: str, now: datetime | None = None) -> Dict:
             districts = conn.execute(
                 """
                 SELECT DISTINCT district FROM coefficients
-                WHERE timestamp >= ? AND timestamp <= ?
+                WHERE work_type = 'taxi' AND timestamp >= ? AND timestamp <= ?
                 """,
                 (
                     since,
@@ -7501,6 +7517,7 @@ def get_district_coverage(work_type: str, now: datetime | None = None) -> Dict:
                 SELECT DISTINCT district FROM work_shifts
                 WHERE work_type = 'courier' AND district IS NOT NULL
                   AND district <> '' AND hours_worked > 0
+                  AND (cash_expenses_known = 1 OR orders_count_known = 1)
                   AND {SHIFT_PERIOD_SQL} >= ?
                   AND {SHIFT_PERIOD_SQL} <= ?
                 """,
@@ -7574,7 +7591,7 @@ def get_demand_forecast_inputs(
                 """
                 SELECT user_id, district, coefficient, timestamp
                 FROM coefficients
-                WHERE timestamp >= ? AND timestamp <= ?
+                WHERE work_type = 'taxi' AND timestamp >= ? AND timestamp <= ?
                 ORDER BY timestamp DESC
                 """,
                 (since, current_time.strftime("%Y-%m-%d %H:%M:%S")),
@@ -7587,12 +7604,12 @@ def get_demand_forecast_inputs(
                    maintenance_cost, other_cost, rental_cost, insurance_cost,
                    tax_cost, depreciation_cost, charging_cost, connectivity_cost,
                    hours_worked, distance_km, orders_count, orders_count_known,
-                   started_at, vehicle_type, timestamp, work_date
+                   started_at, vehicle_type, timestamp, work_date, cash_expenses_known
             FROM work_shifts
             WHERE user_id = ?
               AND work_type = ?
               AND district IS NOT NULL
-              AND cash_expenses_known IS NOT 0
+              AND (cash_expenses_known = 1 OR orders_count_known = 1)
               AND hours_worked > 0
               AND {SHIFT_PERIOD_SQL} >= ?
               AND {SHIFT_PERIOD_SQL} <= ?
@@ -8212,7 +8229,9 @@ def get_driver_profile(user_id: int, work_type: str | None = None) -> Dict:
         row = conn.execute(
             """
             SELECT u.first_name, u.last_name, u.preferred_name,
-                   u.onboarding_complete, p.*
+                   u.onboarding_complete, p.*,
+                   EXISTS(SELECT 1 FROM ambassadors a WHERE a.user_id = u.user_id AND a.active = 1)
+                       AS partner_enabled
             FROM users AS u
             LEFT JOIN driver_profiles AS p
               ON p.user_id = u.user_id

@@ -131,8 +131,8 @@ class AdminQualityTests(unittest.TestCase):
         with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
             conn.executemany(
                 """
-                INSERT INTO coefficients (user_id, district, coefficient, timestamp)
-                VALUES (1, ?, 2.0, ?)
+                INSERT INTO coefficients (work_type, user_id, district, coefficient, timestamp)
+                VALUES ('taxi', 1, ?, 2.0, ?)
                 """,
                 [("Арбат", STAMP), ("Тверской", STAMP), ("Арбат", STAMP)],
             )
@@ -149,8 +149,8 @@ class AdminQualityTests(unittest.TestCase):
         with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
             conn.execute(
                 """
-                INSERT INTO coefficients (user_id, district, coefficient, timestamp)
-                VALUES (1, 'Арбат', 2.0, '2025-01-01 12:00:00')
+                INSERT INTO coefficients (work_type, user_id, district, coefficient, timestamp)
+                VALUES ('taxi', 1, 'Арбат', 2.0, '2025-01-01 12:00:00')
                 """
             )
         self.assertEqual(database.get_district_coverage("taxi", now=NOW)["covered"], 0)
@@ -160,10 +160,10 @@ class AdminQualityTests(unittest.TestCase):
             conn.executemany(
                 """
                 INSERT INTO work_shifts
-                    (user_id, work_type, district, hours_worked, timestamp)
-                VALUES (1, 'courier', ?, ?, ?)
+                    (user_id, work_type, district, hours_worked, timestamp, orders_count_known)
+                VALUES (1, 'courier', ?, ?, ?, ?)
                 """,
-                [("Арбат", 4, STAMP), ("Тверской", 0, STAMP)],
+                [("Арбат", 4, STAMP, 1), ("Тверской", 0, STAMP, 1), ("Раменки", 3, STAMP, 0)],
             )
         coverage = database.get_district_coverage("courier", now=NOW)
         self.assertEqual(coverage["covered"], 1)

@@ -190,7 +190,7 @@ def _is_http_url(value: str, *, require_https: bool = False) -> bool:
     return parsed.scheme in schemes and bool(parsed.netloc)
 
 
-def _recommendations() -> list[dict]:
+def _recommendations(work_type: str = "taxi") -> list[dict]:
     now = config.get_moscow_time()
     month_ago = config.moscow_time_str(timedelta(days=-30))
 
@@ -201,12 +201,12 @@ def _recommendations() -> list[dict]:
             """
             SELECT district, coefficient
             FROM coefficients
-            WHERE day_of_week = ?
+            WHERE work_type = ? AND day_of_week = ?
               AND hour BETWEEN ? AND ?
               AND timestamp > ?
             ORDER BY timestamp DESC
             """,
-            (now.weekday(), max(0, now.hour - 2), min(23, now.hour + 2), month_ago),
+            (work_type, now.weekday(), max(0, now.hour - 2), min(23, now.hour + 2), month_ago),
         ).fetchall()
     finally:
         conn.close()
@@ -382,7 +382,7 @@ async def district_catalog(_request: web.Request) -> web.Response:
     work_type = _request.query.get("work_type", "taxi")
     if work_type not in WORK_TYPES:
         raise web.HTTPBadRequest(text="Choose taxi or courier")
-    market_stats = await asyncio.to_thread(database.get_market_district_stats)
+    market_stats = await asyncio.to_thread(database.get_market_district_stats, work_type)
     report_stats = await asyncio.to_thread(
         database.get_driver_report_district_stats,
         work_type,
@@ -601,8 +601,8 @@ async def dashboard(request: web.Request) -> web.Response:
             work_type,
             _period_start(period),
         ),
-        asyncio.to_thread(_recommendations),
-        asyncio.to_thread(database.get_market_district_stats),
+        asyncio.to_thread(_recommendations, work_type),
+        asyncio.to_thread(database.get_market_district_stats, work_type),
         asyncio.to_thread(
             database.get_demand_forecast_inputs,
             user["id"],
@@ -673,7 +673,7 @@ async def dashboard(request: web.Request) -> web.Response:
         forecast,
     )
     await asyncio.to_thread(database.evaluate_forecast_snapshots)
-    coefficient_stats = database.get_user_stats(user["id"])
+    coefficient_stats = await asyncio.to_thread(database.get_user_stats, user["id"], work_type)
     weekly_summary = summary
     if period != "week":
         weekly_summary = await asyncio.to_thread(
@@ -1580,9 +1580,14 @@ async def get_profile(request: web.Request) -> web.Response:
         await asyncio.to_thread(database.get_notification_preferences, user["id"])
         if profile.get("onboarding_complete") else {}
     )
-    return web.json_response(
-        _profile_response(profile, subscription_access, directions, notifications)
-    )
+    result = _profile_response(profile, subscription_access, directions, notifications)
+    # Navigation hints only. Privileged routes still check permissions on each request.
+    if subscription_access and subscription_access.get("active"):
+        result["sections"] = {
+            "admin": user["id"] in config.ADMIN_IDS,
+            "partner": bool(profile.get("partner_enabled")),
+        }
+    return web.json_response(result, headers={"Cache-Control": "no-store"})
 
 
 async def add_profile_direction(request: web.Request) -> web.Response:
@@ -2570,8 +2575,11 @@ async def submit_coefficient(request: web.Request) -> web.Response:
     work_type = payload.get("work_type") if isinstance(payload, dict) else None
     legacy_submission = work_type is None
     if legacy_submission:
+        # Old clients sent multipliers without a role. Only a taxi-only account is unambiguous.
+        if await asyncio.to_thread(database.get_driver_directions, user["id"]) != ["taxi"]:
+            raise web.HTTPBadRequest(text="Choose taxi or courier")
         work_type = "taxi"
-    elif work_type not in WORK_TYPES:
+    elif not isinstance(work_type, str) or work_type not in WORK_TYPES:
         raise web.HTTPBadRequest(text="Choose taxi or courier")
     elif work_type not in await asyncio.to_thread(
         database.get_driver_directions,
@@ -2611,10 +2619,11 @@ async def submit_coefficient(request: web.Request) -> web.Response:
         username=user.get("username", ""),
         district=district,
         coefficient=float(coefficient),
+        work_type=work_type,
         weather=weather,
     )
     if not saved:
-        logger.error("Mini App could not save a coefficient for user %s", user["id"])
+        logger.error("Mini App could not save a coefficient")
         raise web.HTTPInternalServerError(text="Could not save coefficient")
     return web.json_response({"saved": True})
 

@@ -785,17 +785,16 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
         ):
             continue
         total = totals_by_district[district]
-        total["income"] += income
-        total["depreciation"] += depreciation
-        total["hours"] += hours
-        total["shifts"] += 1
-        total["days"].add(timestamp.date())
         period = total["recent"] if timestamp >= recent_since else total["historical"]
-        period["income"] += income
-        period["depreciation"] += depreciation
-        period["hours"] += hours
-        period["shifts"] += 1
-        period["days"].add(timestamp.date())
+        income_known = shift.get("cash_expenses_known", True) == 1
+        # A counted order contributes to throughput even if the cash ledger is incomplete.
+        if income_known:
+            for aggregate in (total, period):
+                aggregate["income"] += income
+                aggregate["depreciation"] += depreciation
+                aggregate["hours"] += hours
+                aggregate["shifts"] += 1
+                aggregate["days"].add(timestamp.date())
 
         has_orders_field = (
             "orders_count" in shift and shift["orders_count"] is not None
@@ -822,11 +821,12 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
                 and hour_difference <= 1
             ):
                 timed = timed_totals_by_district[district]
-                timed["income"] += income
-                timed["depreciation"] += depreciation
-                timed["hours"] += hours
-                timed["shifts"] += 1
-                timed["days"].add(start_time.date())
+                if income_known:
+                    timed["income"] += income
+                    timed["depreciation"] += depreciation
+                    timed["hours"] += hours
+                    timed["shifts"] += 1
+                    timed["days"].add(start_time.date())
                 if orders_count_known and orders_count >= 0:
                     timed["orders"] += orders_count
                     timed["order_hours"] += hours
@@ -1102,6 +1102,7 @@ def _courier_forecast(inputs: dict, now: datetime, factors: dict) -> dict:
             "trend": trend,
             "sample_count": sample_count,
             "effective_sample_count": selected_count,
+            "income_sample_count": comparison_total["shifts"],
             "effective_sample_days": len(selected_days),
             "recent_samples": recent_samples,
             "historical_samples": historical_samples,

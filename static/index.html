@@ -7,9 +7,9 @@
 <meta content="#0e1013" name="theme-color"/>
 <title>MOVENTA</title>
 <link href="/static/styles.css?v=207" rel="stylesheet"/>
-<link href="/static/premium-ui.css?v=1" rel="stylesheet"/>
+<link href="/static/premium-ui.css?v=2" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=231"></script>
+<script defer="" src="/static/app.js?v=232"></script>
 <script defer src="/static/local-ocr-bridge.js?v=3"></script>
 </head>
 <body>
@@ -120,7 +120,7 @@
 </div>
 <p class="rewards-overview" id="rewards-overview" hidden></p>
 <button class="gamification-open-button" data-open-view="gamification" type="button">Прогресс и награды ›</button>
-<p class="journey-overview" id="journey-overview" hidden></p>
+<button type="button" class="journey-overview" id="journey-overview" hidden></button>
 </div></section>
 <details class="card compact-disclosure">
 <summary>Инструменты и цели</summary>
@@ -585,7 +585,7 @@
 <article class="metric-card overview-secondary-metric"><span class="metric-icon expense-icon">₽</span><span class="metric-label">Прибыль с амортизацией</span><strong id="economic-profit">—</strong></article>
 <article class="metric-card overview-secondary-metric"><span class="metric-icon hours-icon">⌁</span><span class="metric-label">Расходы на км</span><strong id="expenses-per-km">—</strong></article>
 <article class="metric-card overview-secondary-metric"><span class="metric-icon income-icon">↗</span><span class="metric-label">Средний чек</span><strong id="average-check">—</strong></article>
-<article class="metric-card overview-secondary-metric"><span class="metric-icon hours-icon">◷</span><span class="metric-label">Время на заказ</span><strong id="average-order-duration">—</strong></article>
+<article class="metric-card overview-secondary-metric"><span class="metric-icon hours-icon">◷</span><span class="metric-label" id="duration-basis">Время на заказ</span><strong id="average-order-duration">—</strong></article>
 </div>
 <section class="section-block" hidden="" id="courier-shift-insights">
 <div class="section-heading"><div><p class="eyebrow">ДНЕВНИК КУРЬЕРА</p><h2>Эффективность записанных смен</h2></div></div>
@@ -657,6 +657,7 @@
 <section class="section-block">
 <div class="section-heading"><div><p class="eyebrow" id="forecast-eyebrow">ВЫГОДА ПО РАЙОНАМ</p><h2 id="forecast-title">Куда ехать дальше</h2></div><button class="text-button" data-open-view="districts" id="open-all-districts">Все районы</button></div>
 <p class="forecast-note" id="forecast-note"></p>
+<button class="secondary" type="button" id="forecast-retry" hidden>Обновить прогноз</button>
 <div id="courier-ocr-observations" hidden></div>
 <div class="recommendations" id="recommendations"><p class="loading">Подбираем районы…</p></div>
 <section class="after-delivery" hidden="" id="after-delivery">
@@ -844,6 +845,8 @@
 </div>
 </section>
 <section class="view" data-owner="profile" data-protected="" data-title="Кабинет партнёра" id="view-partner">
+<p class="muted section-loading" id="partner-loading" role="status"></p>
+<button class="secondary" type="button" id="partner-retry" hidden>Повторить загрузку</button>
 <section aria-label="Кабинет партнёра" class="profile-subscription-card" hidden="" id="partner-profile-card">
 <div class="profile-subscription-heading"><div><p class="eyebrow">MOVENTA PARTNERS</p><h3>Кабинет партнёра</h3></div></div>
 <p class="profile-subscription-info" id="partner-profile-info">Загрузка партнёра…</p>
@@ -855,6 +858,8 @@
 </section>
 </section>
 <section class="view" data-owner="profile" data-protected="" data-title="Управление MOVENTA" id="view-admin">
+<p class="muted section-loading" id="admin-loading" role="status"></p>
+<button class="secondary" type="button" id="admin-retry" hidden>Повторить загрузку</button>
 <section class="admin-panel" hidden="" id="admin-panel">
 <div class="section-heading"><div><p class="eyebrow">УПРАВЛЕНИЕ MOVENTA</p><h3>Панель администратора</h3></div><button class="text-button" id="admin-refresh" type="button">Обновить</button></div>
 <div class="admin-metrics" id="admin-metrics"></div>

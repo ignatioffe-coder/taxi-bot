@@ -32,7 +32,7 @@ for (const horizon of [30, 60, 120]) {
   }
 }
 sandbox.renderNowDecision({items: [a, {district: "Арбат", confidence: 81, score: 78, net_income_per_hour: 400}]});
-assert.equal(text("title"), "Сейчас выгоднее: Арбат");
+assert.equal(text("title"), "По истории смен · Арбат");
 sandbox.renderNowDecision({items: ["Арбат", "Тверской"].map(district =>
   ({district, confidence: 80, score: 75, current_coefficient: 2}))});
 assert.equal(text("title"), "Районы с близкими оценками");
@@ -49,7 +49,7 @@ assert.equal(sandbox.hasForecastHorizon(measured, 120), false);
 sandbox.renderNowDecision({items: [taxiContext]});
 assert.match(text("copy"), /Замеров такси пока нет/);
 sandbox.renderNowDecision({items: [taxiContext, a, measured]});
-assert.equal(text("title"), "Сейчас выгоднее: Арбат");
+assert.equal(text("title"), "По истории смен · Арбат");
 
 // The same selected horizon drives the map and post-trip recommendation.
 // A leads at 60 min, B at 120 min. Context/unknown horizon/faraway rows
@@ -111,3 +111,12 @@ sandbox.renderNowDecision({work_type:"taxi",items:[candidate("Missing",99,{}),di
 assert.equal(text("title"),"На 120 мин: B");
 sandbox.renderNowDecision({work_type:"taxi",items:[candidate("Missing",99,{})]});
 assert.equal(text("title"),"Нет оценки на 120 мин");
+
+sandbox.selectedHorizon = 60;
+sandbox.renderNowDecision({work_type:"courier", items:[{district:"Арбат", confidence:60, score:76,
+  metric_type:"orders_per_hour", orders_per_hour:2, net_income_per_hour:null}]});
+assert.match(text("income"), /2 заказов/);
+assert.doesNotMatch(text("title"), /выгоднее/);
+sandbox.renderNowDecision({work_type:"taxi", items:[measured]});
+assert.match(text("income"), /75\/100/);
+assert.doesNotMatch(text("income"), /₽/);

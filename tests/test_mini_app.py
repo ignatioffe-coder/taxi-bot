@@ -576,6 +576,117 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(net_goal["current_value"], 945)
             self.assertEqual(net_goal["progress_percent"], 100)
 
+    async def test_role_scoped_manual_observations_and_unattributed_history(self):
+        import database
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers, plan_id="pro")
+        database.add_driver_direction(123456, "courier")
+        district = config.MOSCOW_DISTRICTS[0]
+        stamp = config.get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("INSERT INTO coefficients(user_id,district,coefficient,timestamp) VALUES(?,?,5,?)",
+                         (123456, district, stamp))
+            conn.execute("""INSERT INTO work_shifts(user_id,work_type,district,gross_income,hours_worked,timestamp)
+                            VALUES(123456,'courier',?,10000,1,?)""", (district, stamp))
+        database.init_db()
+        self.assertEqual(database.get_demand_forecast_inputs(123456, "courier")["shifts"], [])
+        ambiguous = await self.client.post("/api/coefficients", headers=headers,
+                                           json={"district": district, "coefficient": 3.0})
+        self.assertEqual(ambiguous.status, 400)
+        for role, value in (("courier", {"increase_percent": 80}), ("taxi", {"coefficient": 2.3})):
+            result = await self.client.post("/api/coefficients", headers=headers,
+                                            json={"district": district, "work_type": role, **value})
+            self.assertEqual(result.status, 200)
+        for role, expected in (("taxi", 2.3), ("courier", 1.8)):
+            with patch("external_factors.load_live_factors", side_effect=dict):
+                for endpoint in ("districts", "dashboard"):
+                    result = await self.client.get(f"/api/{endpoint}?work_type={role}", headers=headers)
+                    self.assertEqual(result.status, 200)
+                    payload = await result.json()
+                    row = next(d for g in payload["district_groups"] for d in g["districts"] if d["name"] == district)
+                    self.assertEqual((row["records"], row["avg_coefficient"]), (1, expected))
+                    if endpoint == "dashboard":
+                        self.assertEqual(payload["coefficient_stats"]["total_records"], 1)
+        reports = database.get_demand_forecast_inputs(123456, "taxi")["reports"]
+        self.assertEqual([r["coefficient"] for r in reports], [2.3])
+        self.assertEqual(database.get_user_stats(123456)["total_records"], 3)
+
+    async def test_courier_forecast_counts_orders_without_inventing_cash_income(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers, work_type="courier", plan_id="premium")
+        districts = list(config.MOSCOW_DISTRICTS)[:2]
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            for i, known in enumerate((0, None, 0, None)):
+                day = (config.get_moscow_time() - timedelta(days=i + 1)).date().isoformat()
+                conn.execute("""INSERT INTO work_shifts(user_id,work_type,district,gross_income,
+                    hours_worked,orders_count,orders_count_known,cash_expenses_known,work_date,timestamp)
+                    VALUES(123456,'courier',?,10000,2,?,1,?,?,?)""",
+                    (districts[i % 2], 4 + 2 * (i % 2), known, day, day + " 12:00:00"))
+        with patch("external_factors.load_live_factors", side_effect=dict):
+            response = await self.client.get("/api/dashboard?work_type=courier&period=week", headers=headers)
+        items = (await response.json())["forecast"]["items"]
+        rates = {item["district"]: item for item in items if item.get("metric_type") == "orders_per_hour"}
+        for index, district in enumerate(districts):
+            self.assertEqual(rates[district]["orders_per_hour"], 2 + index)
+            self.assertEqual(rates[district]["income_sample_count"], 0)
+            self.assertIsNone(rates[district]["net_income_per_hour"])
+            self.assertIsNone(rates[district]["economic_profit_per_hour"])
+
+    async def test_day_metrics_require_complete_denominators(self):
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers, plan_id="pro")
+        import database
+        database.add_driver_direction(123456, "courier")
+        for role in ("taxi", "courier"):
+            for amount, extra in ((500, {"orders_count": 2, "distance_km": 10}), (1500, {})):
+                response = await self.client.post("/api/shifts", headers=headers, json={
+                    "work_type": role, "gross_income": amount, "hours_worked": 2,
+                    "cash_expenses_known": True, "fuel_cost": 100, **extra,
+                })
+                self.assertEqual(response.status, 200)
+            with patch("external_factors.load_live_factors", side_effect=dict):
+                result = await self.client.get(f"/api/dashboard?work_type={role}&period=day", headers=headers)
+            summary = (await result.json())["summary"]
+            self.assertEqual((summary["net_income"], summary["average_per_hour"]), (1800, 450))
+            for key in ("average_check", "average_order_duration_minutes", "expenses_per_km"):
+                self.assertIsNone(summary[key], key)
+            self.assertIsNone(summary["courier_insights"]["cash_expenses_per_km"])
+            self.assertEqual(summary["courier_insights"]["orders_per_hour"], 1)
+
+    async def test_missing_distance_inside_one_day_and_unknown_order_expense(self):
+        import uuid
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        today = config.get_moscow_time().date().isoformat()
+        for amount, distance, cost in [(50000, 10, 0), (80000, None, 10000), (40000, 4, None)]:
+            response = await self.client.post("/api/orders/manual", headers=headers, json={
+                "work_type": "taxi", "completed": True, "request_key": str(uuid.uuid4()),
+                "entered_work_date": today, "gross_payment_amount_kopeks": amount,
+                "distance_km": distance, "cash_cost_kopeks": cost,
+            })
+            self.assertEqual(response.status, 200)
+            dashboard = await self.client.get("/api/dashboard?work_type=taxi&period=day", headers=headers)
+            summary = (await dashboard.json())["summary"]
+            self.assertEqual(summary["expenses_per_km"], 0 if amount == 50000 else None)
+            self.assertIsNone(summary["average_order_duration_minutes"])
+            overview = await self.client.get("/api/overview/insights?work_type=taxi", headers=headers)
+            self.assertEqual((await overview.json())["today"]["unknown_order_costs"], cost is None)
+
+    async def test_section_hints_never_grant_access(self):
+        import database
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        with patch.object(config, "ADMIN_IDS", [123456]):
+            database.assign_ambassador(123456, 123456)
+            profile = await self.client.get("/api/profile", headers=headers)
+            self.assertEqual((await profile.json())["sections"], {"admin": True, "partner": True})
+            self.assertEqual(profile.headers["Cache-Control"], "no-store")
+        database.assign_ambassador(123456, 123456, False)
+        for endpoint in ("admin/summary", "partner/dashboard"):
+            self.assertEqual((await self.client.get("/api/" + endpoint, headers=headers)).status, 403)
+        profile = await self.client.get("/api/profile", headers=headers)
+        self.assertEqual((await profile.json())["sections"], {"admin": False, "partner": False})
+
     async def test_dashboard_counts_only_separate_orders_in_expense_coverage(self):
         import uuid
 
@@ -2165,7 +2276,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         timestamp = config.get_moscow_time().strftime("%Y-%m-%d %H:%M:%S")
         districts = list(config.MOSCOW_DISTRICTS)[:8]
         with closing(sqlite3.connect(self.db_path)) as conn:
-            conn.executemany("INSERT INTO coefficients (user_id,district,coefficient,timestamp) VALUES (?,?,?,?)",
+            conn.executemany("INSERT INTO coefficients (work_type, user_id,district,coefficient,timestamp) VALUES ('taxi', ?,?,?,?)",
                              [(uid, district, 4 - idx * 0.2, timestamp)
                               for idx, district in enumerate(districts) for uid in (10, 11, 12)])
             conn.commit()
@@ -2197,8 +2308,8 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.db_path)) as conn:
             conn.executemany(
                 """
-                INSERT INTO coefficients (user_id, district, coefficient, timestamp)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO coefficients (work_type, user_id, district, coefficient, timestamp)
+                VALUES ('taxi', ?, ?, ?, ?)
                 """,
                 [
                     (123456, district, 2.8, timestamp),
@@ -2208,9 +2319,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             conn.executemany(
                 """
                 INSERT INTO work_shifts (
-                    user_id, work_type, district, gross_income, hours_worked, timestamp
+                    user_id, work_type, district, gross_income, hours_worked, timestamp, cash_expenses_known
                 )
-                VALUES (?, 'courier', ?, ?, 10, ?)
+                VALUES (?, 'courier', ?, ?, 10, ?, 1)
                 """,
                 [
                     (123456, district, 900, timestamp),
@@ -2636,10 +2747,10 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             with conn:
                 conn.execute(
                     """
-                    INSERT INTO coefficients (
+                    INSERT INTO coefficients (work_type,
                         user_id, district, coefficient, timestamp
                     )
-                    VALUES (?, ?, ?, ?)
+                    VALUES ('taxi', ?, ?, ?, ?)
                     """,
                     (
                         123456,
@@ -2654,9 +2765,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                     """
                     INSERT INTO work_shifts (
                         user_id, work_type, district, gross_income, hours_worked,
-                        timestamp
+                        timestamp, cash_expenses_known
                     )
-                    VALUES (?, 'courier', ?, ?, ?, ?)
+                    VALUES (?, 'courier', ?, ?, ?, ?, 1)
                     """,
                     (
                         123456,
@@ -5243,8 +5354,8 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.db_path)) as conn:
             conn.execute(
                 """
-                INSERT INTO coefficients (user_id, district, coefficient, timestamp)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO coefficients (work_type, user_id, district, coefficient, timestamp)
+                VALUES ('taxi', ?, ?, ?, ?)
                 """,
                 (987654, district, 4.5, expired_at),
             )

@@ -137,3 +137,37 @@ html { background: #080b10; }
 .onboarding-card .brand-mark svg,.subscription-card .brand-mark svg { width:30px;height:30px; }
 .onboarding-card a,.subscription-card a { color:#ffc58e;text-underline-offset:3px; }
 .onboarding-options label:has(input:checked) { background:#3a2a20;border-color:#ffb473;color:#fff4e9; }
+
+/* Keep controls and dense numbers readable on narrow Telegram viewports. */
+.app-shell :is(button,summary,input,select,textarea,a):focus-visible,
+.onboarding-card :focus-visible { outline: 2px solid #ffbd80; outline-offset: 3px; }
+.app-shell :is(button,summary,input,select,textarea,a) { scroll-margin-block: 86px 106px; }
+.section-loading:empty { display: none; }
+.onboarding-options label { min-height: 46px; align-items: center; }
+.onboarding-options label:has(input:checked) {
+  background: #37261b; border-color: #ffa65e; color: #ffe0bc;
+}
+#view-overview .gamification-entry .gamification-open-button { min-height: 44px; font-size: 14px; }
+#journey-overview {
+  display: block; width: 100%; min-height: 44px; margin: 0; padding: 9px 11px;
+  background: #242931; border: 1px solid #424956; border-radius: 12px;
+  color: #edf0f4; font-weight: 650; font-size: 13px; text-align: left;
+}
+#journey-overview[data-ready=true] {
+  background: linear-gradient(112deg,#4b301d,#30251e); border-color: #9a6036; color: #ffca94;
+}
+#screenshot-orders-list .order-row {
+  display: grid; grid-template-columns: minmax(0,1fr) minmax(0,42%); align-items: center;
+  gap: 8px; padding: 12px; border: 1px solid #343e4a; border-radius: 14px; background: #192029;
+}
+.order-row .shift-money { white-space: normal; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.order-row .shift-info, .order-row .shift-title { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.order-row .shift-subtitle { display: block; white-space: normal; line-height: 1.35; }
+.order-earned { display: block; font-size: 12px; margin-top: 4px; }
+.order-row .voided { color: var(--muted); text-decoration: line-through; }
+#order-accounting .text-button, #progress-tabs button, .journey-actions button { min-height: 44px; }
+#order-detail-rates .metric b, #order-detail-finance .metric b { overflow-wrap: anywhere; }
+@media (max-width: 355px) {
+  #screenshot-orders-list .order-row { grid-template-columns: minmax(0,1fr); }
+  .order-row .shift-money { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; text-align: left; }
+}
