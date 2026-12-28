@@ -72,7 +72,7 @@ const candidate = (district, score, horizons, extras={}) => ({district, score,
   horizons, confidence: 70, sample_count: 3, ...extras});
 const districtA = candidate("A", 90, {30: 86, 60: 90, 120: 30});
 const districtB = candidate("B", 80, {30: 71, 60: 80, 120: 80});
-const distractors = [candidate("Origin", 100, {60: 100, 120: 100}),
+const distractors = [candidate("Origin", 20, {30: 20, 60: 20, 120: 20}),
   candidate("Context", 100, {60: 100, 120: 100}, {method: "taxi_context_baseline", sample_count: 0}),
   candidate("Far", 100, {30: 100, 60: 100, 120: 100}),
   candidate("Weak", 100, {30: 100, 60: 100, 120: 100}, {confidence: 20}),
@@ -92,6 +92,17 @@ sandbox.renderAfterDeliveryRecommendation({...forecast, status:"baseline"});
 assert.match(postTrip(), /рекомендацию не показываем/);
 sandbox.renderAfterDeliveryRecommendation({...forecast, after_delivery_candidates: [], items: [districtA]});
 assert.match(postTrip(), /Рекомендации пока нет/);
+const afterTrip = (originItem) => {
+  sandbox.selectedHorizon = 120;
+  sandbox.renderAfterDeliveryRecommendation({...forecast, after_delivery_candidates:
+    [districtA, districtB, originItem]});
+  return postTrip();
+};
+assert.match(afterTrip(candidate("Origin", 90, {60: 70, 120: 90})), /90\/100.*80\/100.*преимущества переезда нет/);
+assert.match(afterTrip(candidate("Origin", 80, {120: 80})), /преимущества переезда нет/);
+assert.match(afterTrip(candidate("Origin", 99, {60: 99})), /мало данных для сравнения.*Рекомендации ехать нет/);
+assert.match(afterTrip(candidate("Origin", 99, {120: 99}, {sample_count: 0})), /мало данных для сравнения/);
+assert.match(afterTrip(candidate("Origin", 20, {120: 20})), /B.*80\/100 против 20\/100.*наблюдений: 3/);
 console.log("Post-trip horizon and map checks passed");
 assert.equal(sandbox.hasMapForecast(candidate("Missing",99,{}),120,"taxi"),false);
 assert.equal(sandbox.hasMapForecast(districtB,120,"taxi"),true);

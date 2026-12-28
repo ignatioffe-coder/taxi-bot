@@ -2937,7 +2937,23 @@
       return;
     }
     const best = nearby[0];
-    result.textContent = `На ${selectedHorizon} мин: ${best.district} — относительный балл ${scoreFor(best, selectedHorizon)}/100, уверенность ${best.confidence}%, около ${best.straightLineKm.toFixed(1)} км по прямой от центра района. Это не маршрут, ETA или гарантия заказа.`;
+    const bestScore = scoreFor(best, selectedHorizon);
+    if (forecast.work_type === "taxi") {
+      const current = forecastDistrictLookup(forecast).get(originName);
+      const evidence = `наблюдений: ${best.sample_count} · уверенность: ${best.confidence}%`;
+      if (!current || !hasForecastHorizon(current, selectedHorizon) || !(Number(current.confidence) >= 45)) {
+        result.textContent = `На ${selectedHorizon} мин: рядом ${best.district} — ${bestScore}/100, ${evidence}. По району высадки мало данных для сравнения. Рекомендации ехать нет.`;
+        return;
+      }
+      const currentScore = scoreFor(current, selectedHorizon);
+      if (bestScore <= currentScore) {
+        result.textContent = `На ${selectedHorizon} мин: в районе высадки ${currentScore}/100, лучший соседний район — ${bestScore}/100. По прогнозу преимущества переезда нет.`;
+        return;
+      }
+      result.textContent = `На ${selectedHorizon} мин: ${best.district} — ${bestScore}/100 против ${currentScore}/100 в районе высадки · ${evidence} · около ${best.straightLineKm.toFixed(1)} км по прямой от центра района. Баллы отражают прогноз спроса. Расходы на переезд и заработок не рассчитываются.`;
+      return;
+    }
+    result.textContent = `На ${selectedHorizon} мин: ${best.district} — относительный балл ${bestScore}/100, уверенность ${best.confidence}%, около ${best.straightLineKm.toFixed(1)} км по прямой от центра района. Это не маршрут, ETA или гарантия заказа.`;
   }
 
   function renderMethod(forecast) {
