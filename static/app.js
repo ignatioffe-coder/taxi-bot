@@ -3987,6 +3987,17 @@
   }
 
   const orderHistoryLimits = new Map();
+  let showMissingPickup = false;
+
+  function isMissingPickup(order) {
+    return order.source === "telegram_screenshot" && order.verification_status === "confirmed"
+      && order.courier_demand?.rules_version === 2 && !order.courier_demand.district;
+  }
+
+  $("orderlist-missing-pickup").addEventListener("click", () => {
+    showMissingPickup = !showMissingPickup;
+    loadScreenshotOrders();
+  });
 
   async function loadScreenshotOrders() {
     const request = ++ordersRequest;
@@ -3996,6 +4007,10 @@
       container.innerHTML = '<p class="empty-note">Заказы появятся после открытия через Telegram.</p>';
       return;
     }
+    const pickupOnly = shell.dataset.activeView === "orderlist" && showMissingPickup;
+    const toggle = $("orderlist-missing-pickup");
+    toggle.setAttribute("aria-pressed", String(pickupOnly));
+    toggle.textContent = pickupOnly ? "Показать все заказы" : "Курьерские заказы без района";
     const selectedPeriod = period;
     const today = getMoscowDateValue();
     const start = new Date(`${today}T12:00:00Z`);
@@ -4005,16 +4020,18 @@
     container.innerHTML = '<p class="loading">Загружаем подтверждённые заказы…</p>';
     try {
       const response = await api(
-        `/api/orders?${new URLSearchParams({ work_type: workType, limit: "500", include_cancelled: "1" })}`,
+        `/api/orders?${new URLSearchParams({ work_type: pickupOnly ? "courier" : workType, limit: "500", include_cancelled: "1" })}`,
       );
       const data = await response.json();
       if (request !== ordersRequest) return;
-      const orders = data.orders.filter(({ work_date }) => work_date >= from && work_date <= today);
+      const orders = pickupOnly ? data.orders.filter(isMissingPickup)
+        : data.orders.filter(({ work_date }) => work_date >= from && work_date <= today);
       container.replaceChildren();
       if (!orders.length) {
         const empty = document.createElement("p");
         empty.className = "empty-note";
-        empty.textContent = "За выбранный период заказов нет. Запиши выполненный заказ вручную, и он появится в истории за дату заказа.";
+        empty.textContent = pickupOnly ? "В загруженной истории нет заказов с надбавкой без района."
+          : "За выбранный период заказов нет. Запиши выполненный заказ вручную, и он появится в истории за дату заказа.";
         container.appendChild(empty);
         return;
       }
@@ -4053,7 +4070,7 @@
         row.addEventListener("click", () => showOrderDetail(order).catch(showError));
         return row;
       }
-      const key = workType + ":" + selectedPeriod;
+      const key = pickupOnly ? "courier:missing-pickup" : workType + ":" + selectedPeriod;
       const size = 12;
       let shown = Math.min(orders.length, orderHistoryLimits.get(key) || size);
       container.append(...orders.slice(0, shown).map(makeOrderRow));
@@ -5061,11 +5078,13 @@
       const edit = document.createElement("button");
       edit.type = "button";
       edit.className = "text-button";
-      edit.textContent = !hasCosts && order.source === "manual" ? "Указать расходы" : "Исправить заказ";
+      edit.textContent = isMissingPickup(order) ? "Указать район забора"
+        : !hasCosts && order.source === "manual" ? "Указать расходы" : "Исправить заказ";
       edit.addEventListener("click", () => {
         if (!setView("order")) return;
         prepareOrderEditor("edit", order);
         if (!hasCosts && order.source === "manual") $("order-cost").focus();
+        else if (isMissingPickup(order)) $("order-demand-district").scrollIntoView({ block: "center" });
         else $("order-editor-title").scrollIntoView({ block: "start" });
       });
       container.append(edit);
@@ -6942,7 +6961,10 @@
           $("privacy-ocr").focus();
           $("privacy-ocr").scrollIntoView({block: "start"});
         } else if (entry === "order") setView("order");
-        else if (entry === "orderlist") setView("orderlist");
+        else if (entry === "orderlist" || entry === "orderlist_missing_pickup") {
+          showMissingPickup = entry === "orderlist_missing_pickup";
+          setView("orderlist");
+        }
         const candidateId = new URLSearchParams(window.location.search).get("order_candidate");
         if (/^[1-9][0-9]{0,15}$/.test(candidateId || "")) {
           openOrderCandidate(candidateId).catch((error) => {

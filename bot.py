@@ -576,7 +576,7 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
             markup = None
             if saved_demand and not saved_demand.get("district"):
                 markup = InlineKeyboardMarkup(inline_keyboard=[
-                    [_ocr_webapp_button("orderlist", "Открыть историю и уточнить район")],
+                    [_ocr_webapp_button("orderlist_missing_pickup", "Найти заказ без района")],
                 ])
             await message.edit_text("Заказ сохранён в MOVENTA." + info + " Расходы пока неизвестны; уточни их в финансах.",
                                     reply_markup=markup)
@@ -586,6 +586,7 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
                 "Похожий заказ уже есть. Открой историю MOVENTA и уточни район в этой записи.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [_ocr_webapp_button("orderlist", "Открыть историю заказов")],
+                    [_ocr_webapp_button("orderlist_missing_pickup", "Курьерские заказы без района")],
                 ]),
             )
         else:
