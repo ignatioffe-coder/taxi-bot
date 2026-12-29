@@ -60,12 +60,14 @@ def create_subscription_payment(
     user_id: int,
     return_url: str,
     idempotence_key: str,
-    plan_id: str = "legacy",
+    plan_id: str = subscriptions.PAID_PLAN,
     *, amount_kopeks: int | None = None,
 ) -> dict:
+    if plan_id != subscriptions.PAID_PLAN:
+        raise ValueError("Retired or unsupported subscription plan")
     base = subscriptions.checkout_amount_kopeks(plan_id)
     amount = base if amount_kopeks is None else amount_kopeks
-    if base <= 0 or type(amount) is not int or amount <= 0:
+    if type(amount) is not int or not 0 < amount <= base:
         raise ValueError("A paid subscription plan is required")
     return _request(
         "POST",

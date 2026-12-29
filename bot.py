@@ -101,7 +101,7 @@ async def cmd_help(message: types.Message):
         "Все функции MOVENTA находятся в Mini App. "
         "Открой его кнопкой под этим сообщением.\n\n"
         "Free — бесплатно. Расчёт заказа и дневник смен доступны сразу. "
-        f"Premium — {subscriptions.plan_price('premium')} ₽, Pro — {subscriptions.plan_price('pro')} ₽ за 30 дней. "
+        f"Premium — {subscriptions.plan_price('premium')} ₽ за 30 дней. Карта, прогноз до 120 минут, аналитика и уведомления. "
         + (
             "Автопродление через ЮKassa включено. "
             if config.YOOKASSA_RECURRING_ENABLED

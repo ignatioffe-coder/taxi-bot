@@ -622,7 +622,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         help_text = message.answer.await_args_list[1].args[0]
         self.assertIn("Free", help_text)
         self.assertIn("299 ₽", help_text)
-        self.assertIn("499 ₽", help_text)
+        self.assertNotIn("499 ₽", help_text)
         self.assertNotIn("500 ₽", help_text)
         message.chat.type = "group"
         with patch.object(bot.database, "add_user") as register:
@@ -2334,7 +2334,8 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                              [(uid, district, 4 - idx * 0.2, timestamp)
                               for idx, district in enumerate(districts) for uid in (10, 11, 12)])
             conn.commit()
-        for plan, expected in (("premium", {"30", "60"}), ("pro", {"30", "60", "120"})):
+        for plan in ("premium", "pro", "legacy"):
+            expected = {"30", "60", "120"}
             with closing(sqlite3.connect(self.db_path)) as conn:
                 conn.execute("UPDATE user_subscriptions SET plan_id=? WHERE user_id=?", (plan,123456))
                 conn.commit()
@@ -3234,14 +3235,14 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         recorded = database.record_partner_accrual(
             payment["payment_ref"],
             "provider-payment-1",
-            50000,
+            payment["amount_kopeks"],
             "initial",
         )
         self.assertTrue(recorded)
         self.assertTrue(database.record_partner_accrual(
             payment["payment_ref"],
             "provider-payment-1",
-            50000,
+            payment["amount_kopeks"],
             "initial",
         ))
         dashboard = database.get_partner_dashboard(ambassador_id)
@@ -3412,11 +3413,11 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(database.record_partner_accrual(
             payment["payment_ref"],
             "provider-snapshot-payment",
-            42500,
+            25415,
             "initial",
         ))
         attribution = database.get_partner_dashboard(ambassador_id)["attributions"][0]
-        self.assertEqual(attribution["discount_amount_kopeks"], 7500)
+        self.assertEqual(attribution["discount_amount_kopeks"], 4485)
         self.assertEqual(attribution["status"], "waiting_confirmation")
         with closing(sqlite3.connect(self.db_path)) as conn:
             owner_id = conn.execute(
@@ -3467,7 +3468,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(database.record_partner_accrual(
             payment["payment_ref"],
             "provider-payment-no-rule",
-            50000,
+            payment["amount_kopeks"],
             "initial",
         ))
 
@@ -4381,43 +4382,172 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(database.get_subscription_access(123456)["status"], "free")
 
-    async def test_active_subscription_cannot_switch_plans_before_expiry(self):
+    def seed_pro_invoice(self, provider_id, amount=49900, promo="", partner=None):
+        """Synthetic snapshot as stored before the one-plan rollout."""
+        import database
+        database.save_yookassa_terms(123456)
+        now = int(time.time())
+        ref = "ref-" + provider_id
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO yookassa_payments (payment_ref,user_id,kind,idempotence_key,"
+                "provider_payment_id,period_start,plan_id,confirmation_url,amount_kopeks,"
+                "list_price_kopeks,promo_code,promo_ambassador_user_id,promo_discount_percent,"
+                "created_at,updated_at) VALUES (?,123456,'initial',?,?,?,'pro',?,?,?,?,?,?,?,?)",
+                (ref, "key-" + ref, provider_id, now, "https://example.invalid/old", amount,
+                 49900 if amount is not None else None, promo, partner, 15 if promo else None, now, now))
+        return database.get_yookassa_payment(ref)
+
+    async def test_retired_plan_rejected_before_provider_or_terms(self):
+        import database
+        import yookassa
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers, plan_id="premium")
-        with patch("yookassa.is_configured", return_value=True), patch(
-            "yookassa.create_subscription_payment"
-        ) as create_payment:
-            response = await self.client.post(
-                "/api/subscription/payment",
-                headers=headers,
-                json={"accept_terms": True, "plan_id": "pro"},
-            )
+        with patch("yookassa.is_configured", return_value=True), patch("yookassa._request") as send:
+            for plan in ("pro", "legacy"):
+                for path in ("payment", "promo-preview"):
+                    response = await self.client.post("/api/subscription/" + path, headers=headers,
+                        json={"accept_terms": True, "plan_id": plan, "expected_amount_kopeks": 49900})
+                    self.assertEqual(response.status, 409)
+                    self.assertIn("Premium", await response.text())
+                with self.assertRaises(ValueError):
+                    database.start_yookassa_payment(123456, plan_id=plan)
+                with self.assertRaises(ValueError):
+                    yookassa.create_subscription_payment("ref", 123456, "url", "key", plan)
+            send.assert_not_called()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            self.assertIsNone(conn.execute("SELECT terms_accepted_at FROM user_subscriptions WHERE user_id=123456").fetchone()[0])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM yookassa_payments").fetchone()[0], 0)
 
-        self.assertEqual(response.status, 409)
-        self.assertIn("current plan", (await response.text()).lower())
-        create_payment.assert_not_called()
-
-    async def test_active_legacy_subscription_can_extend_legacy_plan(self):
+    async def test_single_catalog_and_old_access_without_rewriting_subscription(self):
+        import database
         headers = {"X-Telegram-Init-Data": self.init_data}
-        await self.complete_onboarding(headers, plan_id="legacy")
-        with patch("yookassa.is_configured", return_value=True), patch(
-            "yookassa.create_subscription_payment",
-            return_value={
-                "id": "yk-legacy-payment",
-                "status": "pending",
-                "confirmation": {
-                    "confirmation_url": "https://yookassa.example/legacy",
-                },
-            },
-        ) as create_payment:
-            response = await self.client.post(
-                "/api/subscription/payment",
-                headers=headers,
-                json={"accept_terms": True, "plan_id": "legacy"},
-            )
+        await self.complete_onboarding(headers)
+        until = int(time.time()) + 6000
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            for raw in ("legacy", "pro", "premium"):
+                conn.execute("UPDATE user_subscriptions SET plan_id=?, paid_until=? WHERE user_id=123456", (raw, until))
+                conn.commit()
+                database.init_db()
+                response = await self.client.get("/api/profile", headers=headers)
+                sub = (await response.json())["subscription"]
+                self.assertEqual([(p["id"], p["price_rub"]) for p in sub["plans"]], [("free", 0), ("premium", 299)])
+                self.assertEqual((sub["plan_id"], sub["status"], sub["paid_until"]), ("premium", "paid", until))
+                self.assertTrue({"long_forecast", "advanced_analytics", "notifications"} <= set(sub["features"]))
+                self.assertEqual(conn.execute("SELECT plan_id, paid_until FROM user_subscriptions WHERE user_id=123456").fetchone(), (raw, until))
+                self.assertEqual(database.get_subscription_access(123456, now=until)["plan_id"], "free")
 
-        self.assertEqual(response.status, 200)
-        self.assertEqual(create_payment.call_args.args[4], "legacy")
+    async def test_pre_rollout_pro_invoice_migration_and_exact_webhook(self):
+        import database
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        snapshot = self.seed_pro_invoice("old-pro", amount=None)
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("ALTER TABLE yookassa_payments DROP COLUMN had_paid_period")
+        database.init_db()
+        database.init_db()
+        self.assertEqual(database.get_yookassa_payment(snapshot["payment_ref"]), snapshot)
+        self.assertEqual(subscriptions.payment_amount_kopeks(snapshot), 49900)
+        self.assertEqual(subscriptions.payment_amount_kopeks({"plan_id": "legacy"}), 50000)
+        pay = {"id": "old-pro", "status": "succeeded", "paid": True,
+               "metadata": {"user_id": "123456", "plan_id": "pro", "purpose": "subscription",
+                            "payment_ref": snapshot["payment_ref"]},
+               "amount": {"currency": "RUB", "value": "299.00"}}
+        notice = {"event": "payment.succeeded", "object": {"id": pay["id"]}}
+        with patch("yookassa.is_configured", return_value=True), patch("yookassa.get_payment", return_value=pay):
+            async def notify():
+                return (await self.client.post("/api/yookassa/webhook", json=notice)).status
+
+            self.assertEqual(await notify(), 502)
+            self.assertEqual(database.get_subscription_access(123456)["status"], "free")
+            pay["amount"]["value"] = "499.00"
+            self.assertEqual(await notify(), 200)
+            sub = database.get_subscription_access(123456)
+            self.assertEqual((sub["status"], sub["plan_id"]), ("paid", "premium"))
+            self.assertEqual(await notify(), 200)
+            self.assertEqual(database.get_subscription_access(123456)["paid_until"], sub["paid_until"])
+            self.assertEqual(database.get_yookassa_payment(snapshot["payment_ref"])["plan_id"], "pro")
+            # A refund notice is not evidence of a successful charge.
+            refund = await self.client.post("/api/yookassa/webhook", json={
+                "event": "refund.succeeded", "object": {"id": "synthetic-refund", "payment_id": pay["id"]}})
+            self.assertEqual(refund.status, 200)
+            self.assertEqual(database.get_subscription_access(123456)["paid_until"], sub["paid_until"])
+
+    async def test_pro_promo_then_premium_extension_one_partner_reward(self):
+        import database
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers)
+        partner, admin = 99119, config.ADMIN_IDS[0]
+        database.assign_ambassador(partner, admin)
+        database.create_partner_promo_code(partner, "ONCE15", 15, admin)
+        database.save_partner_reward_rule(None, partner, "Москва", "subscription_30",
+                                          15, 25000, True, False, None, None, True, admin)
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO driver_profiles(user_id,work_type,city,updated_at) "
+                         "VALUES(123456,'taxi','Москва','2026-12-29')")
+        old = self.seed_pro_invoice("pro15", 42415, "ONCE15", partner)
+        provider = {"id": "pro15", "status": "succeeded", "paid": True,
+                    "amount": {"currency": "RUB", "value": "424.15"},
+                    "metadata": {"user_id": "123456", "payment_ref": old["payment_ref"],
+                                 "purpose": "subscription", "plan_id": "pro"}}
+
+        async def notify_twice():
+            for _ in range(2):
+                response = await self.client.post("/api/yookassa/webhook", json={
+                    "event": "payment.succeeded", "object": {"id": provider["id"]}})
+                self.assertEqual(response.status, 200)
+
+        def send(method, path, *, payload=None, idempotence_key=None):
+            if method == "POST":
+                self.assertEqual(payload["metadata"]["plan_id"], "premium")
+                self.assertEqual(payload["amount"], {"value": "254.15", "currency": "RUB"})
+                provider.update(id="new15", status="pending", paid=False, metadata=payload["metadata"],
+                                amount=payload["amount"], confirmation={"confirmation_url": "https://example.invalid/new"})
+            return provider
+
+        with patch("yookassa.is_configured", return_value=True), patch("yookassa._request", side_effect=send):
+            await notify_twice()
+            expiry = database.get_subscription_access(123456)["paid_until"]
+            first = database.get_yookassa_payment(old["payment_ref"])
+            new = await self.client.post("/api/subscription/payment", headers=headers,
+                json={"accept_terms": True, "promo_code": "once15", "expected_amount_kopeks": 25415})
+            self.assertEqual(new.status, 200)
+            ref = (await new.json())["payment_ref"]
+            self.assertEqual(database.get_yookassa_payment(ref)["period_start"], expiry)
+            provider.update(status="succeeded", paid=True)
+            await notify_twice()
+            self.assertEqual(database.get_subscription_access(123456)["paid_until"],
+                             expiry + subscriptions.SUBSCRIPTION_PERIOD_SECONDS)
+            self.assertEqual(database.get_yookassa_payment(old["payment_ref"]), first)
+            self.assertEqual(database.get_yookassa_payment(ref)["had_paid_period"], 1)
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                self.assertEqual(conn.execute("SELECT payment_ref, discount_amount_kopeks, reward_kopeks "
+                                              "FROM partner_attributions").fetchall(),
+                                 [(old["payment_ref"], 7485, 25000)])
+
+    async def test_prior_paid_period_without_yookassa_history_is_not_acquisition(self):
+        import database
+        admin = config.ADMIN_IDS[0]
+        database.assign_ambassador(99120, admin)
+        database.create_partner_promo_code(99120, "AGAIN", 15, admin)
+        for uid, raw in enumerate(("legacy", "pro", "premium", "stars"), 99400):
+            database.get_subscription_access(uid)
+            database.save_yookassa_terms(uid)
+            end = int(time.time()) + 1800
+            with closing(sqlite3.connect(self.db_path)) as conn, conn:
+                if raw == "stars":
+                    conn.execute("INSERT INTO telegram_star_payments VALUES ('star',?,'','XTR',1,1,1)", (uid,))
+                else:
+                    conn.execute("UPDATE user_subscriptions SET plan_id=?, paid_until=? WHERE user_id=?", (raw,end,uid))
+            pending = database.start_yookassa_payment(uid, promo_code="AGAIN")
+            ref = pending["payment_ref"]
+            self.assertEqual((pending["plan_id"], pending["amount_kopeks"]), ("premium", 25415))
+            pay = {"id": "again-" + raw, "status": "succeeded", "paid": True,
+                   "metadata": {"user_id": str(uid), "plan_id": "premium", "purpose": "subscription", "payment_ref": ref},
+                   "amount": {"currency": "RUB", "value": "254.15"}}
+            for _ in range(2):
+                self.assertTrue(database.record_yookassa_payment(ref, pay))
+            self.assertEqual(database.get_partner_dashboard(99120)["attributions"], [])
 
     async def test_yookassa_replaces_expired_confirmation_link(self):
         import database
@@ -4447,7 +4577,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             first_response = await self.client.post(
                 "/api/subscription/payment",
                 headers=headers,
-                json={"accept_terms": True, "plan_id": "pro"},
+                json={"accept_terms": True, "plan_id": "premium"},
             )
             first_payment = await first_response.json()
 
@@ -4456,19 +4586,19 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 return_value={
                     "id": "yk-expired-1",
                     "status": "canceled",
-                    "amount": {"value": "499.00", "currency": "RUB"},
+                    "amount": {"value": "299.00", "currency": "RUB"},
                     "metadata": {
                         "payment_ref": first_payment["payment_ref"],
                         "user_id": "123456",
                         "purpose": "subscription",
-                        "plan_id": "pro",
+                        "plan_id": "premium",
                     },
                 },
             ):
                 second_response = await self.client.post(
                     "/api/subscription/payment",
                     headers=headers,
-                    json={"accept_terms": True, "plan_id": "pro"},
+                    json={"accept_terms": True, "plan_id": "premium"},
                 )
 
         self.assertEqual(second_response.status, 200)
@@ -4483,10 +4613,10 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             "canceled",
         )
         self.assertEqual(create_payment.call_count, 2)
-        self.assertEqual(create_payment.call_args.args[4], "pro")
+        self.assertEqual(create_payment.call_args.args[4], "premium")
         self.assertEqual(
             database.get_yookassa_payment(replacement["payment_ref"])["plan_id"],
-            "pro",
+            "premium",
         )
 
     async def test_yookassa_replaces_canceled_payment_when_switching_plans(self):
@@ -4495,13 +4625,6 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         headers = {"X-Telegram-Init-Data": self.init_data}
         await self.complete_onboarding(headers)
         provider_payments = [
-            {
-                "id": "yk-old-pro",
-                "status": "pending",
-                "confirmation": {
-                    "confirmation_url": "https://yookassa.example/old-pro",
-                },
-            },
             {
                 "id": "yk-new-premium",
                 "status": "pending",
@@ -4526,12 +4649,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 },
             },
         ) as get_payment:
-            first_response = await self.client.post(
-                "/api/subscription/payment",
-                headers=headers,
-                json={"accept_terms": True, "plan_id": "pro"},
-            )
-            first_payment = await first_response.json()
+            first_payment = self.seed_pro_invoice("yk-old-pro")
             get_payment.return_value["metadata"]["payment_ref"] = (
                 first_payment["payment_ref"]
             )
@@ -4548,7 +4666,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             replacement["confirmation_url"],
             "https://yookassa.example/new-premium",
         )
-        self.assertEqual(create_payment.call_count, 2)
+        self.assertEqual(create_payment.call_count, 1)
         self.assertEqual(create_payment.call_args.args[4], "premium")
         self.assertEqual(
             database.get_yookassa_payment(first_payment["payment_ref"])["status"],
@@ -4574,12 +4692,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 },
             },
         ) as create_payment:
-            first_response = await self.client.post(
-                "/api/subscription/payment",
-                headers=headers,
-                json={"accept_terms": True, "plan_id": "pro"},
-            )
-            first_payment = await first_response.json()
+            first_payment = self.seed_pro_invoice("yk-active-pro")
             with patch(
                 "yookassa.get_payment",
                 return_value={
@@ -4601,7 +4714,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 )
 
         self.assertEqual(response.status, 409)
-        self.assertEqual(create_payment.call_count, 1)
+        self.assertEqual(create_payment.call_count, 0)
         self.assertEqual(
             database.get_yookassa_payment(first_payment["payment_ref"])["status"],
             "pending",
@@ -4785,7 +4898,8 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         preview = "/api/subscription/promo-preview"
         webhook = "/api/yookassa/webhook"
         for user_id, plan, kopeks, rubles, discount in (
-            (867521, "premium", 25415, "254.15", 4485), (867522, "pro", 42415, "424.15", 7485),
+            (867521, "premium", 25415, "254.15", 4485),
+            (867522, "premium", 25415, "254.15", 4485),
         ):
             headers = {"X-Telegram-Init-Data": signed_init_data(
                 {"id": user_id}, config.BOT_TOKEN, int(time.time())
@@ -4798,6 +4912,11 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                     "ON CONFLICT(user_id, work_type) DO UPDATE SET city = excluded.city",
                     (user_id,),
                 )
+            # A second synthetic acquisition uses the same price and a different rule.
+            reward = 25000 if user_id == 867522 else 7000
+            if user_id == 867522:
+                database.save_partner_reward_rule(None, partner, "Москва", "subscription_30",
+                                                  15, reward, True, False, None, None, True, admin)
             quote = await self.client.post(preview, headers=headers, json={"plan_id": plan, "promo_code": " тест15 "})
             self.assertEqual((await quote.json())["amount_kopeks"], kopeks)
             zero = await self.client.post(preview, headers=headers, json={"plan_id": plan, "promo_code": "НОЛЬ"})
@@ -4873,7 +4992,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(conn.execute(
                         "SELECT discount_amount_kopeks, reward_kopeks FROM partner_attributions WHERE payment_ref = ?",
                         (payment_ref,),
-                    ).fetchall(), [(discount, 7000)])
+                    ).fetchall(), [(discount, reward)])
                 report = await self.client.get("/api/partner/dashboard", headers=partner_headers)
                 self.assertEqual(report.status, 200)
                 attribution = next(
@@ -4881,7 +5000,9 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(attribution["discount_amount_kopeks"], discount)
                 self.assertEqual(attribution["discount_verified"], 1)
-                self.assertEqual(attribution["reward_kopeks"], 7000)
+                self.assertEqual(attribution["reward_kopeks"], reward)
+                if reward == 25000:
+                    self.assertEqual(snapshot["amount_kopeks"] - reward, 415)
 
     async def test_partner_report_keeps_history_and_marks_missing_discount_unknown(self):
         import database
@@ -5046,7 +5167,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
     def test_yookassa_payment_amount_matches_selected_plan(self):
         import yookassa
 
-        for plan_id, amount in (("premium", "299.00"), ("pro", "499.00")):
+        for plan_id, amount in (("premium", "299.00"),):
             with self.subTest(plan_id=plan_id):
                 with patch("yookassa._request", return_value={}) as request:
                     yookassa.create_subscription_payment(
@@ -5160,10 +5281,10 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         await self.complete_onboarding(headers)
         provider_payments = [
             {
-                "id": "yk-canceled-pro",
+                "id": "yk-canceled-one",
                 "status": "pending",
                 "confirmation": {
-                    "confirmation_url": "https://yookassa.example/pro",
+                    "confirmation_url": "https://yookassa.example/one",
                 },
             },
             {
@@ -5181,18 +5302,18 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.post(
                 "/api/subscription/payment",
                 headers=headers,
-                json={"accept_terms": True, "plan_id": "pro"},
+                json={"accept_terms": True, "plan_id": "premium"},
             )
             canceled_ref = (await response.json())["payment_ref"]
             canceled_payment = {
-                "id": "yk-canceled-pro",
+                "id": "yk-canceled-one",
                 "status": "canceled",
-                "amount": {"value": "499.00", "currency": "RUB"},
+                "amount": {"value": "299.00", "currency": "RUB"},
                 "metadata": {
                     "payment_ref": canceled_ref,
                     "user_id": "123456",
                     "purpose": "subscription",
-                    "plan_id": "pro",
+                    "plan_id": "premium",
                 },
             }
             with patch("yookassa.get_payment", return_value=canceled_payment):
@@ -5200,7 +5321,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                     "/api/yookassa/webhook",
                     json={
                         "event": "payment.canceled",
-                        "object": {"id": "yk-canceled-pro"},
+                        "object": {"id": "yk-canceled-one"},
                     },
                 )
 
@@ -5313,6 +5434,8 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(database.get_due_yookassa_subscriptions(now=now), [])
         with patch("config.YOOKASSA_RECURRING_ENABLED", True):
+            sub = database.get_subscription_access(123456, now=now)
+            self.assertEqual((sub["plan_id"], sub["price_rub"], sub["renewal_price_rub"]), ("premium", 299, 500))
             due = database.get_due_yookassa_subscriptions(now=now + 120)
             self.assertEqual([item["user_id"] for item in due], [123456])
             payment = database.start_yookassa_payment(
@@ -5368,7 +5491,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         html = await response.text()
         self.assertIn("MOVENTA", html)
         self.assertIn("299 ₽", html)
-        self.assertIn("499 ₽", html)
+        self.assertNotIn("499 ₽", html)
         self.assertIn('name="city_events"></label>', html)
         self.assertIn("ЮKassa", html)
         self.assertIn("продление вручную", html)

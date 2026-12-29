@@ -5,7 +5,9 @@ import config
 TRIAL_DAYS = 7
 TRIAL_SECONDS = TRIAL_DAYS * 24 * 60 * 60
 SUBSCRIPTION_PERIOD_SECONDS = 30 * 24 * 60 * 60
-LEGACY_MONTHLY_PRICE_RUB = 500
+PAID_PLAN = "premium"
+# Retired IDs are only for stored invoices and existing recurring mandates.
+RETIRED_PRICES = {"pro": 499, "legacy": 500}
 
 PLANS = {
     "free": {
@@ -18,40 +20,9 @@ PLANS = {
             "progress",
         ),
     },
-    "premium": {
+    PAID_PLAN: {
         "name": "Premium",
         "price_rub": 299,
-        "features": (
-            "profile",
-            "diary",
-            "basic_stats",
-            "progress",
-            "map",
-            "forecast",
-            "observations",
-            "weather",
-        ),
-    },
-    "pro": {
-        "name": "Pro",
-        "price_rub": 499,
-        "features": (
-            "profile",
-            "diary",
-            "basic_stats",
-            "progress",
-            "map",
-            "forecast",
-            "observations",
-            "weather",
-            "long_forecast",
-            "advanced_analytics",
-            "notifications",
-        ),
-    },
-    "legacy": {
-        "name": "Pro",
-        "price_rub": LEGACY_MONTHLY_PRICE_RUB,
         "features": (
             "profile",
             "diary",
@@ -69,8 +40,15 @@ PLANS = {
 }
 
 
+def access_plan(plan_id: str) -> str:
+    """Map historic entitlements without modifying stored subscription rows."""
+    return PAID_PLAN if plan_id in RETIRED_PRICES else plan_id
+
+
 def plan_price(plan_id: str) -> int:
-    """Return a plan's monthly price or reject an unsupported plan."""
+    """Price of a current plan or an existing historical agreement."""
+    if plan_id in RETIRED_PRICES:
+        return RETIRED_PRICES[plan_id]
     plan = PLANS.get(plan_id)
     if not plan:
         raise ValueError("Unsupported subscription plan")
@@ -94,7 +72,7 @@ def format_payment_amount(amount_kopeks: int) -> str:
 
 def plan_features(plan_id: str) -> tuple[str, ...]:
     """Return server-enforced features for a plan."""
-    plan = PLANS.get(plan_id)
+    plan = PLANS.get(access_plan(plan_id))
     if not plan:
         raise ValueError("Unsupported subscription plan")
     return plan["features"]
@@ -114,8 +92,7 @@ _RENEWAL_TERMS = (
 TERMS_TEXT_RU = (
     "Условия MOVENTA\n\n"
     + "• Тариф Free предоставляется бесплатно. Тариф Premium стоит "
-    f"{PLANS['premium']['price_rub']} ₽ за 30 дней, Pro — "
-    f"{PLANS['pro']['price_rub']} ₽ за 30 дней.\n"
+    f"{plan_price(PAID_PLAN)} ₽ за 30 дней.\n"
     + _RENEWAL_TERMS
     + "• Оплаченный период начинается после текущего оплаченного периода, "
     "если он ещё действует, иначе сразу после оплаты.\n"

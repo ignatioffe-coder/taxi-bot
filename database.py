@@ -1160,6 +1160,7 @@ def init_db():
             amount_kopeks INTEGER CHECK (amount_kopeks > 0),
             list_price_kopeks INTEGER CHECK (list_price_kopeks > 0),
             applied_at INTEGER,
+            had_paid_period INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         )
@@ -1169,6 +1170,9 @@ def init_db():
             "PRAGMA table_info(yookassa_payments)"
         ).fetchall()
     }
+    if "had_paid_period" not in payment_columns:
+        # NULL = no snapshot for previously applied payments.
+        cursor.execute("ALTER TABLE yookassa_payments ADD COLUMN had_paid_period INTEGER")
     if "applied_at" not in payment_columns:
         cursor.execute(
             "ALTER TABLE yookassa_payments ADD COLUMN applied_at INTEGER"
@@ -1955,12 +1959,14 @@ def record_partner_accrual(
             prior_paid = conn.execute(
                 """
                 SELECT 1 FROM yookassa_payments
-                WHERE user_id = ? AND kind = 'initial'
-                  AND status = 'succeeded' AND payment_ref <> ?
+                WHERE user_id = ? AND status = 'succeeded' AND payment_ref <> ?
+                UNION ALL
+                SELECT 1 FROM telegram_star_payments WHERE user_id = ?
+                LIMIT 1
                 """,
-                (payment["user_id"], payment_ref),
+                (payment["user_id"], payment_ref, payment["user_id"]),
             ).fetchone()
-            if prior_paid:
+            if payment["had_paid_period"] or prior_paid:
                 conn.commit()
                 return False
         city = ""
@@ -3377,10 +3383,10 @@ def get_subscription_access(user_id: int, now: int | None = None) -> Dict:
         return {
             "status": "admin",
             "active": True,
-            "plan_id": "pro",
-            "plan_name": subscriptions.PLANS["pro"]["name"],
-            "price_rub": subscriptions.PLANS["pro"]["price_rub"],
-            "features": list(subscriptions.plan_features("pro")),
+            "plan_id": subscriptions.PAID_PLAN,
+            "plan_name": subscriptions.PLANS[subscriptions.PAID_PLAN]["name"],
+            "price_rub": subscriptions.plan_price(subscriptions.PAID_PLAN),
+            "features": list(subscriptions.plan_features(subscriptions.PAID_PLAN)),
             "trial_started_at": 0,
             "trial_expires_at": 0,
             "paid_until": 0,
@@ -3414,7 +3420,7 @@ def get_subscription_access(user_id: int, now: int | None = None) -> Dict:
     plan_id = row["plan_id"]
     if current_time < paid_until:
         status = "paid"
-        active_plan_id = plan_id
+        active_plan_id = subscriptions.access_plan(plan_id)
     else:
         status = "free"
         active_plan_id = "free"
@@ -3428,6 +3434,11 @@ def get_subscription_access(user_id: int, now: int | None = None) -> Dict:
         "plan_id": active_plan_id,
         "plan_name": subscriptions.PLANS[active_plan_id]["name"],
         "price_rub": subscriptions.plan_price(active_plan_id),
+        "renewal_price_rub": (
+            subscriptions.plan_price(plan_id)
+            if status == "paid" and config.YOOKASSA_RECURRING_ENABLED and row["auto_renew"]
+            else None
+        ),
         "features": list(subscriptions.plan_features(active_plan_id)),
         "trial_started_at": row["trial_started_at"],
         "trial_expires_at": trial_expires_at,
@@ -3456,7 +3467,7 @@ def start_yookassa_payment(
         raise ValueError("Unsupported payment type")
     if not isinstance(promo_code, str) or len(promo_code) > 40:
         raise ValueError("Invalid promo code")
-    if plan_id is not None and plan_id not in {"premium", "pro", "legacy"}:
+    if kind == "initial" and plan_id is not None and plan_id != subscriptions.PAID_PLAN:
         raise ValueError("Choose a paid subscription plan")
     normalized_promo_code = promo_code.strip().upper()
 
@@ -3478,7 +3489,7 @@ def start_yookassa_payment(
         paid_until, _, saved_method_id, auto_renew, current_plan_id = subscription
         promo = None
         if kind == "initial":
-            selected_plan_id = plan_id or "legacy"
+            selected_plan_id = subscriptions.PAID_PLAN
             if normalized_promo_code:
                 promo = conn.execute(
                     """
@@ -3532,7 +3543,7 @@ def start_yookassa_payment(
             if paid_until > current_time and auto_renew:
                 conn.rollback()
                 raise ValueError("Subscription is already active with auto-renewal")
-            if paid_until > current_time and selected_plan_id != current_plan_id:
+            if paid_until > current_time and selected_plan_id != subscriptions.access_plan(current_plan_id):
                 conn.rollback()
                 raise ValueError(
                     "An active subscription can only be extended on its current plan"
@@ -3781,10 +3792,11 @@ def record_yookassa_payment(
                 """
                 UPDATE yookassa_payments
                 SET provider_payment_id = ?, status = 'succeeded', applied_at = ?,
-                    updated_at = ?
+                    had_paid_period = ?, updated_at = ?
                 WHERE payment_ref = ?
                 """,
-                (payment["id"], current_time, current_time, payment_ref),
+                (payment["id"], current_time, int(subscription["paid_until"] > 0),
+                 current_time, payment_ref),
             )
         conn.commit()
     record_partner_accrual(
@@ -6873,7 +6885,7 @@ def get_admin_users(
                 row["is_active"] if row["is_active"] is not None else 1
             ),
             "directions": sorted(filter(None, row["directions"].split(","))),
-            "plan_id": row["plan_id"],
+            "plan_id": subscriptions.access_plan(row["plan_id"]),
             "paid_until": int(row["paid_until"] or 0),
             "is_admin": int(row["user_id"]) in admins,
         }

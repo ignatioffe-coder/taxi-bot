@@ -59,7 +59,7 @@
   let coefficientMapRenderVersion = 0;
   let coefficientMapViewportSize = "";
   let currentSubscription = null;
-  let selectedPlanId = "premium";
+  const selectedPlanId = "premium";
   let subscriptionPromoTimer;
   let subscriptionPromoRequest;
   let subscriptionPromoQuote;
@@ -157,26 +157,8 @@
     window.setTimeout(() => toast.classList.remove("visible"), 3000);
   }
 
-  const planDescriptions = {
-    free: "Профиль, дневник смен и базовая статистика",
-    premium: "Карта, прогнозы на 30/60 минут и наблюдения",
-    pro: "Всё из Premium, прогноз на 120 минут, аналитика и уведомления",
-    legacy: "Действующий тариф сохранён на прежних условиях",
-  };
-
-  function getAvailableSubscriptionPlans(access) {
-    const plans = (access.plans || []).filter((plan) =>
-      ["free", "premium", "pro"].includes(plan.id)
-    );
-    if (access.status === "paid" && access.plan_id === "legacy") {
-      plans.push({
-        id: "legacy",
-        name: "Pro — прежние условия",
-        price_rub: access.price_rub,
-        period_days: access.period_days || 30,
-      });
-    }
-    return plans;
+  function premiumOffer(access) {
+    return access.plans?.find(plan => plan.id === selectedPlanId && plan.price_rub === 299);
   }
 
   function hasPlanFeature(feature) {
@@ -190,45 +172,22 @@
   function renderSubscriptionPlans(access) {
     const container = $("subscription-plans");
     container.replaceChildren();
-    const plans = getAvailableSubscriptionPlans(access);
-    if (!plans.length) return;
-    selectedPlanId = ["premium", "pro", "legacy"].includes(access.plan_id)
-      ? access.plan_id
-      : "premium";
-    plans.forEach((plan) => {
-      const card = document.createElement("article");
-      card.className = "subscription-plan";
-      card.dataset.planId = plan.id;
-      const heading = document.createElement("div");
-      heading.className = "subscription-plan-heading";
-      const name = document.createElement("strong");
-      name.textContent = plan.name;
-      const price = document.createElement("span");
-      price.className = "subscription-plan-price";
-      price.textContent = plan.price_rub ? `${plan.price_rub} ₽ / 30 дней` : "0 ₽";
-      heading.append(name, price);
-      const description = document.createElement("p");
-      description.textContent = planDescriptions[plan.id];
-      const action = document.createElement("button");
-      action.className = "subscription-plan-action";
-      action.type = "button";
-      action.dataset.planId = plan.id;
-      action.disabled = plan.id === "free" || access.status === "paid";
-      action.textContent = plan.id === "free"
-        ? (access.plan_id === "free" ? "Текущий тариф" : "Free после периода")
-        : (plan.id === access.plan_id && access.status === "paid"
-          ? "Текущий тариф"
-          : access.status === "paid" ? "После окончания" : "Выбрать");
-      card.append(heading, description, action);
-      container.appendChild(card);
-      if (plan.id !== "free") {
-        action.addEventListener("click", () => {
-          selectedPlanId = plan.id;
-          $("subscription-consent").checked = false;
-          scheduleSubscriptionPromoCheck();
-        });
-      }
-    });
+    const plan = premiumOffer(access);
+    $("subscription-consent").checked = false;
+    if (!plan) {
+      $("subscribe-button").disabled = true;
+      $("subscription-message").textContent = "Обнови MOVENTA, чтобы проверить стоимость подписки.";
+      return;
+    }
+    const card = document.createElement("article");
+    card.className = "subscription-plan selected";
+    card.dataset.planId = plan.id;
+    const heading = document.createElement("strong");
+    heading.textContent = plan.name;
+    const description = document.createElement("p");
+    description.textContent = "Карта, прогноз до 120 минут при наличии данных, наблюдения, погода, расширенная аналитика и уведомления.";
+    card.append(heading, description);
+    container.appendChild(card);
     updateSubscriptionSelection(access);
   }
 
@@ -239,9 +198,11 @@
   }
 
   function updateSubscriptionSelection(access) {
-    const plans = getAvailableSubscriptionPlans(access);
-    const selected = plans.find((plan) => plan.id === selectedPlanId);
-    if (!selected || selected.price_rub <= 0) return;
+    const selected = premiumOffer(access);
+    if (!selected) {
+      $("subscribe-button").disabled = true;
+      return;
+    }
     const promoInput = $("subscription-promo-code");
     const hasPromo = Boolean(promoInput.value.trim());
     promoInput.disabled = subscriptionPaymentSubmitting;
@@ -251,32 +212,24 @@
     const base = orderCurrency.format(selected.price_rub);
     const payable = quote ? orderCurrency.format(quote.amount_kopeks / 100) : base;
     $("subscription-promo-check").hidden = !hasPromo;
-    document.querySelectorAll(".subscription-plan").forEach((card) => {
-      const isSelected = card.dataset.planId === selectedPlanId;
-      const plan = plans.find(({ id }) => id === card.dataset.planId);
-      if (!plan) return;
-      card.classList.toggle("selected", isSelected);
-      card.querySelector(".subscription-plan-price").textContent = plan.price_rub
-        ? `${isSelected ? payable : orderCurrency.format(plan.price_rub)} / 30 дней` : "0 ₽";
-      const action = card.querySelector(".subscription-plan-action");
-      const fixedPlan = plan.id === "free" || access.status === "paid";
-      action.disabled = fixedPlan || subscriptionPaymentSubmitting;
-      action.setAttribute("aria-pressed", String(isSelected));
-      if (!action.disabled) action.textContent = isSelected ? "Выбран" : "Выбрать";
-    });
     const period = selected.period_days || 30;
     const recurringAvailable = Boolean(access.auto_renew_available);
+    const renewing = access.status === "paid" && access.auto_renew;
+    promoInput.closest(".field").hidden = renewing;
+    $("subscription-price-amount").closest(".subscription-price").hidden = renewing;
     $("subscription-price-amount").textContent = payable;
     $("subscription-period-label").textContent =
       access.status === "paid" && access.paid_until
         ? `${period} дней после текущего периода`
         : `${period} дней · ${recurringAvailable ? "автопродление" : "продление вручную"}`;
-    $("subscription-price-note").textContent = hasPromo && !quote
+    const renewalNote = "Автопродление по действующим условиям — "
+      + orderCurrency.format(access.renewal_price_rub ?? access.price_rub) + " за 30 дней.";
+    $("subscription-price-note").textContent = renewing ? renewalNote : hasPromo && !quote
       ? "Показана цена без промокода. Для оплаты дождись подтверждения кода или очисти поле."
       : recurringAvailable
         ? `Первый платёж — ${payable}. Автопродление — ${base} раз в 30 дней. Его можно отключить в профиле.`
         : `Разовая оплата ${payable} через защищённую страницу ЮKassa. Автоматических списаний нет.`;
-    $("subscription-renewal-term").textContent = recurringAvailable
+    $("subscription-renewal-term").textContent = renewing ? renewalNote : recurringAvailable
       ? `${selected.name} стоит ${base} за 30 дней. Подтверждая оплату, я соглашаюсь сохранить способ оплаты и разрешить списания этой суммы раз в 30 дней.`
       : `${selected.name} стоит ${payable} за 30 дней. Оплата разовая. Новый период оформляется вручную.`;
     $("subscription-cancel-term").hidden = !recurringAvailable;
@@ -298,7 +251,7 @@
   function showSubscriptionScreen(subscription = currentSubscription) {
     const access = subscription || {};
     $("subscription-title").textContent =
-      access.status === "paid" ? "Тариф активен" : "Выбери тариф MOVENTA";
+      access.status === "paid" ? "Тариф активен" : "Все возможности";
     $("subscription-status").textContent =
       access.status === "paid" && access.paid_until
         ? `${access.plan_name} активен до ${new Date(access.paid_until * 1000).toLocaleDateString("ru-RU")}.`
@@ -317,7 +270,7 @@
     $("profile-tier").textContent = access?.plan_name || "—";
     if (!access) {
       badge.textContent = "Недоступно";
-      info.textContent = "Выбери Free, Premium или Pro.";
+      info.textContent = "Доступны Free и Premium.";
       return;
     }
 
@@ -330,15 +283,15 @@
       badge.textContent = access.plan_name || "Активна";
       badge.className = "subscription-badge";
       info.textContent = access.auto_renew
-        ? `Доступ до ${endDate(access.paid_until)}. Автопродление — ${access.price_rub} ₽ за 30 дней.`
+        ? `Доступ до ${endDate(access.paid_until)}. Автопродление — ${access.renewal_price_rub ?? access.price_rub} ₽ за 30 дней.`
         : `Доступ до ${endDate(access.paid_until)}. Продление — вручную.`;
       $("profile-subscription-button-label").textContent =
-        access.auto_renew ? "Управлять тарифом" : "Сменить тариф";
+        access.auto_renew ? "Управлять тарифом" : "Продлить подписку";
     } else {
       badge.textContent = "Free";
       badge.className = "subscription-badge trial";
       info.textContent = "Бесплатно: профиль, дневник смен и базовая статистика.";
-      $("profile-subscription-button-label").textContent = "Смотреть тарифы";
+      $("profile-subscription-button-label").textContent = "Открыть Premium";
     }
   }
 
@@ -360,7 +313,7 @@
       "Subscription is already active with auto-renewal":
         "Автопродление уже включено. Управляй подпиской в профиле.",
       "A pending payment already exists for another plan":
-        "Уже создан неоплаченный счёт на другой тариф. Заверши его или дождись истечения, затем повтори попытку.",
+        "Предыдущий счёт выставлен по старой цене. Для оплаты Premium за 299 ₽ дождись окончания срока счёта или обратись в /paysupport.",
       "A previous payment requires support verification":
         "Статус прежнего счёта требует проверки. Обратись в /paysupport перед повторной оплатой.",
       "A pending payment already exists for another amount":
@@ -1193,8 +1146,8 @@
     const planNames = {
       free: "Free",
       premium: "Premium",
-      pro: "Pro",
-      legacy: "Legacy",
+      pro: "Premium",
+      legacy: "Premium",
     };
     users.forEach((user) => {
       const row = document.createElement("div");
@@ -1969,7 +1922,7 @@
     const roleLabel = workType === "courier" ? "Курьер" : "Таксист";
     $("role-label").textContent = roleLabel;
     const mapLink = $("view-overview").querySelector('.overview-quick[data-open-view="districts"] small');
-    mapLink.textContent = hasPlanFeature("map") ? "Районы Москвы" : "Premium и Pro";
+    mapLink.textContent = hasPlanFeature("map") ? "Районы Москвы" : "Premium";
     $("profile-role-copy").textContent = `${roleLabel} · Telegram`;
     const roleIcon = document.querySelector(`[data-work-type="${workType}"] .icon`);
     $("role-control").querySelector(".icon").replaceWith(roleIcon.cloneNode(true));
@@ -2877,7 +2830,7 @@
       $("forecast-eyebrow").textContent = "РАСШИРЕННЫЙ ПРОГНОЗ";
       $("forecast-title").textContent = "Спрос по районам";
       $("forecast-note").textContent =
-        "Базовая статистика доступна бесплатно. Прогноз, карта и наблюдения входят в Premium и Pro.";
+        "Базовая статистика доступна бесплатно. Прогноз, карта и наблюдения входят в Premium.";
       $("open-all-districts").hidden = true;
       $("after-delivery").hidden = true;
       $("pickup-delay-panel").hidden = true;
@@ -2888,11 +2841,11 @@
       title.textContent = "Узнавай, где выше спрос";
       const description = document.createElement("p");
       description.textContent =
-        "Открой тариф Premium или Pro, чтобы смотреть прогноз и коэффициенты по районам.";
+        "Открой тариф Premium, чтобы смотреть прогноз и коэффициенты по районам.";
       const action = document.createElement("button");
       action.className = "primary-button";
       action.type = "button";
-      action.textContent = "Смотреть тарифы";
+      action.textContent = "Открыть Premium";
       action.addEventListener("click", () => showSubscriptionScreen(currentSubscription));
       card.append(title, description, action);
       container.appendChild(card);
@@ -3087,7 +3040,7 @@
     if (!title || !copy || !income || !confidence) return;
     if (!forecast && !hasPlanFeature("map")) {
       title.textContent = "Сравнение районов";
-      copy.textContent = "Карта и прогноз доступны в Premium и Pro. Для плана смены и учёта заказов подписка не нужна.";
+      copy.textContent = "Карта и прогноз доступны в Premium. Для плана смены и учёта заказов подписка не нужна.";
       income.textContent = "";
       confidence.textContent = "";
       if (badge) badge.textContent = "PREMIUM";
@@ -5076,7 +5029,8 @@
   async function startSubscriptionPayment(button) {
     const code = $("subscription-promo-code").value.trim();
     const quote = currentPromoQuote();
-    if (button.disabled || (code && !quote)) return;
+    const offer = premiumOffer(currentSubscription || {});
+    if (!offer || button.disabled || (code && !quote)) return;
     subscriptionPaymentSubmitting = true;
     updateSubscriptionSelection(currentSubscription || {});
     const controller = new AbortController();
@@ -5092,7 +5046,7 @@
           accept_terms: $("subscription-consent").checked,
           plan_id: selectedPlanId,
           promo_code: quote?.code || "",
-          ...(quote && { expected_amount_kopeks: quote.amount_kopeks }),
+          expected_amount_kopeks: quote?.amount_kopeks ?? offer.price_rub * 100,
         }),
         signal: controller.signal,
       })).json();

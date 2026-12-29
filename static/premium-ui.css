@@ -425,3 +425,18 @@ html { background: #080b10; }
 
 #profile-form .form-row:not(:has(.field:not([hidden]))) { display:none; }
 #profile-form .form-row:has(.field[hidden]) > .field:not([hidden]) { grid-column:1/-1; flex:1; }
+
+#subscription-plans .subscription-plan { grid-template-columns:1fr; gap:6px; }
+#subscription-plans strong { font-size:17px; color:#ffbd88; }
+#subscription-plans p { font-size:13px; line-height:1.42; color:#f0e4db; }
+.subscription-card .subscription-price { flex-wrap:wrap; align-items:center; }
+.subscription-card .subscription-price strong { white-space:nowrap; }
+.subscription-card .subscription-price span { text-align:left; }
+#subscribe-button { min-height:48px; height:auto; white-space:normal; }
+
+@media (max-width:360px) {
+  .subscription-card { padding:14px; }
+  .subscription-card > .brand-mark { margin-bottom:8px; }
+  .subscription-card .subscription-price { gap:4px; padding:10px; }
+  #subscribe-button { font-size:15px; padding-inline:10px; }
+}

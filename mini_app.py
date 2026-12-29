@@ -640,7 +640,7 @@ async def dashboard(request: web.Request) -> web.Response:
     if not subscriptions.has_feature(access["plan_id"], "long_forecast"):
         forecast["horizons_minutes"] = [30, 60]
         # Apply the entitlement to every forecast payload, not just the
-        # citywide cards. Nearby and map data must not expose Pro-only scores.
+        # citywide cards. Nearby and map data must not expose paid scores.
         for collection in ("items", "after_delivery_candidates"):
             for item in forecast.get(collection, []):
                 for key in ("horizons", "ranking_horizons"):
@@ -1573,7 +1573,6 @@ async def get_profile(request: web.Request) -> web.Response:
                     "features": list(plan["features"]),
                 }
                 for plan_id, plan in subscriptions.PLANS.items()
-                if plan_id != "legacy"
             ],
         })
     notifications = (
@@ -1758,6 +1757,18 @@ async def complete_onboarding(request: web.Request) -> web.Response:
     return web.json_response({"completed": True})
 
 
+def _purchase_plan(payload: dict) -> str:
+    plan = payload.get("plan_id", subscriptions.PAID_PLAN)
+    if not isinstance(plan, str):
+        raise web.HTTPBadRequest(text="Invalid plan")
+    if plan in subscriptions.RETIRED_PRICES:
+        # A legacy client has not confirmed the new tariff or its price.
+        raise web.HTTPConflict(text="Тариф изменился. Открой MOVENTA заново и подтверди цену Premium.")
+    if plan != subscriptions.PAID_PLAN:
+        raise web.HTTPBadRequest(text="Choose Premium")
+    return plan
+
+
 async def preview_partner_promo(request: web.Request) -> web.Response:
     user = await _onboarded_user(request)
     try:
@@ -1767,13 +1778,7 @@ async def preview_partner_promo(request: web.Request) -> web.Response:
     if not isinstance(payload, dict):
         raise web.HTTPBadRequest(text="Invalid promo payload")
     promo_code = payload.get("promo_code", "")
-    plan_id = payload.get("plan_id", "premium")
-    if not isinstance(plan_id, str) or plan_id not in {"premium", "pro", "legacy"}:
-        raise web.HTTPBadRequest(text="Choose a paid subscription plan")
-    if plan_id == "legacy":
-        access = await asyncio.to_thread(database.get_subscription_access, user["id"])
-        if access["status"] != "paid" or access["plan_id"] != "legacy":
-            raise web.HTTPBadRequest(text="Choose Premium or Pro")
+    plan_id = _purchase_plan(payload)
     if not isinstance(promo_code, str) or len(promo_code) > 40:
         raise web.HTTPBadRequest(text="Invalid promo code")
     preview = await asyncio.to_thread(
@@ -2178,17 +2183,8 @@ async def create_subscription_payment(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Request body must be valid JSON")
     if not isinstance(payload, dict) or payload.get("accept_terms") is not True:
         raise web.HTTPBadRequest(text="Accept the subscription terms before paying")
-    plan_id = payload.get("plan_id", "premium")
+    plan_id = _purchase_plan(payload)
     access = await asyncio.to_thread(database.get_subscription_access, user["id"])
-    is_legacy_extension = (
-        plan_id == "legacy"
-        and access["status"] == "paid"
-        and access["plan_id"] == "legacy"
-    )
-    if not isinstance(plan_id, str) or (
-        plan_id not in {"premium", "pro"} and not is_legacy_extension
-    ):
-        raise web.HTTPBadRequest(text="Choose Premium or Pro")
     promo_code = payload.get("promo_code", "")
     if not isinstance(promo_code, str) or len(promo_code) > 40:
         raise web.HTTPBadRequest(text="Invalid promo code")
