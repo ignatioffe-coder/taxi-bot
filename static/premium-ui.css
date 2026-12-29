@@ -243,3 +243,185 @@ html { background: #080b10; }
 .week-chart button[aria-pressed=true] { background:#ff8c431c; box-shadow:inset 0 0 0 1px #aa673b; }
 .week-chart .chart-bar:not(.negative) { background:linear-gradient(#ffb877,#ed762c); }
 .week-chart .chart-bar[hidden] { display:none; }
+
+/* City Pulse / district atlas */
+#view-districts .map-card { padding:10px; background:#161b1d; border-color:#343b3a; }
+#view-districts .map-heading { margin:9px 2px; gap:6px; }
+#view-districts .map-heading > div { display:block; }
+#view-districts .map-heading .eyebrow { font-size:10px; color:#a6b3b0; }
+#pulse-map-title { margin:0; font-size:15px; }
+#view-districts #map-report-count { position:static; color:#d0d8d7; background:#252d2e; font-size:11px; white-space:normal; text-align:center; }
+#view-districts .forecast-controls { margin:5px 0 0; display:block; }
+#view-districts[data-layer=coefficients] :is(.forecast-controls,#forecast-chip),
+#view-districts .forecast-controls:has(#horizon-switch[hidden]) { display:none; }
+#view-districts #horizon-switch { width:100%; }
+#view-districts #forecast-chip { position:static; white-space:normal; }
+#pulse-map { position:relative; isolation:isolate; }
+#pulse-scroll {
+  height:clamp(278px,43dvh,402px); overflow:auto; border-radius:16px; scrollbar-width:none;
+  background:radial-gradient(ellipse at 25% 45%,#202e31,transparent 80%),#101617;
+  border:1px solid #3b4746;
+}
+#pulse-shapes { display:block; max-width:none; margin:auto; }
+#pulse-shapes path { stroke:#606e70; stroke-width:.9; cursor:pointer; }
+#pulse-shapes path.selected { stroke:#ffb26b; stroke-width:3; }
+#pulse-shapes path:active { stroke:#fff3db; stroke-width:3; }
+.pulse-zoom { position:absolute; right:8px; top:8px; display:grid; gap:4px; }
+.pulse-zoom button {
+  background:#111719ef; border:1px solid #435050; color:white; font-size:21px; width:44px; height:44px;
+  border-radius:13px; box-shadow:0 2px 5px #0003;
+}
+.pulse-zoom button:disabled { color:#8c9494; }
+.pulse-map-actions { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+.pulse-map-actions button { min-height:44px; padding:6px; white-space:normal; }
+#pulse-mode { color:#c7d5d1; }
+#pulse-pick { text-align:left; }
+#pulse-pick::after { content:"  ▾"; }
+#view-districts .map-attribution { font-size:11px; margin:3px 0; }
+#view-districts #map-message { font-size:13px; color:#ffd0a7; }
+#view-districts #map-message:empty { display:none; }
+#district-sheet { background:linear-gradient(155deg,#232e2d,#16191d 63%); border:1px solid #455252; }
+#district-sheet .icon-btn { min-width:44px; min-height:44px; color:#fff; border-radius:14px; background:#313938; font-size:24px; }
+#district-sheet-details { line-height:1.55; color:#e0e5e2; font-size:15px; }
+#pulse-source { color:#ffb379; margin-block:8px; }
+#map-manual-district,.reference-location-button,.district-name { min-height:44px; }
+.app-shell :is(.reference-map-tabs,.horizon-switch,.finance-tabs,.period-switch,#progress-tabs) {
+  background:#131718; padding:4px; border-radius:15px; border:1px solid #32393a; gap:3px;
+}
+.app-shell :is(.reference-map-tabs,.horizon-switch,.finance-tabs,.period-switch,#progress-tabs) button {
+  background:transparent; border:0; border-radius:11px; color:#bbc2c1; font-size:12px; font-weight:650; min-height:44px;
+}
+.app-shell :is(.reference-map-tabs,.horizon-switch,.finance-tabs,.period-switch,#progress-tabs) button[aria-pressed=true],
+.app-shell :is(.reference-map-tabs,.horizon-switch,.finance-tabs,.period-switch,#progress-tabs) button.active {
+  color:#191b19; background:#f2f0ea; box-shadow:0 2px 7px #0002;
+}
+.app-shell .bottom-nav { background:#161a1bee; backdrop-filter:blur(18px); border-color:#343939; }
+.app-shell .nav-button.active { background:transparent; color:#ff9d59; box-shadow:none; }
+.app-shell .nav-button.active::before { width:32px; left:calc(50% - 16px); top:-4px; background:#ff8c43; }
+
+/* Chapter crests share the same silhouette as the profile and rewards. */
+.pulse-emblem {
+  --edge:#f0ab67; --body:#8b472c; --shine:#fcd19d;
+  display:block; width:42px; height:auto; aspect-ratio:1; flex:none; filter:drop-shadow(0 4px 5px #0004);
+}
+.pulse-emblem[data-chapter=income] { --edge:#ffe0a2; --body:#bc762c; --shine:#fff0bd; }
+.pulse-emblem[data-chapter=rhythm] { --edge:#96b8b1; --body:#446260; --shine:#d2ebe1; }
+.pulse-emblem[data-chapter=city] { --edge:#e6a47b; --body:#824b39; --shine:#ffe2d3; }
+.pulse-emblem[data-chapter=locked] { --edge:#aeb4b1; --body:#555f5d; --shine:#ecede7; }
+#pulse-collection,#view-gamification .journey-hero,#progress-levels .game-hero,.app-shell .rewards-mission {
+  border:1px solid #564535; border-radius:20px;
+  background:radial-gradient(ellipse at 90% 30%,#51322380,transparent 70%),
+    repeating-radial-gradient(ellipse at 92% 35%,transparent 0 27px,#ffb0720d 28px,transparent 29px 47px),
+    linear-gradient(140deg,#302822,#181e1f);
+}
+#pulse-collection {
+  width:100%; display:flex; justify-content:space-between; align-items:center; padding:12px 16px;
+  text-align:left; color:#faf4ed; line-height:1.45;
+}
+#pulse-collection small { color:#ccbdad; font-size:10px; font-weight:750; letter-spacing:.12em; }
+#pulse-collection strong { display:block; font-size:17px; }
+#pulse-earned { color:#ffc296; font-size:13px; }
+#pulse-collection .pulse-emblem { width:67px; }
+#profile-rewards-mark .pulse-emblem { width:35px; }
+#view-gamification #pulse-hero-art { inset:12px 12px auto auto; width:28%; height:auto; opacity:1; }
+#pulse-hero-art svg { width:100%; max-width:106px; margin-left:auto; }
+#view-gamification .journey-hero :is(h2,p) { max-width:69%; }
+#view-gamification .journey-hero h2 { letter-spacing:-.04em; }
+#view-gamification .journey-hero p:not(.journey-kicker) { line-height:1.35; }
+#view-gamification progress { appearance:none; border:0; background:#393939; height:6px; border-radius:9px; overflow:hidden; }
+#view-gamification progress::-webkit-progress-bar { background:#393939; }
+#view-gamification progress::-webkit-progress-value { background:linear-gradient(90deg,#ff8c43,#ffd7a3); border-radius:9px; }
+#view-gamification progress::-moz-progress-bar { background:#ff9b5b; }
+#view-gamification .journey-chapters { margin:8px 0; }
+#journey-chapters button { background:#1b2022; border-color:#343d3c; padding:5px 2px; color:#eeedea; }
+#journey-chapters button[aria-pressed=true] { background:#3b2820; border-color:#f39a55; }
+#journey-chapters svg { width:29px; }
+#journey-cards .journey-card { padding:7px 10px; background:#191e20; }
+#journey-cards .journey-card[data-state=ready] { border-color:#b17342; }
+#journey-cards summary { background:none; }
+#journey-cards .journey-card[data-state=claimed] { border-color:#4a7162; }
+#journey-cards .journey-card h4 { color:#fff9f2; }
+#journey-cards .journey-card small { color:#c1c9c8; }
+#journey-collection > p { margin:-4px 0 12px; font-size:13px; }
+#journey-frames .journey-card,#journey-badges .journey-card {
+  display:flex; flex-direction:column; align-items:center; text-align:center; padding:10px 9px 4px;
+  background:radial-gradient(ellipse at top,#35302a,#191d21 72%);
+}
+#journey-frames .journey-card[data-active=true] { border-color:#ffb374; }
+#journey-frames svg { width:62px; }
+#journey-frames button { width:100%; margin-top:auto; padding:5px; min-height:44px; border-top:1px solid #ffffff1a; border-radius:0; }
+#journey-badges { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#journey-badges > p { grid-column:1/-1; }
+#journey-badges svg { width:48px; }
+#progress-rewards :is(.rewards-medal,.rewards-frame-preview) { background:none; border:0; }
+#progress-rewards .pulse-emblem { width:50px; }
+#progress-rewards .rewards-progress-label { gap:10px; }
+@media(max-width:370px) {
+  #progress-tabs { grid-template-columns:1fr 1.32fr 1fr 1fr; }
+  #progress-tabs button { font-size:11px; letter-spacing:-.025em; }
+  #journey-badge-count { display:none; }
+}
+
+/* Shared form rhythm, including manual order and OCR corrections. */
+#order-editor { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:10px; }
+#order-editor > * { grid-column:1/-1; }
+#order-editor > .field:nth-child(-n+4) { grid-column:auto; align-content:end; }
+#order-editor :is(input,select):not([type=checkbox]) { padding-inline:8px; }
+#order-editor #order-finished-label { display:flex; align-items:center; gap:10px; min-height:44px; font-size:14px; line-height:1.4; color:#f4f2ec; }
+#order-editor #order-finished { flex:0 0 21px; width:21px; height:21px; min-height:0; accent-color:var(--amber); }
+#order-editor-message { font-size:13px; color:#ccd5d5; line-height:1.4; }
+#order-editor-message:empty { display:none; }
+#order-demand-settings { padding:10px; border:1px solid #4e453e; border-radius:14px; }
+#order-demand-settings .field { margin:7px 0; }
+#order-accounting .text-button { min-height:44px; padding:8px 10px; text-align:left; }
+#view-orderresult .card:first-child,#view-shiftplanner .card:first-child,#profile-identity:not([data-journey-frame]):not(.profile-amber) {
+  background:radial-gradient(ellipse at top right,#5133267a,transparent 62%),#191e21;
+}
+#planner-settings summary { padding:12px 0; min-height:44px; color:#ffc193; }
+#planner-settings .form-message:empty { display:none; }
+.app-shell .data-form :is(input,select,textarea):not([type=checkbox],[type=radio]) {
+  background-color:#101415; border-color:#394042; font-size:16px;
+}
+.app-shell .data-form :is(input,select,textarea):focus { border-color:#f19752; }
+.app-shell .data-form input::placeholder { color:#949e9f; }
+.app-shell .compact-menu .itemicon { color:#ffb77c; background:#3a2d24; }
+.app-shell .compact-menu .item { min-height:64px; }
+@media(max-width:380px) {
+  #order-editor > .field:nth-child(3),#order-editor > .field:nth-child(4) { grid-column:1/-1; }
+}
+#pulse-scroll { position:relative; }
+#pulse-labels { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+#pulse-labels span {
+  position:absolute; transform:translate(-50%,-125%); padding:2px 4px; border-radius:5px;
+  font-size:11px; color:#d4dfdb; background:#101918d9; white-space:nowrap; font-weight:600;
+}
+#pulse-labels span::after {
+  content:""; width:5px; height:5px; background:currentColor; border-radius:50%; position:absolute;
+  left:calc(50% - 2.5px); top:112%; box-shadow:0 0 0 2px #0c1617;
+}
+#pulse-labels span[data-priority="2"] { color:#ffc290; }
+#pulse-pick { min-width:0; overflow-wrap:anywhere; }
+#pulse-mode { flex:none; }
+#view-districts #horizon-switch button:disabled { opacity:.6; }
+#view-districts .reference-map-tab { padding-inline:4px; }
+#view-districts[data-layer=coefficients] #forecast-chip { display:none; }
+#order-accounting select { width:100%; min-height:44px; color:white; border:1px solid #424d4b; background:#141a1b; border-radius:12px; font-size:16px; }
+#order-accounting button:first-of-type { background:#37271e; color:#ffb575; border-radius:12px; }
+#order-accounting .danger-button { color:#ff9687; }
+#order-accounting summary { padding-block:12px; min-height:44px; }
+#order-accounting details { overflow-wrap:anywhere; }
+.app-shell :is(.game-task-card-icon,.game-achievement-icon) { background:none; }
+.app-shell :is(.game-task-card-icon,.game-achievement-icon) .pulse-emblem { width:36px; }
+.game-stat-card strong { overflow-wrap:anywhere; }
+.subscription-plan-heading { flex-wrap:wrap; gap:4px 9px; }
+.subscription-plan-action { min-height:44px; }
+.app-shell :is(.notification-card,.privacy-card,.admin-gamification-config,.admin-report,.profile-directions-card) {
+  border-radius:17px; background:#191e21; border:1px solid #343d40;
+}
+.app-shell :is(.privacy-card,.admin-gamification-config,.notification-card) summary { min-height:44px; padding-block:12px; }
+.app-shell :is(.admin-config-form,.privacy-card,.notification-card) :is(input:not([type=checkbox],[type=radio]),select,textarea) {
+  background:#111618; color:#f5f5f5; border-radius:12px; font-size:16px; min-height:44px; max-width:100%;
+}
+
+#profile-form .form-row:not(:has(.field:not([hidden]))) { display:none; }
+#profile-form .form-row:has(.field[hidden]) > .field:not([hidden]) { grid-column:1/-1; flex:1; }

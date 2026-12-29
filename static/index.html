@@ -7,12 +7,20 @@
 <meta content="#0e1013" name="theme-color"/>
 <title>MOVENTA</title>
 <link href="/static/styles.css?v=207" rel="stylesheet"/>
-<link href="/static/premium-ui.css?v=4" rel="stylesheet"/>
+<link href="/static/premium-ui.css?v=5" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=234"></script>
+<script defer="" src="/static/app.js?v=235"></script>
 <script defer src="/static/local-ocr-bridge.js?v=3"></script>
 </head>
 <body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs>
+<g id="pulse-rim"><path d="M40 2 70 17 75 49 56 73 24 73 5 49 10 17Z" fill="#1b201f" stroke="var(--edge)" stroke-width="1.2"/><path d="M40 6 66 20 70 48 53 68 27 68 10 48 14 20Z" fill="var(--body)" stroke="var(--shine)" stroke-width=".7"/><path d="M40 12 60 22 65 46 51 63 29 63 15 46 20 22Z" fill="#262b24" stroke="var(--edge)" stroke-width="1.6"/><path d="M40 16 55 27 58 45 48 58H32L22 45 25 27Z" fill="var(--body)" opacity=".65"/><g fill="var(--shine)"></g><g fill="var(--shine)"><circle cx="18" cy="49" r="1.4"/><circle cx="62" cy="49" r="1.4"/><circle cx="40" cy="65" r="1.4"/></g><path d="M23 18 40 9 57 18" stroke="var(--shine)" opacity=".8" fill="none"/></g>
+<g fill="var(--shine)" id="pulse-icon-start"><path d="M40 23 24 48h14l-2 12 20-29H42l2-8z"/></g>
+<g fill="var(--shine)" id="pulse-icon-income"><path d="m40 23 6 9 10 2-7 8 2 11-11-5-11 5 2-11-7-8 10-2z"/></g>
+<g fill="var(--shine)" id="pulse-icon-rhythm"><path d="M28 52Q40 20 53 24 48 52 28 52Z"/><path d="m34 45 12-10" stroke="#e5eee6" stroke-width="2"/></g>
+<g fill="var(--shine)" id="pulse-icon-city"><path d="M28 45a12 12 0 0 1 24 0v9H28zM34 32l6-9 6 9" stroke="#fddcbe" stroke-width="2" fill="none"/></g>
+<g fill="var(--shine)" id="pulse-icon-locked"><path d="M28 34h24v20H28zM33 34v-6a7 7 0 0 1 14 0v6" stroke="#ebeeea" stroke-width="2" fill="none"/></g>
+</defs></svg>
 <main class="app-shell" data-active-view="overview">
 <header class="topbar">
 <div class="head-left"><button aria-label="Назад" class="back" hidden="" id="page-back" type="button"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"></path></svg></span></button><div class="brand" id="header-brand"><div aria-hidden="true" class="brandmark"><svg viewBox="0 0 32 32"><path d="M5 23V9l11 9L27 9v14" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="27" cy="9" r="2.8" fill="currentColor"/></svg></div>MOVENTA</div><h1 hidden="" id="page-title" tabindex="-1"></h1></div>
@@ -237,7 +245,7 @@
 </section>
 <details class="form-card data-form">
 <summary><strong>Предложить новость</strong></summary>
-<form id="news-submit-form">
+<form id="news-submit-form" class="data-form">
 <div class="field"><label for="news-submit-title">Заголовок</label><input id="news-submit-title" maxlength="150" minlength="5" name="title" required="" type="text"/></div>
 <div class="field"><label for="news-submit-summary">Текст</label><textarea id="news-submit-summary" maxlength="4000" minlength="10" name="summary" required=""></textarea></div>
 <div class="field"><label for="news-submit-category">Категория</label><select id="news-submit-category" name="category_slug" required=""></select></div>
@@ -248,8 +256,20 @@
 </form>
 </details>
 </section>
-<section class="view" data-owner="districts" data-title="Карта" id="view-districts"><section class="map-card">
-<div class="map-heading"><div><p class="eyebrow">МОСКВА · 132 РАЙОНА</p><h3>Ситуация на карте</h3></div><span class="map-badge" id="map-report-count">Загрузка…</span></div>
+<section class="view" data-owner="districts" data-title="Карта спроса" id="view-districts"><section class="map-card">
+<div class="reference-map-tabs">
+<button class="reference-map-tab active" data-map-layer="forecast" type="button">Прогноз</button>
+<button class="reference-map-tab" data-map-layer="coefficients" type="button">Наблюдения</button>
+</div>
+
+<div class="forecast-controls">
+<div aria-label="Горизонт прогноза" class="horizon-switch" hidden="" id="horizon-switch" role="group">
+<button class="horizon-button" data-horizon="30" type="button">30 мин</button>
+<button class="horizon-button active" data-horizon="60" type="button">60 мин</button>
+<button class="horizon-button" data-horizon="120" type="button">120 мин</button>
+</div>
+</div>
+<div class="map-heading"><div><p class="eyebrow">МОСКВА</p><h3 id="pulse-map-title">Районы</h3></div><span class="map-badge" id="map-report-count">Загрузка…</span></div>
 <label class="map-layer-control" for="map-layer" hidden="">Слой карты
           <select aria-label="Слой карты" id="map-layer">
 <option value="coefficients">Коэффициенты</option>
@@ -258,6 +278,21 @@
 </label>
 <span class="forecast-chip" hidden="" id="forecast-chip">стартовая оценка по заведениям</span>
 <div aria-label="Карта районов Москвы" id="coefficient-map" role="application"></div>
+<div id="pulse-map" hidden>
+  <div id="pulse-scroll" tabindex="0" role="region" aria-label="Схема районов Москвы. Перемещай схему или выбери район в списке">
+    <svg id="pulse-shapes" viewBox="0 0 1000 1000" aria-hidden="true"></svg>
+  </div>
+  <div id="pulse-labels" aria-hidden="true"></div>
+  <div class="pulse-zoom">
+    <button id="pulse-plus" type="button" aria-label="Приблизить">+</button>
+    <button id="pulse-minus" type="button" aria-label="Отдалить">−</button>
+    <button id="pulse-reset" type="button" aria-label="Вся Москва">⛶</button>
+  </div>
+</div>
+<div class="pulse-map-actions">
+  <button id="pulse-pick" class="text-button" type="button">Выбрать район</button>
+  <button id="pulse-mode" class="text-button" type="button" hidden>Схема</button>
+</div>
 <div id="map-courier-observations" hidden></div>
 <details class="compact-map-legend"><summary>Легенда карты</summary>
 <div aria-label="Легенда карты" class="map-legend" id="map-legend">
@@ -270,7 +305,7 @@
 <span><i class="legend-dot community"></i>есть сообщения</span>
 </div>
 </details>
-<p class="map-attribution">Карта © Яндекс · границы районов: OpenStreetMap contributors (ODbL)</p>
+<p class="map-attribution"><span id="pulse-provider">Карта © Яндекс · </span>Границы © OpenStreetMap contributors (ODbL)</p>
 <p class="form-message" id="map-message" role="status"></p>
 </section>
 <section aria-live="polite" class="location-context" hidden="" id="location-context">
@@ -287,20 +322,8 @@
 </button>
 </section>
 <details class="card compact-disclosure" id="map-filters">
-<summary>Фильтры карты <span class="micro">район и слой</span></summary>
-<div class="forecast-controls">
-<div aria-label="Горизонт прогноза" class="horizon-switch" hidden="" id="horizon-switch" role="group">
-<button class="horizon-button" data-horizon="30" type="button">30 мин</button>
-<button class="horizon-button active" data-horizon="60" type="button">60 мин</button>
-<button class="horizon-button" data-horizon="120" type="button">120 мин</button>
-</div>
-</div>
+<summary>Выбрать район <span class="micro">список и геолокация</span></summary>
 <div class="reference-map-toolbar">
-<div class="reference-map-tabs">
-<button class="reference-map-tab active" data-map-layer="forecast" type="button">Прогноз</button>
-<button class="reference-map-tab" data-map-layer="coefficients" type="button">Наблюдения</button>
-</div>
-
 <div class="map-tools-row"><span class="muted">Москва</span><label class="muted">Район <select aria-label="Выбрать район" id="map-manual-district"><option value="">Выбрать вручную</option></select></label><button class="reference-location-button" id="reference-location-button" type="button">⌖ Моё место</button></div></div>
 </details>
 
@@ -374,10 +397,10 @@
 </div>
 <section class="journey-hub" id="journey-hub" aria-labelledby="journey-title">
   <header class="journey-hero">
-    <div class="journey-art" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+    <div class="journey-art" id="pulse-hero-art" aria-hidden="true"></div>
     <p class="journey-kicker">MOVENTA REWARDS</p>
     <h2 id="journey-title">Твой маршрут</h2>
-    <p>Миссии, которые помогают разобраться в своей работе.</p>
+    <p>Выбери цель и собирай знаки в своём темпе.</p>
     <div class="journey-level" id="journey-level" hidden>
       <strong id="journey-level-label"></strong>
       <progress id="journey-level-progress" aria-labelledby="journey-level-label" value="0" max="1"></progress>
@@ -414,7 +437,7 @@
       <div id="journey-cards" class="journey-cards"></div>
     </div>
     <div id="journey-collection" hidden>
-      <h3>Оформления профиля</h3>
+      <h3>Оформления профиля</h3><p class="muted">Выбери «К заданиям», чтобы узнать, как открыть рамку.</p>
       <div id="journey-frames" class="journey-cards"></div>
       <h3>Полученные знаки</h3>
       <div id="journey-badges" class="journey-cards"></div>
@@ -484,7 +507,7 @@
 <section class="game-stats">
 <article class="game-stat-card game-stat-streak">
 <span class="game-stat-icon">♨</span>
-<div><strong id="gamification-streak">Серия 0 дн.</strong><span>Твой лучший результат: 0 дн.</span></div>
+<div><strong id="gamification-streak">Серия 0 дн.</strong><span id="pulse-record">Рекорд —</span></div>
 </article>
 <article class="game-stat-card">
 <span class="game-stat-icon">₽</span>
@@ -501,6 +524,10 @@
 <span class="pill orange" id="profile-tier">—</span>
 <span class="profile-rewards-mark" id="profile-rewards-mark" aria-label="Рамка Янтарь" hidden>✦</span>
 </section>
+<button id="pulse-collection" type="button" hidden>
+  <span><small>МОЙ ПРОГРЕСС</small><strong>Коллекция знаков</strong><span id="pulse-earned"></span></span>
+  <span id="pulse-profile-art" aria-hidden="true"></span>
+</button>
 <section class="compact-profile-group"><h2>Работа и подписка</h2><div class="card list compact-menu"><button class="item" data-open-view="transport" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m5 11 2-6h10l2 6M3 11h18v7H3v-7Zm3 7v2m12-2v2M6 14h2m8 0h2"></path></svg></span></span><span class="grow"><b>Рабочий профиль</b><span class="micro">Роль и транспорт</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="notifications" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M5 18h14l-2-4V9a5 5 0 0 0-10 0v5l-2 4ZM10 21h4"></path></svg></span></span><span class="grow"><b>Уведомления</b><span class="micro">Частота и рабочее время</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="documents" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6V3Zm9 0v4h4M9 11h6m-6 4h6"></path></svg></span></span><span class="grow"><b>Документы</b><span class="micro">Сроки и напоминания</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button><button class="item" data-open-view="plan" type="button"><span class="itemicon"><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><rect height="13" rx="1" width="16" x="4" y="8"></rect><path d="M3 8h18v4H3m9-4v13M12 8c-5 0-6-5-3-5 2 0 3 3 3 5Zm0 0c5 0 6-5 3-5-2 0-3 3-3 5Z"></path></svg></span></span><span class="grow"><b>Подписка MOVENTA</b><span class="micro">Текущий тариф и возможности</span></span><span aria-hidden="true" class="icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></span></button></div></section>
 <section class="invite-strip card">
 <div><strong>Пригласить коллегу</strong><p class="muted">Только ссылка на бот. Без твоих заказов, дохода и профиля.</p></div>
@@ -513,9 +540,9 @@
 <section class="view" data-owner="diary" data-title="Добавить заказ" id="view-order">
 <article class="card form">
 <h2 id="order-editor-title">Записать заказ вручную</h2>
-<form id="order-editor">
+<form id="order-editor" class="data-form">
 <div class="field"><label for="order-gross">Выплата, ₽</label><input id="order-gross" type="number" inputmode="decimal" min="0.01" max="1000000" step="0.01" required></div>
-<div class="field"><label for="order-cost">Расходы по заказу, ₽</label><input id="order-cost" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" placeholder="0, если расходов не было"></div>
+<div class="field"><label for="order-cost">Расходы, ₽</label><input id="order-cost" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" placeholder="Если нет — 0"></div>
 <div class="field"><label for="order-distance">Расстояние, км</label><input id="order-distance" type="number" inputmode="decimal" min="0" max="5000" step="any"></div>
 <div class="field"><label for="order-day">Дата заказа</label><input aria-describedby="order-date-message" id="order-day" type="date"></div>
 <div class="field"><label for="order-started">Начало по Москве</label><input id="order-started" type="datetime-local" step="1"></div>
@@ -846,7 +873,7 @@
 <div class="card form"><h2>Поддержка MOVENTA</h2>
 <p>Выбери тему, чтобы получить номер обращения. Дополнительные сведения передавай только по согласованному каналу, если они нужны для ответа. Вопросы об оплате — <code>/paysupport</code>.</p>
 <a id="general-support-contact" hidden target="_blank" rel="noopener">Контакт общей поддержки</a>
-<form id="support-request-form">
+<form id="support-request-form" class="data-form">
 <label for="support-category">Тема обращения</label>
 <select id="support-category" required>
 <option value="app">Ошибка приложения</option><option value="forecast">Прогноз</option>
@@ -1121,6 +1148,7 @@
 <dialog aria-labelledby="district-sheet-title" id="district-sheet">
 <div class="handle"></div>
 <div class="row"><h2 id="district-sheet-title">Район</h2><form method="dialog"><button aria-label="Закрыть" class="icon-btn">×</button></form></div>
+<p class="eyebrow" id="pulse-source"></p>
 <p class="muted" id="district-sheet-details"></p>
 <button class="action" id="district-sheet-report" type="button">Передать данные</button>
 </dialog>

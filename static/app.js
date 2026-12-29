@@ -1979,6 +1979,7 @@
       ...availableWorkTypes.map((type) => new Option(labels[type], type)),
     );
     typeSelect.value = workType;
+    $("base-bonus-level").closest(".field").hidden = workType !== "courier";
     const directionsList = $("profile-directions-list");
     directionsList.replaceChildren();
     availableWorkTypes.forEach((type) => {
@@ -2016,6 +2017,10 @@
       ++reportsRequest;
       ++ordersRequest;
       showMissingPickup = false;
+      $("pulse-pick").textContent = "Выбрать район";
+      $("map-manual-district").value = "";
+      schemeInitialized = false;
+      schemeZoom = 2.5;
       $("coefficient").value = "";
       clearEstimate();
       $("shift-district").value = "";
@@ -2099,6 +2104,16 @@
   let sheetDistrict = "";
   function openDistrictSheet(district, details) {
     sheetDistrict = district;
+    $("pulse-source").textContent = (workType === "taxi" ? "Такси" : "Доставка")
+      + (mapLayer === "forecast" ? " · Прогноз" : " · Наблюдения");
+    if (shell.dataset.activeView === "districts") {
+      $("pulse-pick").textContent = district;
+      $("map-manual-district").value = district;
+    }
+    if (!scheme.hidden) {
+      schemePaths.forEach((path, name) => path.classList.toggle("selected", name === district));
+      scheduleLabels();
+    }
     $("district-sheet-title").textContent = district;
     $("district-sheet-details").textContent = details;
     if (!$("district-sheet").open) $("district-sheet").showModal();
@@ -2112,13 +2127,20 @@
   });
   $("map-manual-district").addEventListener("change", (event) => {
     const district = event.currentTarget.value;
-    if (!district) return;
+    if (!district) {
+      $("pulse-pick").textContent = "Выбрать район";
+      schemePaths.forEach(path => path.classList.remove("selected"));
+      scheduleLabels();
+      return;
+    }
     $("overview-district").textContent = `Москва · ${district}`;
-    const card = [...$("district-groups").querySelectorAll(".district-row")]
-      .find((item) => item.dataset.district === district);
-    const description = card?.querySelector(".district-stat").textContent
-      || "Данные о районе пока не загружены.";
-    openDistrictSheet(district, description);
+    const item = districtGroups.flatMap(group => group.districts).find(row => row.name === district);
+    if (!scheme.hidden && districtCenters[district]) {
+      const { lon, lat } = districtCenters[district];
+      zoomScheme(Math.max(4, schemeZoom), schemePoint(lon, lat));
+      scheme.scrollIntoView({block: "center"});
+    }
+    openDistrictSheet(district, item ? mapReading(item).details : "Данные о районе пока не загружены.");
   });
 
   function fillDistrictSelect(select, placeholder, selectedValue = "") {
@@ -2229,12 +2251,12 @@
         const name = document.createElement("button");
         name.type = "button";
         name.className = "district-name";
-        name.addEventListener("click", () => openDistrictSheet(district.name, statistic.textContent));
+        name.addEventListener("click", () => openDistrictSheet(district.name, mapReading(district).details));
         name.textContent = district.name;
         const statistic = document.createElement("span");
         statistic.className = "district-stat";
-        statistic.textContent = mapLayer === "forecast" && district.forecast
-          ? isContextForecast(district.forecast)
+        statistic.textContent = mapLayer === "forecast"
+          ? !district.forecast ? "Нет оценки" : isContextForecast(district.forecast)
             ? contextForecastLabel
             : !hasMapForecast(district.forecast, selectedHorizon, workType)
               ? `Нет оценки на ${selectedHorizon} мин`
@@ -2244,7 +2266,7 @@
           : district.report_count
             ? `${district.report_count} ${plural(district.report_count, "сообщение", "сообщения", "сообщений")}`
             : "пока без замеров";
-        if (mapLayer === "forecast" && district.forecast
+        if (mapLayer === "forecast"
           ? hasMapForecast(district.forecast, selectedHorizon, workType) : district.records || district.report_count) {
           statistic.classList.add("has-data");
         }
@@ -2371,6 +2393,7 @@
 
   function showMapError(text, retryAction = () => renderCoefficientMap(districtGroups)) {
     $("map-report-count").textContent = "Карта недоступна";
+    if (!coefficientMap) mapContainer.hidden = true;
     const message = $("map-message");
     message.classList.add("map-error");
     message.replaceChildren();
@@ -2424,22 +2447,198 @@
     return yandexMapsPromise;
   }
 
+  // Only bundled OSM polygons. Both renderers use the same reading.
+  let schemeRequested = false;
+  let schemeZoom = 2.5;
+  let schemeInitialized = false;
+  const schemePaths = new Map();
+  const scheme = $("pulse-map");
+  const viewport = $("pulse-scroll");
+  const shapes = $("pulse-shapes");
+
+  function schemePoint(lon, lat) {
+    // North up, local equirectangular projection at Moscow's latitude.
+    return [500 + (lon - 37.4) * 600, 500 + (55.58 - lat) * 1065];
+  }
+
+  // Label only verified interior points. Prefer the selection and measured areas.
+  let labelFrame;
+  function scheduleLabels() {
+    cancelAnimationFrame(labelFrame);
+    labelFrame = requestAnimationFrame(() => {
+      const layer = $("pulse-labels");
+      if (scheme.hidden || !viewport.clientWidth) return;
+      const bounds = shapes.getBoundingClientRect();
+      const frame = layer.getBoundingClientRect();
+      const positions = [];
+      for (const path of shapes.children) {
+        const name = path.dataset.name;
+        const center = districtCenters[name];
+        if (!center) continue;
+        const [lonX, latY] = schemePoint(center.lon, center.lat);
+        const x = lonX / 1000 * bounds.width + bounds.left - frame.left;
+        const y = latY / 1000 * bounds.height + bounds.top - frame.top;
+        if (x < 12 || x > viewport.clientWidth - 12 || y < 23 || y > viewport.clientHeight - 12) continue;
+        if (!path.isPointInFill?.(new DOMPoint(lonX, latY))) continue;
+        const priority = path.classList.contains("selected") ? 2 : path.dataset.measured === "true" ? 1 : 0;
+        positions.push({ x, y, name, priority });
+      }
+      const occupied = [{ left:viewport.clientWidth - 56, right:viewport.clientWidth, top:0, bottom:153 }];
+      const labels = [];
+      for (const { x, y, name, priority } of positions.sort((a,b) => b.priority - a.priority || a.name.localeCompare(b.name,"ru"))) {
+        const half = name.length * 4 + 10;
+        const box = { left:x-half, right:x+half, top:y-24, bottom:y+9 };
+        if (box.left < 0 || box.right > viewport.clientWidth || occupied.some(other =>
+          box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top)) continue;
+        occupied.push(box);
+        const label = document.createElement("span");
+        label.textContent = name;
+        label.style.left = x + "px";
+        label.style.top = y + "px";
+        label.dataset.priority = priority;
+        labels.push(label);
+        if (labels.length === 8) break;
+      }
+      layer.replaceChildren(...labels);
+    });
+  }
+  viewport.addEventListener("scroll", scheduleLabels, {passive:true});
+  window.addEventListener("resize", scheduleLabels);
+
+  function schemePath(boundary) {
+    const polygons = boundary.type === "Polygon" ? [boundary.coordinates] : boundary.coordinates;
+    return polygons.flatMap(polygon => polygon.map(ring =>
+      "M" + ring.map(([lon, lat]) => schemePoint(lon, lat).map(n => n.toFixed(2)).join(",")).join("L") + "Z"
+    )).join("");
+  }
+
+  function zoomScheme(zoom, point) {
+    const w = viewport.clientWidth, h = viewport.clientHeight;
+    const [x, y] = point || [
+      1000 * (viewport.scrollLeft + w / 2) / shapes.clientWidth,
+      1000 * (viewport.scrollTop + h / 2) / shapes.clientHeight,
+    ];
+    schemeZoom = Math.min(10, Math.max(1, zoom));
+    const side = Math.min(w, h) * schemeZoom;
+    shapes.style.width = shapes.style.height = side + "px";
+    viewport.scrollLeft = x * side / 1000 - w / 2;
+    viewport.scrollTop = y * side / 1000 - h / 2;
+    scheduleLabels();
+    $("pulse-plus").disabled = schemeZoom >= 10;
+    $("pulse-minus").disabled = schemeZoom <= 1;
+  }
+
+  function drawScheme(districts) {
+    const entries = districts.filter(d => districtBoundaries[d.name]);
+    if (!entries.length) {
+      scheme.hidden = true;
+      $("map-report-count").textContent = "Нет районов";
+      $("map-message").textContent = "Загружаем районы…";
+      return;
+    }
+    let count = 0;
+    for (const district of entries) {
+      const { name } = district;
+      const reading = mapReading(district);
+      if (reading.hasData) count++;
+      if (!schemePaths.has(name)) {
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", schemePath(districtBoundaries[name]));
+        path.setAttribute("fill-rule", "evenodd");
+        path.setAttribute("vector-effect", "non-scaling-stroke");
+        path.dataset.name = name;
+        schemePaths.set(name, path);
+      }
+      const path = schemePaths.get(name);
+      path.dataset.measured = String(reading.hasData);
+      path.setAttribute("fill", reading.hasData ? reading.color : "#2b3536");
+      path.classList.toggle("selected", name === $("map-manual-district").value);
+      path.onclick = () => {
+        $("map-manual-district").value = name;
+        viewport.focus({ preventScroll: true });
+        openDistrictSheet(name, reading.details);
+      };
+    }
+    shapes.replaceChildren(...entries.map(d => schemePaths.get(d.name)));
+    scheduleLabels();
+    $("map-report-count").textContent = count + " из " + entries.length + " с данными";
+    scheme.hidden = false;
+    if (!schemeInitialized) {
+      zoomScheme(schemeZoom, schemePoint(37.615, 55.75));
+      schemeInitialized = true;
+    }
+  }
+
+  $("pulse-plus").onclick = () => zoomScheme(schemeZoom * 1.6);
+  $("pulse-minus").onclick = () => zoomScheme(schemeZoom / 1.6);
+  $("pulse-reset").onclick = () => zoomScheme(1, [500, 500]);
+  $("pulse-pick").onclick = () => {
+    $("map-filters").open = true;
+    $("map-manual-district").focus();
+    $("map-filters").scrollIntoView({block:"center"});
+  };
+  $("pulse-mode").onclick = () => {
+    schemeRequested = scheme.hidden;
+    renderCoefficientMap(districtGroups, true);
+  };
+
+  function mapReading(district) {
+    const forecastItem = district.forecast;
+    const hasData = mapLayer === "forecast"
+      ? hasMapForecast(forecastItem, selectedHorizon, workType)
+      : district.records > 0;
+    const reportCount = Number(district.report_count) || 0;
+    const reporterCount = Number(district.reporters) || 0;
+    const forecastScore = forecastItem
+      ? scoreFor(forecastItem, selectedHorizon)
+      : 0;
+    const color = mapLayer === "forecast"
+      ? forecastColor(forecastScore, hasData)
+      : coefficientColor(district.avg_coefficient, hasData);
+    const sampleCount = Number(district.records) || 0;
+    const reportedAt = formatCoefficientTime(district.last_update);
+    const description = mapLayer === "forecast"
+      ? forecastItem
+        ? isContextForecast(forecastItem)
+          ? contextForecastLabel
+          : !hasData ? `Нет оценки на ${selectedHorizon} мин`
+          : `Сигнал: ${forecastScore}/100 · уверенность: ${forecastItem.confidence}% · наблюдений: ${forecastItem.effective_sample_count ?? forecastItem.sample_count}`
+            + (hasForecastHorizon(forecastItem, selectedHorizon) ? ` · горизонт: ${selectedHorizon} мин` : " · без выбранного горизонта")
+        : "Для этого района пока недостаточно данных прогноза."
+      : hasData
+        ? `Средний замер: ${marketReading(district.avg_coefficient)} · замеров: ${sampleCount} · последний: ${reportedAt}`
+        : "Пока нет замеров коэффициента.";
+    const details = reportCount
+      ? `${description} Сообщений сообщества: ${reportCount}, авторов: ${reporterCount}.`
+      : description;
+    return { hasData, color, details };
+  }
+
   function renderCoefficientMap(groups, force = false) {
     const renderVersion = ++coefficientMapRenderVersion;
     const badge = $("map-report-count");
     updateMapLegend();
-    if (yandexMapsApiKey === null) return;
-    if (!yandexMapsApiKey) {
-      badge.textContent = "Список районов";
-      $("map-message").textContent = "Карта недоступна. Открой район в списке ниже.";
-      return;
-    }
-    if (!document.querySelector("#view-districts").classList.contains("active")) {
-      return;
-    }
+    $("view-districts").dataset.layer = mapLayer;
+    document.querySelectorAll("[data-map-layer]").forEach(button =>
+      button.setAttribute("aria-pressed", String(button.dataset.mapLayer === mapLayer)));
+    if (yandexMapsApiKey === null || !hasPlanFeature("map") || shell.dataset.activeView !== "districts") return;
     if (!Object.keys(districtCenters).length) return;
 
     const districts = groups.flatMap((group) => group.districts);
+    const local = !yandexMapsApiKey || schemeRequested;
+    mapContainer.hidden = local;
+    scheme.hidden = !local;
+    $("pulse-mode").hidden = !yandexMapsApiKey;
+    $("pulse-provider").hidden = local;
+    $("pulse-mode").textContent = local ? "Яндекс Карты" : "Схема";
+    $("pulse-map-title").textContent = mapLayer === "coefficients"
+      ? "Замеры за 2 ч" : local ? "Схема районов" : "Районы";
+    $("map-message").classList.remove("map-error");
+    $("map-message").replaceChildren();
+    if (local) {
+      drawScheme(districts);
+      return;
+    }
     const reportingDistricts = districts.filter((district) => (
       mapLayer === "forecast" ? hasMapForecast(district.forecast, selectedHorizon, workType) : district.records > 0
     )).length;
@@ -2499,45 +2698,14 @@
         bounds[1][1] = bounds[1][1] === undefined
           ? coordinates[1] : Math.max(bounds[1][1], coordinates[1]);
 
-        const forecastItem = district.forecast;
-        const hasData = mapLayer === "forecast"
-          ? hasMapForecast(forecastItem, selectedHorizon, workType)
-          : district.records > 0;
-        const reportCount = Number(district.report_count) || 0;
-        const reporterCount = Number(district.reporters) || 0;
-        const forecastScore = forecastItem
-          ? scoreFor(forecastItem, selectedHorizon)
-          : 0;
-        const color = mapLayer === "forecast"
-          ? forecastColor(forecastScore, hasData)
-          : coefficientColor(district.avg_coefficient, hasData);
-        const sampleCount = Number(district.records) || 0;
-        const reportedAt = formatCoefficientTime(district.last_update);
-        const description = mapLayer === "forecast"
-          ? forecastItem
-            ? isContextForecast(forecastItem)
-              ? contextForecastLabel
-              : !hasData ? `Нет оценки на ${selectedHorizon} мин`
-              : `Сигнал: ${forecastScore}/100 · уверенность: ${forecastItem.confidence}% · наблюдений: ${forecastItem.effective_sample_count ?? forecastItem.sample_count}`
-                + (hasForecastHorizon(forecastItem, selectedHorizon) ? ` · горизонт: ${selectedHorizon} мин` : " · без выбранного горизонта")
-            : "Для этого района пока недостаточно данных прогноза."
-          : hasData
-            ? `Средний замер: ${marketReading(district.avg_coefficient)} · замеров: ${sampleCount} · последний: ${reportedAt}`
-            : "Пока нет замеров коэффициента.";
-        const details = reportCount
-          ? `${description} Сообщений сообщества: ${reportCount}, авторов: ${reporterCount}.`
-          : description;
+        const { hasData, color, details } = mapReading(district);
         const area = new ymaps.GeoObject({
           geometry: {
             type: boundary.type,
             coordinates: toYandexCoordinates(boundary),
           },
           properties: {
-            hintContent: mapLayer === "forecast" && forecastItem
-              ? `${district.name} · ${hasData ? `сигнал ${forecastScore}/100 · уверенность ${forecastItem.confidence}%` : isContextForecast(forecastItem) ? contextForecastLabel : `Нет оценки на ${selectedHorizon} мин`}`
-              : hasData
-              ? `${district.name} · ${marketReading(district.avg_coefficient)}${reportCount ? ` · ${reportCount} сообщ.` : ""} · ${reportedAt}`
-              : `${district.name} · ${reportCount ? `${reportCount} сообщ. сообщества` : "нет замеров"}`,
+            hintContent: district.name + " · " + details,
           },
         }, {
           fillColor: color,
@@ -2563,7 +2731,11 @@
       window.requestAnimationFrame(fitCoefficientMapToViewport);
     }).catch(() => {
       if (renderVersion !== coefficientMapRenderVersion) return;
-      showMapError("Не удалось загрузить карту. Проверь интернет, VPN или домен API-ключа Яндекса.");
+      if (shell.dataset.activeView !== "districts") return;
+      schemeRequested = true;
+      renderCoefficientMap(districtGroups);
+      $("map-message").textContent = "Яндекс Карты недоступны. Открыта схема районов.";
+
     });
   }
 
@@ -2740,7 +2912,9 @@
       selectedHorizon = Number(available[0].dataset.horizon);
     }
     for (const button of horizonButtons) {
-      button.classList.toggle("active", !button.disabled && Number(button.dataset.horizon) === selectedHorizon);
+      const active = !button.disabled && Number(button.dataset.horizon) === selectedHorizon;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
     }
     $("horizon-switch").hidden = !available.length;
     renderNowDecision(forecast);
@@ -3520,6 +3694,30 @@
   let journeyNearest = null;
   let journeyAnimated = null;
 
+  function pulseEmblem(chapter) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "pulse-emblem");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("viewBox", "0 0 80 80");
+    svg.dataset.chapter = chapter;
+    for (const ref of ["pulse-rim", "pulse-icon-" + chapter]) {
+      const use = document.createElementNS(ns, "use");
+      use.setAttribute("href", "#" + ref);
+      svg.appendChild(use);
+    }
+    return svg;
+  }
+
+  $("pulse-collection").addEventListener("click", () => {
+    if (!setView("gamification")) return;
+    journeyTab = "collection";
+    renderJourney();
+    $("progress-tabs").querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+  });
+  document.querySelector(".rewards-medal").replaceChildren(pulseEmblem("start"));
+  document.querySelector(".rewards-frame-preview").replaceChildren(pulseEmblem("income"));
+
   function renderRewardProfile() {
     const identity = $("profile-identity");
     if (!identity) return;
@@ -3530,7 +3728,7 @@
     else delete identity.dataset.journeyFrame;
     const mark = $("profile-rewards-mark");
     mark.hidden = !frame && !amber;
-    mark.textContent = frame ? journeyChapters[frame][2] : "✦";
+    mark.replaceChildren(pulseEmblem(frame || "income"));
     mark.setAttribute("aria-label", frame
       ? "Рамка " + journeyState.frames.find((item) => item.id === frame).title : "Рамка Янтарь");
   }
@@ -3574,7 +3772,7 @@
       card.open = open.has(mission.id);
       if (journeyAnimated === mission.id) card.classList.add("journey-earned");
       const summary = journeyElement("summary");
-      const icon = journeyElement("span", journeyChapters[mission.chapter][2], "journey-sigil");
+      const icon = pulseEmblem(mission.chapter);
       icon.setAttribute("aria-hidden", "true");
       const heading = journeyElement("div");
       const title = journeyElement("h4", mission.title);
@@ -3618,12 +3816,19 @@
     for (const frame of state.frames) {
       const card = journeyElement("article", "", "journey-card");
       const active = frame.id === state.frame_id;
-      card.append(journeyElement("h4", journeyChapters[frame.chapter][2] + "  " + frame.title),
+      card.dataset.frame = frame.id;
+      card.dataset.active = String(active);
+      card.append(pulseEmblem(frame.chapter), journeyElement("h4", frame.title),
         journeyElement("p", active ? "Выбрана в профиле"
           : frame.unlocked ? "Доступна"
             : "Знаки главы «" + journeyChapters[frame.chapter][1] + "» · " + frame.progress + " из " + frame.required));
       if (frame.unlocked) {
         card.append(journeyAction(active ? "Снять рамку" : "Выбрать рамку", "equip", active ? "default" : frame.id));
+      }
+      if (!frame.unlocked) {
+        const link = journeyAction("К заданиям", "chapter", frame.chapter);
+        link.setAttribute("aria-label", "К заданиям · " + frame.title);
+        card.append(link);
       }
       frames.append(card);
     }
@@ -3635,7 +3840,8 @@
       card.dataset.state = mission.state;
       const date = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeZone: "Europe/Moscow" })
         .format(new Date(mission.claimed_at));
-      card.append(journeyElement("h4", journeyChapters[mission.chapter][2] + "  " + mission.title),
+      card.append(pulseEmblem(mission.state === "suspended" ? "locked" : mission.chapter),
+        journeyElement("h4", mission.title),
         journeyElement("p", date + " · " + journeyLabels[mission.state]));
       badges.append(card);
     }
@@ -3655,9 +3861,15 @@
     renderProgressTabs();
     renderRewardProfile();
     const state = journeyState;
+    $("pulse-collection").hidden = !state;
     $("journey-body").hidden = $("journey-level").hidden = $("journey-overview").hidden = !state;
     if (!state) return;
     const active = state.missions.filter((item) => item.state === "claimed").length;
+    const collecting = journeyTab === "collection";
+    $("journey-title").textContent = collecting ? "Коллекция" : "Твой маршрут";
+    $("pulse-hero-art").replaceChildren(pulseEmblem(collecting ? state.frame_id || "income" : journeyChapter));
+    $("pulse-profile-art").replaceChildren(pulseEmblem(state.frame_id || "start"));
+    $("pulse-earned").textContent = active + " из " + state.missions.length + " · Открыть →";
     const bar = $("journey-level-progress");
     bar.max = Math.max(1, state.missions.length);
     bar.value = active;
@@ -3701,14 +3913,14 @@
     if (journeyTab !== "missions") return;
     const chapterButtons = $("journey-chapters");
     chapterButtons.replaceChildren();
-    for (const [chapter, [label, full, symbol]] of Object.entries(journeyChapters)) {
+    for (const [chapter, [label, full]] of Object.entries(journeyChapters)) {
       const chapterStates = state.missions.filter((item) => item.chapter === chapter);
       const completed = chapterStates.filter((item) => item.state === "claimed").length;
       const button = journeyAction("", "chapter", chapter);
       button.className = "";
       button.setAttribute("aria-label", full + ", " + completed + " из " + chapterStates.length);
       button.setAttribute("aria-pressed", String(chapter === journeyChapter));
-      const icon = journeyElement("span", symbol, "journey-chapter-symbol");
+      const icon = pulseEmblem(chapter);
       icon.setAttribute("aria-hidden", "true");
       button.append(icon, journeyElement("span", label), journeyElement("small", completed + "/" + chapterStates.length));
       chapterButtons.append(button);
@@ -3777,7 +3989,9 @@
       journeyAnimated = null;
       if (shell.dataset.activeView === "gamification") {
         const card = [...($("journey-cards")?.children || [])].find((item) => item.dataset.mission === id);
-        (card?.querySelector("summary") || $("journey-status"))?.focus({ preventScroll: true });
+        const target = journeyTab === "collection" ? $("journey-frames").querySelector('[data-active="true"] button')
+          : journeyTab === "missions" ? card?.querySelector("summary") : null;
+        (target || $("progress-tabs").querySelector('[aria-pressed="true"]'))?.focus({ preventScroll: true });
       }
     }
   }
@@ -3794,6 +4008,8 @@
     if (!button) return;
     const { journeyAction: action, journeyId: id } = button.dataset;
     if (action === "chapter") {
+      if (journeyTab === "collection") $("journey-filter").value = "all";
+      journeyTab = "missions";
       journeyChapter = id;
       renderJourney();
       $("journey-chapters").querySelector('[aria-pressed="true"]')?.focus();
@@ -3980,11 +4196,12 @@
     if (levelNumber) levelNumber.textContent = String(data.level || 1).padStart(2, "0");
     if (nextLabel) {
       nextLabel.textContent = data.next_level_xp
-        ? "До следующего уровня — " + data.next_level_xp + " XP"
+        ? "Осталось " + Math.max(0, data.next_level_xp - data.xp) + " XP"
         : "Максимальный уровень";
     }
     if (streak) {
-      streak.innerHTML = "Серия " + (data.current_streak || 0) + " дн.<span> · рекорд " + (data.longest_streak || 0) + " дн.</span>";
+      streak.textContent = "Серия " + (data.current_streak || 0) + " дн.";
+      $("pulse-record").textContent = "Рекорд " + (data.longest_streak || 0) + " дн.";
     }
 
     const overviewLevel = $("overview-gamification-level");
@@ -3994,7 +4211,7 @@
     if (overviewLevel) overviewLevel.textContent = data.level_title || "Новичок";
     if (overviewXp) overviewXp.textContent = (data.xp || 0) + " XP";
     if (overviewProgress) overviewProgress.style.width = progressValue + "%";
-    if (overviewNext) overviewNext.textContent = data.next_level_xp ? "До уровня " + data.next_level_xp + " XP" : "Максимальный уровень";
+    if (overviewNext) overviewNext.textContent = data.next_level_xp ? "Осталось " + Math.max(0, data.next_level_xp - data.xp) + " XP" : "Максимальный уровень";
 
     const tasks = (data.tasks || []).filter((item) =>
       item.work_type === "all" || item.work_type === workType
@@ -4012,7 +4229,7 @@
         card.className = "game-task-card" + (item.completed ? " is-complete" : "");
         const icon = document.createElement("span");
         icon.className = "game-task-card-icon";
-        icon.textContent = item.completed ? "✓" : "✦";
+        icon.replaceChildren(pulseEmblem(item.completed ? "income" : "start"));
         const body = document.createElement("div");
         body.className = "game-task-card-body";
         const title = document.createElement("strong");
@@ -4050,7 +4267,7 @@
         card.className = "game-achievement-card" + (item.unlocked ? " is-unlocked" : "");
         const icon = document.createElement("span");
         icon.className = "game-achievement-icon";
-        icon.textContent = item.unlocked ? "★" : "◇";
+        icon.replaceChildren(pulseEmblem(item.unlocked ? "income" : "locked"));
         const title = document.createElement("strong");
         title.textContent = item.title;
         const status = document.createElement("span");
@@ -4108,6 +4325,16 @@
     }
   }
 
+  function updateTransportFields() {
+    // Keep existing values accessible even when the user switches to walking.
+    const onFoot = $("vehicle-type").value === "foot";
+    for (const id of ["fuel-type", "vehicle-make", "vehicle-model", "vehicle-year"]) {
+      const field = $(id);
+      field.closest(".field").hidden = onFoot && !field.value && !field.validity.badInput;
+    }
+  }
+  $("vehicle-type").addEventListener("change", updateTransportFields);
+
   async function loadProfile(selectedWorkType = null) {
     const query = selectedWorkType
       ? `?${new URLSearchParams({ work_type: selectedWorkType })}`
@@ -4124,6 +4351,7 @@
     profileFields.forEach((field) => {
       form.elements[field].value = profile[field] ?? "";
     });
+    updateTransportFields();
     form.elements.reminders_enabled.checked = profile.reminders_enabled;
     const notificationForm = $("notification-form");
     const notifications = profile.notifications || {};
@@ -5282,8 +5510,8 @@
       edit.addEventListener("click", () => {
         if (!setView("order")) return;
         prepareOrderEditor("edit", order);
-        if (!hasCosts) $("order-cost").focus();
-        else if (isMissingPickup(order)) $("order-demand-district").scrollIntoView({ block: "center" });
+        if (isMissingPickup(order)) $("order-demand-district").focus();
+        else if (!hasCosts) $("order-cost").focus();
         else $("order-editor-title").scrollIntoView({ block: "start" });
       });
       container.append(edit);
@@ -5329,7 +5557,11 @@
         button.className = "text-button";
         button.textContent = label;
         button.addEventListener("click", async () => {
-          if (mode === "included" && !select.value) return;
+          if (mode === "included" && !select.value) {
+            select.focus();
+            showToast("Выбери смену, в которую входит заказ.");
+            return;
+          }
           button.disabled = true;
           try {
             await api(path + "/reconcile", { method: "POST", body: JSON.stringify({
