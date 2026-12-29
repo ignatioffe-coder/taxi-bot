@@ -155,6 +155,26 @@ class TestPickupAddress(unittest.TestCase):
                 self.assertNotIn("Вернадского", str(evidence))
 
 
+    def test_dark_reread_requires_matching_labelled_digits(self):
+        image = Image.new("L", (50, 50))
+        for original, reread, expected in [
+            ("123,45? А", "Оплата за заказ 123,45 ₽", True),
+            ("123,45? А", "Оплата за заказ 123,46 ₽", False),
+            ("123,45? А", "Стоимость заказа 123,45 ₽", False),
+            ("123,456", "Оплата за заказ 123,45 ₽", False),
+        ]:
+            line = "Оплата за заказ " + original
+            evidence = ocr.financial_evidence(line)
+            with patch.object(ocr, "_run_image", return_value=reread):
+                ocr._dark_finance(image, [line], evidence, None)
+            self.assertEqual(bool(evidence["gross"]), expected)
+        for original, expected in [("202612.28 13:35", True), ("202612.28 13:39", False)]:
+            line = "Завершение " + original
+            evidence = ocr.financial_evidence(line)
+            with patch.object(ocr, "_run_image", return_value="Завершение 2026.12.28 13:35"):
+                ocr._dark_finance(image, [line], evidence, None)
+            self.assertEqual(bool(evidence["completed_at"]), expected)
+
     def test_unbounded_block_and_timeout_keep_money_only(self):
         from districts import MOSCOW_DISTRICTS
         for text in ("Откуда\nпроспект Вернадского, 19", "Куда: улица Арбат, 10"):
@@ -187,7 +207,7 @@ class TestPickupDiagnostics(unittest.TestCase):
         self.assertEqual(ocr.merge_evidence([evidence])["pickup_status"], "index_unavailable")
 
 
-def faint_route(*, label="Откуда", address="проспект Вернадского, 6", destination="Тестовая улица, 987", gray=207):
+def faint_route(*, label="Откуда", address="проспект Вернадского, 6", destination="Тестовая улица, 987", gray=207, compact=False):
     from PIL import ImageDraw, ImageFont
     screen = Image.new("RGB", (900, 1600), "white")
     draw = ImageDraw.Draw(screen)
@@ -206,6 +226,10 @@ def faint_route(*, label="Откуда", address="проспект Вернад�
     line(513, destination)
     line(749, "Оплата за заказ: 94,34 руб.", 42)
     line(867, "Стоимость заказа")
+    if compact:
+        from PIL import ImageOps
+        draw.ellipse((22, 267, 68, 313), fill="#989898")
+        screen = ImageOps.invert(screen.crop((0, 250, 900, 1415))).resize((540, 699))
     data = io.BytesIO()
     screen.save(data, "JPEG", quality=73)
     return data.getvalue()
@@ -225,6 +249,18 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
             data = faint_route(**fields, destination="проспект Вернадского, 19")
             evidence = ocr.recognize_evidence(data, MOSCOW_DISTRICTS, tessdata_dir=models)
             self.assertFalse(evidence["district"])
+            self.assertNotIn("Вернадского", str(evidence))
+
+    def test_compact_dark_route_with_icon(self):
+        import os
+        from districts import MOSCOW_DISTRICTS
+        models = os.getenv("MOVENTA_TEST_TESSDATA")
+        if not models:
+            self.skipTest("Set MOVENTA_TEST_TESSDATA to rus+eng Tesseract models")
+        for label, expected in (("Откуда", {"Раменки"}), ("", set()), ("Куда", set())):
+            data = faint_route(compact=True, gray=150, label=label, destination="проспект Вернадского, 19")
+            evidence = ocr.recognize_evidence(data, MOSCOW_DISTRICTS, tessdata_dir=models)
+            self.assertEqual(evidence["district"], expected)
             self.assertNotIn("Вернадского", str(evidence))
 
     async def test_faint_route_jpeg_saves_only_pickup_and_sixty_points(self):
@@ -328,7 +364,7 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
                 await bot.handle_order_screenshot(photo(1))
                 await asyncio.gather(*tuple(bot._pending_order_album_tasks.values()))
             get_file.assert_not_awaited()
-            self.assertIn("chat-ocr-8", answer.await_args.args[0])
+            self.assertIn("chat-ocr-9", answer.await_args.args[0])
             key = answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
             await callback(key)
             self.assertEqual((get_file.await_count, download.await_count), (2, 2))

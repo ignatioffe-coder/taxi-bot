@@ -25,7 +25,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 12_000_000
 TTL = 600
 LIMIT = 128
-CHAT_OCR_VERSION = "chat-ocr-8"
+CHAT_OCR_VERSION = "chat-ocr-9"
 
 @dataclass(frozen=True)
 class Upload:
@@ -507,6 +507,41 @@ def _bounded_pickup(tsv):
     return resolve_address(" ".join(word[0] for word in words))
 
 
+def _dark_finance(image, lines, evidence, tessdata_dir):
+    """Require the original labelled digits even when the currency glyph is damaged."""
+    amounts = set()
+    clocks = {}
+    for line in lines:
+        payment = GROSS.match(line)
+        if payment:
+            value = re.fullmatch(r"(\d{1,6}[.,]\d{2})(?:\s+\d|\s*[?₽РрPp#])?(?:\s+[\^∧⌃˄АAаa®©])?", payment.group(1))
+            if value:
+                amounts.add(Decimal(value[1].replace(",", ".")))
+        when = TIMES.match(line)
+        if when:
+            key = "started_at" if "начал" in when[1].lower() else "completed_at"
+            clocks.setdefault(key, set()).add(re.sub(r"\D", "", when[2]))
+    missing = {key for key in clocks if not evidence[key]}
+    if not missing and (evidence["gross"] or len(amounts) != 1):
+        return
+    for threshold in (165, 155):
+        bw = image.point(lambda p: 255 if p > threshold else 0)
+        extra = financial_evidence(_run_image(bw, tessdata_dir=tessdata_dir))
+        if extra["cancelled"]:
+            evidence["cancelled"] = True
+            return
+        if not evidence["gross"] and len(amounts) == 1 and extra["gross"] == amounts:
+            evidence["gross"].update(amounts)
+        for key in list(missing):
+            if len(extra[key]) == 1:
+                stamp = next(iter(extra[key]))
+                if clocks[key] == {re.sub(r"\D", "", stamp[:16])}:
+                    evidence[key].add(stamp)
+                    missing.remove(key)
+        if not missing:
+            break
+
+
 def recognize_evidence(data, districts=(), *, tessdata_dir=None):
     """The async caller receives only allowlisted data, never OCR text."""
     page=recognize_image(data, tessdata_dir=tessdata_dir) if tessdata_dir else recognize_image(data)
@@ -521,22 +556,39 @@ def recognize_evidence(data, districts=(), *, tessdata_dir=None):
                    for line in following):
             evidence["district"].clear()
             evidence["pickup_statuses"].add("no_house")
-    # Only re-read address-like pages. Never merge money, times or percentages
-    # from the high-contrast pass, or treat an unlabelled street as a pickup.
-    if (districts and len(sources) <= 1 and not evidence["district"] and "conflict" not in evidence["pickup_statuses"]
-            and (ADDRESS.search(page) or re.search(r"[а-яё],\s*\d{1,4}\b", page, re.I))):
+    route = (districts and len(sources) <= 1 and not evidence["district"]
+             and "conflict" not in evidence["pickup_statuses"]
+             and (ADDRESS.search(page) or re.search(r"[а-яё],\s*\d{1,4}\b", page, re.I)))
+    payment = any(GROSS.match(line) for line in lines)
+    missing_payment = payment and not evidence["gross"]
+    if route or missing_payment:
         try:
-            image = _prepare_image(data).point(lambda p: 255 if p > 236 else 0)
-            recovered = _bounded_pickup(_run_image(image, tessdata_dir=tessdata_dir, tsv=True))
+            image = _prepare_image(data)
+            dark = sum(image.histogram()[:96]) > image.width * image.height / 2
+            if dark:
+                image = ImageOps.invert(image)
+            if route:
+                # Exclude the left icon rail, never infer a pickup from position.
+                # Both boundaries and a single high-confidence row are mandatory.
+                block = image.crop((round(image.width * .09), 0, image.width, round(image.height * .6)))
+                cutoff = 200 if dark else 220
+                mask = block.point(lambda p: 255 if p > cutoff else 0)
+                recovered = _bounded_pickup(_run_image(mask, tessdata_dir=tessdata_dir, tsv=True))
+                if recovered is None and not dark:
+                    # Preserve the original full-width pass for very pale labels.
+                    mask = image.point(lambda p: 255 if p > 236 else 0)
+                    recovered = _bounded_pickup(_run_image(mask, tessdata_dir=tessdata_dir, tsv=True))
+                if recovered:
+                    district, status = recovered
+                    evidence["pickup_statuses"] = {status}
+                    if district in districts:
+                        evidence["district"].add(district)
+            if dark and missing_payment:
+                _dark_finance(image, lines, evidence, tessdata_dir)
         except (OSError, ValueError, subprocess.SubprocessError):
-            recovered = None  # Optional pass must not discard financial fields.
-        if recovered:
-            district, status = recovered
-            evidence["pickup_statuses"] = {status}
-            if district in districts:
-                evidence["district"].add(district)
+            pass  # Optional passes must not discard primary evidence.
     # A payment label is present, but the normal OCR reading was damaged by the
     # right-hand UI glyph. Avoid additional passes on detail-only screenshots.
-    if not evidence["gross"] and any(GROSS.match(line) for line in normalize(page)):
+    if not evidence["gross"] and payment:
         evidence["gross"].update(_recover_gross(data,tessdata_dir=tessdata_dir))
     return evidence
