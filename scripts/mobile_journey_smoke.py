@@ -77,6 +77,12 @@ async def smoke(browser, base, width, role, plan, uid):
         await calculate.click()
         assert "неизвестны" in await click("#offer-net").inner_text()
         assert await click("#offer-wait").is_hidden()
+        assert await click("#offer-costs").input_value() == ""
+        await click("#offer-zero").click()
+        assert await click("#offer-costs").input_value() == "0"
+        assert "500" in await click("#offer-net").inner_text()
+        assert await click("#offer-zero").is_hidden()
+        assert "/api/orders/manual" not in paths
         await click("#offer-costs").fill("100")
         assert await click("#offer-output").is_hidden()
         await click(".offer-threshold summary").click()

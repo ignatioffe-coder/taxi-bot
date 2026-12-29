@@ -6349,6 +6349,7 @@
       input("offer-distance"), input("offer-target"));
     if (!result) return;
     $("offer-output").hidden = false;
+    $("offer-zero").hidden = result.net !== null;
     $("offer-wait").hidden = result.rate == null;
     $("offer-scenario").textContent = "";
     $("offer-wait").querySelectorAll("button").forEach(button => button.setAttribute("aria-pressed", "false"));
@@ -6371,6 +6372,13 @@
     $("offer-output").scrollIntoView({ block: "nearest" });
   });
   $("offer-form").addEventListener("input", () => { $("offer-output").hidden = true; });
+
+  $("offer-zero").addEventListener("click", () => {
+    if ($("offer-output").hidden || $("offer-costs").value !== "") return;
+    $("offer-costs").value = "0";
+    $("offer-form").requestSubmit();
+    $("offer-costs").focus({ preventScroll: true });
+  });
 
   $("offer-wait").addEventListener("click", event => {
     const button = event.target.closest("[data-extra]");
