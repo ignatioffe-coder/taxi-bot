@@ -1323,6 +1323,80 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["orders_count"], 1)
         self.assertEqual(len(summary["recent_shifts"]), 1)
 
+    async def test_clear_own_orders_snapshot_rollback_and_reupload(self):
+        import database
+        from chat_ocr_preview import Sessions
+
+        path = "/api/orders/clear"
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        other = {"X-Telegram-Init-Data": signed_init_data({"id": 654321}, config.BOT_TOKEN, int(time.time()))}
+        await self.complete_onboarding(headers, work_type="courier", plan_id="premium")
+        await self.complete_onboarding(other, work_type="courier")
+        original = database.get_subscription_access(123456)
+        self.assertEqual((await self.client.post(path, json={})).status, 401)
+        parsed = screenshot_orders.parse_order_text(
+            "Статус: Завершён\nОплата за заказ: 1000 ₽\nРасстояние: 10 км")
+        def upload(uid):
+            row = database.create_work_order_candidate(uid, "courier", "1"*64, parsed, 800)
+            result = database.confirm_work_order_candidate(row["candidate_id"], uid)
+            self.assertTrue(result["saved"])
+            return result["order_id"]
+
+        for uid in (123456, 654321):
+            database.add_work_shift(uid, "courier", None, 500, 0, 0, 0, 0, 0, 1)
+            order_id = upload(uid)
+            self.assertTrue(database.set_work_order_cash_cost(uid, order_id, 1234))
+            self.assertTrue(database.list_order_history(uid, order_id))
+        sessions = Sessions()
+        token = sessions.offer(123456, ["synthetic"])
+        other_token = sessions.offer(654321, ["synthetic"])
+        sessions.discard_owner(123456)
+        self.assertIsNone(sessions.take_upload(token, 123456))
+        self.assertIsNotNone(sessions.take_upload(other_token, 654321))
+        async def preview():
+            response = await self.client.get(path, headers=headers)
+            return (await response.json())["version"]
+        async def clear(version, **extra):
+            return (await self.client.post(path, headers=headers, json={
+                "version": version, "confirm": "УДАЛИТЬ", **extra})).status
+        v = await preview()
+        self.assertEqual(await clear(v, user_id=654321), 400)
+        self.assertEqual(await clear(v, confirm=""), 400)
+        self.assertEqual(await clear(database.own_order_history(654321)["version"]), 409)
+        database.create_work_order_candidate(123456, "taxi", "2"*64, parsed, 801)
+        self.assertEqual(await clear(v), 409)
+        v = await preview()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            def snapshot(uid):
+                return {table: conn.execute(f"SELECT * FROM {table} WHERE user_id=?", (uid,)).fetchall()
+                        for table in ("work_orders","work_order_candidates","work_order_history","work_shifts",
+                                      "order_rewards","xp_events","user_subscriptions","product_events","driver_profiles")}
+            conn.execute("INSERT INTO order_rewards(user_id,claimed_at,redeemed_at) VALUES (123456,'test','test')")
+            conn.execute("""CREATE TRIGGER simulate_failure BEFORE DELETE ON work_orders
+                         BEGIN SELECT RAISE(ABORT,'synthetic failure'); END""")
+            conn.commit()
+            before, theirs = snapshot(123456), snapshot(654321)
+            with self.assertRaises(sqlite3.IntegrityError):
+                database.own_order_history(123456, v)
+            self.assertEqual(snapshot(123456), before)
+            conn.execute("DROP TRIGGER simulate_failure")
+            conn.commit()
+            self.assertEqual(await clear(v), 200)
+            after = snapshot(123456)
+            self.assertEqual(snapshot(654321), theirs)
+            for key in ("work_orders","work_order_history","work_order_candidates"):
+                self.assertEqual(after[key], [])
+            for key in ("order_rewards","xp_events","user_subscriptions","driver_profiles"):
+                self.assertEqual(after[key], before[key])
+            self.assertEqual(len(after["work_shifts"]), 1)
+            self.assertNotIn("screenshot_orders", after["work_shifts"][0])
+            self.assertEqual(database.get_subscription_access(123456), original)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM product_events WHERE user_id=123456 AND event_type='order_confirmed'").fetchone()[0], 0)
+            upload(123456)
+            self.assertEqual(await clear(v), 409)
+            self.assertEqual(len(snapshot(123456)["work_orders"]), 1)
+            self.assertEqual(snapshot(123456)["xp_events"], before["xp_events"])
+
     async def test_launch_ocr_reconciliation_and_retries(self):
         import database
 

@@ -4,9 +4,11 @@ WORKDIR /app
 
 # Установка Tesseract и языковых моделей
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    sqlite3 \
     tesseract-ocr \
     tesseract-ocr-rus \
     tesseract-ocr-eng \
+    && sqlite3 :memory: "SELECT sqlite_version();" \
     && rm -rf /var/lib/apt/lists/*
 
 # Установка Python-зависимостей

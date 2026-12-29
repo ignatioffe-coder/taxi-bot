@@ -1087,7 +1087,7 @@ async def main():
 
     from mini_app import create_app
 
-    app_runner = web.AppRunner(create_app())
+    app_runner = web.AppRunner(create_app(discard_order_drafts=_chat_ocr_sessions.discard_owner))
     await app_runner.setup()
     site = web.TCPSite(app_runner, "0.0.0.0", int(os.getenv("PORT", "8080")))
     await site.start()

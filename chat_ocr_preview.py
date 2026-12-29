@@ -53,6 +53,13 @@ class Sessions:
         self.previews: dict[str, Preview] = {}
         self.corrections = {}
 
+    def discard_owner(self, owner):
+        for entries in (self.uploads, self.previews):
+            for token, item in list(entries.items()):
+                if item.owner == owner:
+                    entries.pop(token, None)
+        self.corrections.pop(owner, None)
+
     def _prune(self):
         for entries in (self.uploads, self.previews):
             for token, value in list(entries.items()):

@@ -4347,6 +4347,59 @@
       && order.work_type === "courier" && !(order.pickup_district || order.courier_demand?.district);
   }
 
+  const clearWord = $("clear-orders-word");
+  const clearSubmit = $("clear-orders-submit");
+  const clearReview = $("clear-orders-review");
+  const clearStatus = $("clear-orders-status");
+  let clearVersion = null;
+  function resetClearOrders() {
+    clearVersion = null;
+    clearWord.value = "";
+    clearSubmit.disabled = true;
+    $("clear-orders-confirm").hidden = true;
+  }
+  $("clear-orders").addEventListener("toggle", () => {
+    if (!$("clear-orders").open) {
+      resetClearOrders();
+      clearStatus.textContent = "";
+    }
+  });
+  clearReview.onclick = async () => {
+    resetClearOrders();
+    clearReview.disabled = true;
+    clearStatus.textContent = "Проверяем историю…";
+    try {
+      const info = await (await api("/api/orders/clear")).json();
+      if (!$("clear-orders").open) return;
+      clearVersion = info.version;
+      clearStatus.textContent = "Все направления · заказов: " + info.orders + " · черновиков в базе: " + info.drafts;
+      $("clear-orders-confirm").hidden = false;
+      clearWord.focus();
+    } catch (error) {
+      clearStatus.textContent = error.message;
+    } finally {
+      clearReview.disabled = false;
+    }
+  };
+  clearWord.oninput = () => {
+    clearSubmit.disabled = !clearVersion || clearWord.value !== "УДАЛИТЬ";
+  };
+  clearSubmit.onclick = async () => {
+    if (!clearVersion || clearWord.value !== "УДАЛИТЬ") return;
+    const body = JSON.stringify({confirm: clearWord.value, version: clearVersion});
+    resetClearOrders();
+    clearReview.disabled = true;
+    clearStatus.textContent = "Удаляем…";
+    try {
+      await api("/api/orders/clear", {method:"POST", headers:{"Content-Type":"application/json"}, body});
+      window.location.reload();
+    } catch (error) {
+      clearReview.disabled = false;
+      clearStatus.textContent = error.status === 409 ? "История изменилась. Проверь количество ещё раз."
+        : "Не удалось подтвердить удаление. Проверь историю заново.";
+    }
+  };
+
   $("orderlist-missing-pickup").addEventListener("click", () => {
     showMissingPickup = !showMissingPickup;
     loadScreenshotOrders();

@@ -2979,7 +2979,7 @@ async def delete_personal_data(request: web.Request) -> web.Response:
     return web.json_response({"deleted": True})
 
 
-def create_app() -> web.Application:
+def create_app(*, discard_order_drafts=None) -> web.Application:
     try:
         local_ocr_assets.restore_local_ocr_assets(Path(config.DB_PATH).parent, STATIC_DIR)
     except (OSError, ValueError, BadZipFile):
@@ -3030,6 +3030,24 @@ def create_app() -> web.Application:
     )
     app.router.add_post("/api/coefficients", submit_coefficient)
     app.router.add_post("/api/shifts", submit_shift)
+    async def own_history(request):
+        user = await _onboarded_user(request)
+        version = None
+        if request.method == "POST":
+            payload = await _order_json(request)
+            version = payload.get("version")
+            if (set(payload) != {"confirm", "version"} or payload["confirm"] != "УДАЛИТЬ"
+                    or not isinstance(version, str) or len(version) != 64):
+                raise web.HTTPBadRequest(text="Confirm clearing your own order history")
+        result = await asyncio.to_thread(database.own_order_history, user["id"], version)
+        if result is None:
+            raise web.HTTPConflict(text="History changed")
+        if version is not None and discard_order_drafts:
+            discard_order_drafts(user["id"])
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
+
+    app.router.add_get("/api/orders/clear", own_history)
+    app.router.add_post("/api/orders/clear", own_history)
     app.router.add_get("/api/orders", get_work_orders)
     app.router.add_get("/legal", legal_index)
     app.router.add_get("/api/support/requests", support_request)

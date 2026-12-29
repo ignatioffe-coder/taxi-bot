@@ -9,7 +9,7 @@
 <link href="/static/styles.css?v=207" rel="stylesheet"/>
 <link href="/static/premium-ui.css?v=6" rel="stylesheet"/>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script defer="" src="/static/app.js?v=236"></script>
+<script defer="" src="/static/app.js?v=237"></script>
 <script defer src="/static/local-ocr-bridge.js?v=3"></script>
 </head>
 <body>
@@ -867,6 +867,18 @@
 <button class="text-button danger-button" id="delete-data" type="button">Удалить данные</button>
 </div>
 <p class="form-message" id="privacy-message" role="status"></p>
+</details>
+<details class="privacy-card" id="clear-orders">
+<summary class="profile-section-summary"><strong>Очистить историю заказов</strong></summary>
+<p>Навсегда удалит все твои заказы такси и доставки за все даты, включая ручные, отменённые, правки, черновики и автосводки. Итоги и прогресс изменятся. Ручные смены, профиль и подписка сохранятся.</p>
+<p>Начисленные XP сохранятся. Новые XP за заказы появятся после восстановления прежнего числа записей с XP. Сначала заверши загрузки и при необходимости скачай копию выше.</p>
+<button class="text-button danger-button" id="clear-orders-review" type="button">Проверить перед удалением</button>
+<div class="data-form" id="clear-orders-confirm" hidden>
+<label for="clear-orders-word">Введи УДАЛИТЬ для подтверждения</label>
+<input id="clear-orders-word" autocomplete="off" maxlength="7"/>
+<button class="text-button danger-button" type="button" id="clear-orders-submit" disabled>Удалить все мои заказы</button>
+</div>
+<p class="form-message" id="clear-orders-status" role="status"></p>
 </details>
 </section>
 <section class="view" data-owner="profile" data-title="Помощь" id="view-support">

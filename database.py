@@ -4932,6 +4932,37 @@ def update_order_candidate(user_id, candidate_id, revision, details):
         return True
 
 
+def own_order_history(user_id: int, expected: str | None = None) -> dict | None:
+    """Preview or clear all directions for one authenticated owner."""
+    with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE" if expected is not None else "BEGIN")
+        orders = conn.execute(
+            "SELECT COUNT(*), MAX(id), SUM(revision) FROM work_orders WHERE user_id=?", (user_id,)
+        ).fetchone()
+        drafts = conn.execute(
+            "SELECT COUNT(*), MAX(id), SUM(status='pending'), SUM(revision) FROM work_order_candidates WHERE user_id=?",
+            (user_id,),
+        ).fetchone()
+        shifts = conn.execute(
+            "SELECT COUNT(*), MAX(id) FROM work_shifts WHERE user_id=? AND source='screenshot_orders'",
+            (user_id,),
+        ).fetchone()
+        version = hashlib.sha256(json.dumps([user_id, orders, drafts, shifts]).encode()).hexdigest()
+        if expected is None:
+            return {"orders": orders[0], "drafts": drafts[2] or 0, "version": version}
+        if version != expected:
+            return None
+        conn.execute("""DELETE FROM work_shift_edit_log WHERE user_id=? AND shift_id IN
+            (SELECT id FROM work_shifts WHERE user_id=? AND source='screenshot_orders')""",
+            (user_id, user_id))
+        conn.execute("DELETE FROM product_events WHERE user_id=? AND event_type='order_confirmed'", (user_id,))
+        conn.execute("DELETE FROM work_order_history WHERE user_id=?", (user_id,))
+        conn.execute("DELETE FROM work_order_candidates WHERE user_id=?", (user_id,))
+        conn.execute("DELETE FROM work_orders WHERE user_id=?", (user_id,))
+        conn.execute("DELETE FROM work_shifts WHERE user_id=? AND source='screenshot_orders'", (user_id,))
+        return {"deleted": orders[0]}
+
+
 def process_order_xp(order_id: int | None = None) -> None:
     """Retry committed order awards using idempotent event keys."""
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
@@ -4941,6 +4972,18 @@ def process_order_xp(order_id: int | None = None) -> None:
             (order_id, order_id),
         ).fetchall()
     for saved_id, user_id, work_type, timestamp in pending:
+        # Keep earned XP, but do not award the same volume again after a reset.
+        # No retained photo fingerprints or order details are needed.
+        with closing(sqlite3.connect(config.DB_PATH)) as conn, conn:
+            skipped = conn.execute("""
+                UPDATE work_orders SET xp_pending=0 WHERE id=? AND user_id=? AND xp_pending=1
+                AND NOT EXISTS (SELECT 1 FROM xp_events WHERE user_id=work_orders.user_id
+                                AND event_key='work_order:' || work_orders.id)
+                AND (SELECT COUNT(*) FROM work_orders WHERE user_id=? AND id<=?) <=
+                    (SELECT COUNT(*) FROM xp_events WHERE user_id=? AND event_key GLOB 'work_order:*')
+                """, (saved_id, user_id, user_id, saved_id, user_id)).rowcount
+        if skipped:
+            continue
         event_key = f"work_order:{saved_id}"
         event_time = datetime.fromisoformat(timestamp)
         award_gamification_xp(user_id, "shift_report", event_key, work_type, event_time)
