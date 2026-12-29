@@ -12,7 +12,7 @@ import re
 import secrets
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from datetime import datetime
 from pathlib import Path
@@ -25,7 +25,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 12_000_000
 TTL = 600
 LIMIT = 128
-CHAT_OCR_VERSION = "chat-ocr-7"
+CHAT_OCR_VERSION = "chat-ocr-8"
 
 @dataclass(frozen=True)
 class Upload:
@@ -45,6 +45,7 @@ class Preview:
     completed_at: str | None = None
     observation: dict | None = None
     pickup_district: str | None = None
+    manual_pickup: bool = False
 
 class Sessions:
     def __init__(self, clock=time.monotonic):
@@ -89,6 +90,31 @@ class Sessions:
         token = secrets.token_urlsafe(16)
         self.previews[token] = Preview(owner, work_type, gross, distance, work_date, self.clock()+TTL, started_at, completed_at, observation, pickup_district)
         return token
+
+    def pickup_preview(self, token, owner):
+        self._prune()
+        item = self.previews.get(token)
+        if (item and item.owner == owner and item.work_type == "courier"
+                and (not item.pickup_district or item.manual_pickup)):
+            return item
+        return None
+
+    def select_pickup(self, token, owner, district):
+        import courier_bonus
+        from districts import MOSCOW_DISTRICTS
+
+        item = self.pickup_preview(token, owner)
+        if not item or district not in MOSCOW_DISTRICTS:
+            return None
+        observation = item.observation
+        if observation:
+            observation = dict(observation, district=district, district_source=courier_bonus.PICKUP_SOURCE)
+        # Invalidate stale confirmation buttons without extending the original TTL.
+        updated = replace(item, pickup_district=district, observation=observation, manual_pickup=True)
+        new_token = secrets.token_urlsafe(16)
+        del self.previews[token]
+        self.previews[new_token] = updated
+        return new_token, updated
 
     def take_preview(self, token, owner):
         self._prune()
@@ -447,10 +473,68 @@ def _recover_gross(data, *, tessdata_dir=None):
             break
     return found
 
+def _bounded_pickup(tsv):
+    """Read one aligned source line between two strong, standalone labels."""
+    rows = {}
+    for line in tsv.splitlines():
+        parts = line.split("\t", 11)
+        if len(parts) != 12 or parts[0] != "5" or not parts[11].strip():
+            continue
+        x, y, w, h = map(int, parts[6:10])
+        rows.setdefault(tuple(parts[1:5]), []).append((parts[11], x, y, w, h, float(parts[10])))
+    lines = list(rows.values())
+    labels = [(i, row[0][0].casefold().rstrip(":")) for i, row in enumerate(lines)
+              if len(row) == 1 and row[0][0].casefold().rstrip(":") in {"откуда", "куда"}]
+    if len(labels) != 2:
+        return None
+    (start, source), (end, target) = labels
+    if (source, target) != ("откуда", "куда") or end != start + 2:
+        return None
+    _, left, top, _, height, confidence = lines[start][0]
+    _, right, bottom, _, _, other = lines[end][0]
+    if min(confidence, other) < 80 or abs(left - right) > height or height <= 0:
+        return None
+    words = lines[start + 1]
+    # The restaurant icon is sometimes a separate circle glyph to the left.
+    glyph, x, _, width, _, _ = words[0]
+    if re.fullmatch("[оoОO©®@Ψ•·]{1,2}", glyph) and x + width < left:
+        words = words[1:]
+    if not words or abs(words[0][1] - left) > height or words[0][2] - top > 4 * height:
+        return None
+    if any(y < top + height or y + h >= bottom or score < 75
+           for _, _, y, _, h, score in words):
+        return None
+    return resolve_address(" ".join(word[0] for word in words))
+
+
 def recognize_evidence(data, districts=(), *, tessdata_dir=None):
     """The async caller receives only allowlisted data, never OCR text."""
     page=recognize_image(data, tessdata_dir=tessdata_dir) if tessdata_dir else recognize_image(data)
     evidence=financial_evidence(page,districts)
+    # A freestanding heading can otherwise "jump" to the recipient when
+    # both the pickup line and faint destination heading disappeared in OCR.
+    lines = normalize(page)
+    sources = [i for i, line in enumerate(lines) if PICKUP.match(line)]
+    if len(sources) == 1 and not PICKUP.match(lines[sources[0]]).group(1):
+        following = lines[sources[0] + 1:sources[0] + 6]
+        if not any(re.match(r"^(?:куда|адрес доставки|получатель|точка [бb])\b", line, re.I)
+                   for line in following):
+            evidence["district"].clear()
+            evidence["pickup_statuses"].add("no_house")
+    # Only re-read address-like pages. Never merge money, times or percentages
+    # from the high-contrast pass, or treat an unlabelled street as a pickup.
+    if (districts and len(sources) <= 1 and not evidence["district"] and "conflict" not in evidence["pickup_statuses"]
+            and (ADDRESS.search(page) or re.search(r"[а-яё],\s*\d{1,4}\b", page, re.I))):
+        try:
+            image = _prepare_image(data).point(lambda p: 255 if p > 236 else 0)
+            recovered = _bounded_pickup(_run_image(image, tessdata_dir=tessdata_dir, tsv=True))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            recovered = None  # Optional pass must not discard financial fields.
+        if recovered:
+            district, status = recovered
+            evidence["pickup_statuses"] = {status}
+            if district in districts:
+                evidence["district"].add(district)
     # A payment label is present, but the normal OCR reading was damaged by the
     # right-hand UI glyph. Avoid additional passes on detail-only screenshots.
     if not evidence["gross"] and any(GROSS.match(line) for line in normalize(page)):

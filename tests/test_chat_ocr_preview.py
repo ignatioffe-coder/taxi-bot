@@ -106,6 +106,18 @@ class TestFinancialPreview(unittest.TestCase):
         token=sessions.offer(1,["file1"])
         now[0]+=ocr.TTL+1
         self.assertIsNone(sessions.take_upload(token,1))
+    def test_pickup_choice_requires_owner_and_never_extends_lifetime(self):
+        now = [0]
+        sessions = ocr.Sessions(lambda: now[0])
+        key = sessions.offer_preview(1, "courier", 9434, 0.2, "2026-12-28")
+        self.assertIsNone(sessions.select_pickup(key, 2, "Арбат"))
+        self.assertIsNone(sessions.select_pickup(key, 1, "TEST-ADDRESS"))
+        now[0] = ocr.TTL - 1
+        rotated, _ = sessions.select_pickup(key, 1, "Раменки")
+        self.assertIsNone(sessions.take_preview(key, 1))
+        now[0] += 1
+        self.assertIsNone(sessions.take_preview(rotated, 1))
+
     def test_recognition_uses_stdin_no_temp_image_files(self):
         b=io.BytesIO();Image.new("RGB",(250,250),"white").save(b,format="PNG")
         with patch.object(ocr.subprocess,"run") as process:
@@ -143,6 +155,18 @@ class TestPickupAddress(unittest.TestCase):
                 self.assertNotIn("Вернадского", str(evidence))
 
 
+    def test_unbounded_block_and_timeout_keep_money_only(self):
+        from districts import MOSCOW_DISTRICTS
+        for text in ("Откуда\nпроспект Вернадского, 19", "Куда: улица Арбат, 10"):
+            with patch.object(ocr, "recognize_image", return_value=text + "\nОплата за заказ: 94,34 руб."), \
+                 patch.object(ocr, "_prepare_image", return_value=Image.new("L", (100, 100))), \
+                 patch.object(ocr, "_run_image", side_effect=ocr.subprocess.TimeoutExpired("ocr", 25)):
+                evidence = ocr.recognize_evidence(b"synthetic", MOSCOW_DISTRICTS)
+                result = ocr.merge_evidence([evidence])
+                self.assertIsNone(result["district"])
+                self.assertEqual(result["gross"], 9434)
+
+
 class TestPickupDiagnostics(unittest.TestCase):
     def test_category_contains_no_raw_address(self):
         from districts import MOSCOW_DISTRICTS
@@ -163,8 +187,56 @@ class TestPickupDiagnostics(unittest.TestCase):
         self.assertEqual(ocr.merge_evidence([evidence])["pickup_status"], "index_unavailable")
 
 
+def faint_route(*, label="Откуда", address="проспект Вернадского, 6", destination="Тестовая улица, 987", gray=207):
+    from PIL import ImageDraw, ImageFont
+    screen = Image.new("RGB", (900, 1600), "white")
+    draw = ImageDraw.Draw(screen)
+    def line(y, text, size=36, x=106, ink=30):
+        draw.text((x, y), text, fill=(ink,)*3, font=ImageFont.truetype("DejaVuSans.ttf", size))
+    draw.rectangle((0, 0, 900, 124), fill="#ffce00")
+    line(38, "Яндекс Про", 38)
+    line(160, "Заказ", 48)
+    draw.rounded_rectangle((210, 110, 848, 215), 30, fill="#efefef")
+    line(140, "Уведомление", 30, 300)
+    draw.ellipse((26, 322, 82, 378), fill="#e9e9e9")
+    line(329, "Ψ", 28, 42)
+    line(270, label, 28, ink=gray)
+    line(320, address)
+    line(463, "Куда", 28, ink=gray)
+    line(513, destination)
+    line(749, "Оплата за заказ: 94,34 руб.", 42)
+    line(867, "Стоимость заказа")
+    data = io.BytesIO()
+    screen.save(data, "JPEG", quality=73)
+    return data.getvalue()
+
+
 class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
     async def test_jpeg_album_corrects_only_the_conflicting_field_and_confirms_once(self):
+        await self.album("conflict")
+
+    def test_faint_route_empty_pickup_and_no_label_never_use_destination(self):
+        import os
+        from districts import MOSCOW_DISTRICTS
+        models = os.getenv("MOVENTA_TEST_TESSDATA")
+        if not models:
+            self.skipTest("Set MOVENTA_TEST_TESSDATA to rus+eng Tesseract models")
+        for fields in ({"address": ""}, {"label": ""}, {"label": "Куда"}):
+            data = faint_route(**fields, destination="проспект Вернадского, 19")
+            evidence = ocr.recognize_evidence(data, MOSCOW_DISTRICTS, tessdata_dir=models)
+            self.assertFalse(evidence["district"])
+            self.assertNotIn("Вернадского", str(evidence))
+
+    async def test_faint_route_jpeg_saves_only_pickup_and_sixty_points(self):
+        await self.album("faint")
+
+    async def test_missing_label_manual_choice_before_save(self):
+        await self.album("manual")
+
+    async def test_missing_label_manual_choice_without_demand(self):
+        await self.album("optout")
+
+    async def album(self, scenario):
         import os
         from datetime import datetime
         from pathlib import Path
@@ -197,6 +269,16 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
                   "Откуда", "Показать на карте", "проспект Вернадского,", "д. 6",
                   "Куда: проспект Вернадского, 19"]),
         ]
+        manual = scenario in ("manual", "optout")
+        if scenario != "conflict":
+            pictures = [
+                faint_route(label="" if manual else "Откуда", destination="проспект Вернадского, 19"),
+                jpeg(["Стоимость заказа", "Доплата 75%", "За заказ 60%", "За рейтинг 15%",
+                      "Детали заказа", "Расстояние: 0,2 км", "Начало: 28.12.2026 13:14",
+                      "Завершение: 28.12.2026 13:35"]),
+            ]
+            if manual:
+                pictures.reverse()
         user = {"id": 123, "is_bot": False, "first_name": "Synthetic"}
         def msg(num, **fields):
             return types.Message.model_validate({"message_id": num, "date": 1700000000,
@@ -213,6 +295,7 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
         def recognize(data, districts):
             return real(data, districts, tessdata_dir=models)
 
+        edited = self.enterContext(patch.object(types.Message, "edit_reply_markup", new_callable=AsyncMock))
         directory = self.enterContext(TemporaryDirectory())
         app = Path(directory) / "app"
         data_mount = app / "data"
@@ -239,23 +322,61 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
             bot.database.init_db()
             bot.database.add_user(123, "", "Synthetic", "")
             bot.database.complete_onboarding(123, "Synthetic", "courier")
-            await bot._process_order_screenshots([photo(1), photo(2)])
+            import asyncio
+            with patch.object(bot, "ORDER_ALBUM_DEBOUNCE_SECONDS", 0.05):
+                await bot.handle_order_screenshot(photo(2))
+                await bot.handle_order_screenshot(photo(1))
+                await asyncio.gather(*tuple(bot._pending_order_album_tasks.values()))
+            get_file.assert_not_awaited()
+            self.assertIn("chat-ocr-8", answer.await_args.args[0])
             key = answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
             await callback(key)
             self.assertEqual((get_file.await_count, download.await_count), (2, 2))
-            self.assertIn("Уточни расстояние", answer.await_args.args[0])
-            await bot.handle_chat_ocr_correction(msg(100, reply_to_message=msg(99).model_dump(by_alias=True), text="0,2"))
+            if scenario == "conflict":
+                self.assertIn("Уточни расстояние", answer.await_args.args[0])
+                await bot.handle_chat_ocr_correction(msg(100, reply_to_message=msg(99).model_dump(by_alias=True), text="0,2"))
             preview = answer.await_args
-            self.assertIn("15 п.п.", preview.args[0])
-            self.assertIn("Район забора: Раменки", preview.args[0])
-            save = preview.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+            points = 15 if scenario == "conflict" else 60
+            self.assertIn(f"{points} п.п.", preview.args[0])
+            self.assertNotIn("Вернадского", preview.args[0])
+            self.assertNotIn("Ломоносовский", preview.args[0])
+
+            def key_for(call, label):
+                return next(b.callback_data for row in call.kwargs["reply_markup"].inline_keyboard
+                            for b in row if b.text == label)
+
+            save = key_for(preview, "Подтвердить заказ и спрос")
+            if manual:
+                self.assertIn("не определён", preview.args[0])
+                await callback(key_for(preview, "Выбрать район забора"))
+                await callback(key_for(edited.await_args, "Западный округ"))
+                await callback(key_for(edited.await_args, "Раменки"))
+                self.assertTrue(key_for(edited.await_args, "✓ Район забора · Раменки"))
+                await callback(save)  # old button is invalidated
+                self.assertEqual(bot.database.get_work_orders(123), [])
+                save = key_for(edited.await_args, "Сохранить без спроса" if scenario == "optout"
+                               else "Подтвердить заказ и спрос")
+            else:
+                self.assertIn("Район забора: Раменки", preview.args[0])
             await callback(save)
             await callback(save)
             import sqlite3
             with sqlite3.connect(config.DB_PATH) as db:
                 rows = db.execute("SELECT gross_payment_amount_kopeks, distance_km, started_at, completed_at FROM work_orders").fetchall()
+                district, source, demand, origin, destination, raw, image = db.execute(
+                    "SELECT pickup_district, pickup_district_source, courier_demand, origin_address, "
+                    "destination_address, ocr_text, image_sha256 FROM work_orders").fetchone()
+                self.assertEqual((origin, destination, raw, image), (None, None, "", None))
+                self.assertEqual(district, "Раменки")
+                self.assertEqual(source, "manual_pickup" if manual else "ocr_pickup_confirmed")
+                self.assertNotIn("Вернадского", demand or "")
+                if scenario == "optout":
+                    self.assertIsNone(demand)
+                else:
+                    import json
+                    self.assertEqual(json.loads(demand)["district_source"], source)
             self.assertEqual(rows, [(9434, 0.2, "2026-12-28 13:14:00", "2026-12-28 13:35:00")])
             observations = bot.database.get_courier_ocr_demand(123, datetime(2026, 12, 28, 15))
             self.assertEqual([(row["district"], row["orders"], row["median_pp"]) for row in observations],
-                             [("Раменки", 1, 15)])
+                             [] if scenario == "optout" else [("Раменки", 1, points)])
             self.assertEqual(bot.database.get_courier_ocr_demand(124, datetime(2026, 12, 28, 15)), [])

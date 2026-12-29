@@ -451,8 +451,8 @@ async def _continue_chat_ocr(message, owner, result, work_type, profile):
             "conflict": "данные о районе неоднозначны",
             "index_unavailable": "локальный справочник недоступен",
         }.get(result["pickup_status"], "недостаточно данных")
-        text += (f"\nРайон забора не определён: {reason}. "
-                 f"Заказ можно сохранить и дополнить район в истории. [{chat_ocr_preview.CHAT_OCR_VERSION}]")
+        text += (f"\nРайон забора не определён автоматически: {reason}. "
+                 f"Выбери район ниже или дополни его позже в истории. [{chat_ocr_preview.CHAT_OCR_VERSION}]")
     if valid:
         base = observation["base_percent"]
         real = observation["demand_pp"]
@@ -480,12 +480,53 @@ async def _continue_chat_ocr(message, owner, result, work_type, profile):
             text += "\nНадбавка или её разбивка не совпадает с известными данными. Уточни её в истории заказа; пока в спрос не записываем."
     if not (start or complete):
         text += "\nПодтверждай, только если заказ выполнен сегодня; для другой даты уточни вручную."
+    await message.answer(text, reply_markup=_preview_markup(result_token, valid, work_type == "courier" and not result["district"]))
+
+
+def _preview_markup(result_token, valid, selectable, selected=None):
     buttons = ([[InlineKeyboardButton(text="Подтвердить заказ и спрос", callback_data=f"chat_ocr:save:{result_token}")],
                 [InlineKeyboardButton(text="Сохранить без спроса", callback_data=f"chat_ocr:save_no_demand:{result_token}")]]
                if valid else [[InlineKeyboardButton(text="Подтвердить выполненный заказ", callback_data=f"chat_ocr:save_no_demand:{result_token}")]])
     buttons += [[InlineKeyboardButton(text="Отменить", callback_data=f"chat_ocr:cancel:{result_token}")],
                 [_ocr_webapp_button("order", "Уточнить вручную")]]
-    await message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    if selectable:
+        label = f"✓ Район забора · {selected}" if selected else "Выбрать район забора"
+        buttons.insert(0, [InlineKeyboardButton(text=label, callback_data=f"chat_ocr:areas:{result_token}")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+async def _choose_pickup(callback, action, token):
+    owner = callback.from_user.id
+    draft = _chat_ocr_sessions.pickup_preview(token, owner)
+    if not draft:
+        await callback.answer("Черновик недоступен", show_alert=True)
+        return
+
+    def button(text, command):
+        return InlineKeyboardButton(text=text, callback_data=f"chat_ocr:{command}:{token}")
+
+    groups = list(config.MOSCOW_DISTRICTS_BY_OKRUG.values())
+    if action == "areas":
+        rows = [[button(name, f"group{i}")] for i, name in enumerate(config.MOSCOW_DISTRICTS_BY_OKRUG)]
+        rows.append([button("Вернуться к заказу", "back")])
+    elif action.startswith("group"):
+        group = action[5:]
+        if group not in {str(i) for i in range(len(groups))}:
+            return await callback.answer("Неизвестный округ")
+        rows = [[button(name, f"pick{config.MOSCOW_DISTRICTS.index(name)}")] for name in groups[int(group)]]
+        rows.append([button("Другой округ", "areas")])
+    else:
+        if action.startswith("pick"):
+            index = action[4:]
+            if index not in {str(i) for i in range(len(config.MOSCOW_DISTRICTS))}:
+                return await callback.answer("Неизвестный район")
+            selected = _chat_ocr_sessions.select_pickup(token, owner, config.MOSCOW_DISTRICTS[int(index)])
+            if not selected:
+                return await callback.answer("Черновик недоступен")
+            token, draft = selected
+        rows = _preview_markup(token, bool(draft.observation), True, draft.pickup_district).inline_keyboard
+    await callback.answer()
+    await callback.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @dp.message(lambda message: bool(
@@ -564,6 +605,8 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
             await message.answer("Заказ отмечен отменённым. Он не записан.")
             return
         await _continue_chat_ocr(message, user.id, result, work_type, profile)
+    elif action in {"areas", "back"} or action.startswith(("group", "pick")):
+        await _choose_pickup(callback, action, token)
     elif action in {"save", "save_no_demand", "cancel"}:
         draft = _chat_ocr_sessions.take_preview(token, user.id)
         if not draft:
@@ -582,7 +625,7 @@ async def handle_chat_ocr_preview(callback: types.CallbackQuery):
             result = await asyncio.to_thread(database.save_manual_work_order, user.id, draft.work_type,
                                              "chat-ocr-preview-" + token, details, chat_ocr=True,
                                              observation=draft.observation if action == "save" else None,
-                                             pickup_district=draft.pickup_district)
+                                             pickup_district=draft.pickup_district, manual_pickup=draft.manual_pickup)
         except Exception:
             await callback.answer("Не удалось сохранить", show_alert=True)
             return

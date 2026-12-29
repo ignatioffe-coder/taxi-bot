@@ -4844,7 +4844,7 @@ def revise_work_order(user_id, order_id, expected_revision, details, reviewed_ma
     return {"saved": True, "order": get_work_order(user_id, order_id) or _public_work_order(updated)}
 
 
-def save_manual_work_order(user_id, work_type, request_key, details, reviewed_matches=(), *, chat_ocr=False, observation=None, pickup_district=None):
+def save_manual_work_order(user_id, work_type, request_key, details, reviewed_matches=(), *, chat_ocr=False, observation=None, pickup_district=None, manual_pickup=False):
     # The HTTP manual entry endpoint cannot supply these keyword-only arguments.
     # Trusted bot callback attaches only a user-confirmed allowlisted observation.
     demand = None
@@ -4857,6 +4857,8 @@ def save_manual_work_order(user_id, work_type, request_key, details, reviewed_ma
     if not (chat_ocr and work_type == "courier" and pickup_district in config.MOSCOW_DISTRICTS):
         pickup_district = None
     pickup_source = courier_bonus.OCR_PICKUP_SOURCE if pickup_district else None
+    if manual_pickup and pickup_district:
+        pickup_source = courier_bonus.PICKUP_SOURCE
     source = "telegram_screenshot" if chat_ocr else "manual"
     now = config.moscow_time_str()
     work_date = _order_work_date(details, now)
