@@ -440,3 +440,44 @@ html { background: #080b10; }
   .subscription-card .subscription-price { gap:4px; padding:10px; }
   #subscribe-button { font-size:15px; padding-inline:10px; }
 }
+
+/* Daily earnings and the completed-order receipt */
+#my-shift-today.no-income :is(.hero-value-label, #today-net),
+#my-shift-finance-note:empty, #today-split:not([hidden]) + .line,
+#order-detail-route:empty, #offer-scenario:empty { display:none; }
+#my-shift-today.no-income:not(.no-records) #my-shift-finance-note { margin-top:8px; }
+#today-retry { width:100%; margin-top:8px; min-height:44px; }
+.income-split { margin:9px 0 12px; font-size:13px; font-weight:600; color:#ffe1c3; line-height:1.4; }
+.income-track { display:block; height:8px; border-radius:10px; overflow:hidden; background:#555864; margin-top:7px; }
+.income-track::before { content:""; display:block; height:100%; width:var(--kept); background:linear-gradient(90deg,#ff8f40,#ffd192); }
+.offer-rates.negative, #today-net.negative, #order-detail-net.negative, #offer-net.negative { color:#ffac9b; }
+#view-orderresult .hero {
+  background:radial-gradient(ellipse at 98% 0%,#503022 0,transparent 44%),linear-gradient(155deg,#22252c,#171b21 64%);
+  border:1px solid #463d36; border-radius:21px; padding:16px;
+}
+#order-detail-title { font-size:15px; }
+#order-detail-meta,#order-detail-route { font-size:13px; margin:4px 0; }
+#order-detail-status { color:#ffe2bf; background:#231d1b; }
+#order-detail-finance, #order-detail-rates { gap:8px; margin:8px 0; }
+#view-orderresult [id^="order-detail-"][hidden] { display:none; }
+#view-orderresult .metric { min-width:0; background:#12151a99; padding:9px; border:1px solid #ffffff0f; border-radius:12px; }
+#order-detail-net { color:#91ebc1; }
+#order-detail-finance-note, #order-accounting p { font-size:13px; color:#c0cad5; margin:7px 0; line-height:1.45; }
+#order-accounting { margin-top:9px; }
+#order-accounting .primary-button:first-of-type { width:100%; min-height:46px; background:linear-gradient(110deg,#ffad69,#ff913e); color:#1e1209; }
+#order-accounting details { border-top:1px solid #ffffff17; margin-top:8px; }
+#order-accounting summary { color:#dbe2ed; font-weight:600; font-size:14px; }
+#order-accounting .danger-button:first-of-type { color:#ffac9b; background:transparent; }
+#order-invite { font-size:13px; padding:8px 0; min-height:44px; }
+#orders-review,#offer-wait button { font:inherit; font-size:13px; font-weight:650; color:#dbe3ed; min-height:44px;
+  background:#222831; border:1px solid #37414b; border-radius:12px; padding:6px 9px; }
+#orders-review[aria-pressed=true],#offer-wait button[aria-pressed=true] { background:#402c20; border-color:#ffab66; color:#ffd6ad; }
+#order-accounting :focus-visible,#orders-review:focus-visible,#offer-wait button:focus-visible { outline:2px solid #ffb774; outline-offset:2px; }
+#offer-wait { margin:10px 0; padding-top:9px; border-top:1px solid #ffffff21; }
+#offer-wait [role=group] { margin-top:6px; display:grid; gap:5px; grid-template-columns:repeat(3,minmax(0,1fr)); }
+#offer-wait button { padding-inline:2px; font-size:13px; }
+#offer-scenario { font-size:14px; font-weight:600; margin:8px 0; color:#ffe1bd; line-height:1.4; }
+@media (max-width:360px) {
+  #view-orderresult .hero { padding:12px; }
+  #view-orderresult .metric b { font-size:15px; }
+}

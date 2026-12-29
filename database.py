@@ -5226,7 +5226,8 @@ def get_work_order(user_id: int, order_id: int) -> Dict | None:
 
 
 def get_work_orders(
-    user_id: int, work_type: str | None = None, limit: int = 100, *, include_cancelled: bool = False
+    user_id: int, work_type: str | None = None, limit: int = 100, *, include_cancelled: bool = False,
+    work_dates: tuple[str, str] | None = None, review_only: bool = False,
 ) -> List[Dict]:
     limit = max(1, min(500, int(limit)))
     params: list[object] = [user_id, include_cancelled]
@@ -5234,6 +5235,14 @@ def get_work_orders(
     if work_type in {"taxi", "courier"}:
         work_filter = "AND o.work_type = ?"
         params.append(work_type)
+    # Filter before LIMIT so a busy month cannot hide orders that block today's net.
+    if work_dates:
+        work_filter += " AND o.work_date BETWEEN ? AND ?"
+        params.extend(work_dates)
+    if review_only:
+        work_filter += """ AND o.verification_status = 'confirmed'
+            AND (f.accounting_status = 'needs_reconciliation'
+                OR (f.accounting_status = 'counted' AND o.cash_cost_kopeks IS NULL))"""
     params.append(limit)
     with closing(sqlite3.connect(config.DB_PATH)) as conn:
         conn.row_factory = sqlite3.Row

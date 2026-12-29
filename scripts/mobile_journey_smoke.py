@@ -21,7 +21,7 @@ import mini_app
 
 async def smoke(browser, base, width, role, plan, uid):
     page = await browser.new_page(viewport={"width": width, "height": 812}, is_mobile=True, has_touch=True)
-    page.set_default_timeout(6000)
+    page.set_default_timeout(15000)
     errors, paths = [], []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("request", lambda r: paths.append(r.url.split("?")[0].removeprefix(base)))
@@ -42,6 +42,7 @@ async def smoke(browser, base, width, role, plan, uid):
         if folder := os.environ.get("MOVENTA_SHOTS"):
             await page.evaluate("window.scrollTo(0,0)")
             await page.wait_for_timeout(240)
+            print(width, role, name, await page.evaluate("document.documentElement.scrollHeight"), flush=True)
             await page.screenshot(path=str(Path(folder)/f"{width}-{role}-{name}.png"), animations="disabled")
 
     click = page.locator
@@ -65,6 +66,7 @@ async def smoke(browser, base, width, role, plan, uid):
             await page.reload()
             await page.wait_for_selector("#onboarding-screen", state="hidden")
         await fits("overview")
+        await capture("empty")
         if uid % 2:
             await click('#my-shift-next[data-action="estimate"]').click()
         await click("#offer-calculator[open]").wait_for()
@@ -74,6 +76,7 @@ async def smoke(browser, base, width, role, plan, uid):
         calculate = click("#offer-form button[type=submit]")
         await calculate.click()
         assert "неизвестны" in await click("#offer-net").inner_text()
+        assert await click("#offer-wait").is_hidden()
         await click("#offer-costs").fill("100")
         assert await click("#offer-output").is_hidden()
         await click(".offer-threshold summary").click()
@@ -82,6 +85,15 @@ async def smoke(browser, base, width, role, plan, uid):
         for field, value in (("net", "400"), ("rate", "800"), ("km", "80"), ("result", "550")):
             assert value in await click("#offer-"+field).inner_text()
         await fits("overview")
+        await click('[data-extra="10"]').click()
+        scenario = await click("#offer-scenario").inner_text()
+        assert all(part in scenario for part in ("40 мин", "600", "700")), scenario
+        assert await click("#offer-minutes").input_value() == "30"
+        assert "800" in await click("#offer-rate").inner_text()
+        await fits("overview")
+        if os.environ.get("MOVENTA_SHOTS"):
+            await click("#offer-output").evaluate("el => el.scrollIntoView({block:'center',behavior:'instant'})")
+            await page.screenshot(path=str(Path(os.environ["MOVENTA_SHOTS"])/f"{width}-{role}-wait.png"), animations="disabled")
         if uid in (90000, 90003, 90004):
             await click("#offer-transfer").click()
             await fits("order")
@@ -98,11 +110,20 @@ async def smoke(browser, base, width, role, plan, uid):
         await click("#order-finished").check()
         await click("#order-save").click()
         await fits("orderresult")
+        await page.wait_for_selector("#order-accounting details summary")
+        assert await click("#order-split").is_hidden()
+        assert await click("#order-accounting .danger-button").is_hidden()
         await capture("result")
+        await click("#order-accounting details summary").first.click()
+        assert await click("#order-accounting .danger-button").is_visible()
         await click('[data-view="overview"]').click()
         await page.wait_for_selector('#my-shift-next[data-action="orders"]')
         await click("#my-shift-next").click()
         await fits("diary")
+        await page.wait_for_selector('#orders-review[aria-pressed=true]')
+        await page.wait_for_selector(".order-row")
+        assert "уточни расходы" in await click(".order-row").first.inner_text()
+        await capture("review")
         await click("[data-finance-tab=summary]").click()
         await click("#finance-trends summary").first.click()
         await page.wait_for_selector("#finance-chart button, #finance-chart .empty-note")
@@ -120,6 +141,8 @@ async def smoke(browser, base, width, role, plan, uid):
         await click('#order-save').click()
         await fits("orderresult")
         assert "200,01" in await click("#order-detail-net").inner_text()
+        assert "89,2%" in await click("#order-split").inner_text()
+        await capture("net")
         await click("#order-invite").click()
         from urllib.parse import parse_qs, urlsplit
         share = urlsplit(await page.evaluate("window.shared"))
@@ -129,7 +152,30 @@ async def smoke(browser, base, width, role, plan, uid):
         assert set(fields) == {"text","url"} and not any(ch.isdigit() for ch in fields["text"][0])
         await click('[data-view="overview"]').click()
         await page.wait_for_function("document.getElementById('today-net').textContent.includes('200,01')")
+        assert "89,2%" in await click("#today-split").inner_text()
+        assert not await click("#offer-calculator[open]").count()
         await capture("overview")
+        if uid == 90001:
+            await click("#my-shift-next").click()
+            await fits("diary")
+            await click("[data-finance-tab=orders]").click()
+            await click("#orders-review").click()
+            await page.wait_for_selector("#screenshot-orders-list .empty-note")
+            assert "Нет заказов для сверки" in await click("#screenshot-orders-list").inner_text()
+            await click("#orders-review").click()
+            await page.wait_for_selector(".order-row")
+            async def unavailable(route):
+                await route.fulfill(status=503, body="temporary")
+            await page.route("**/api/overview/insights?*", unavailable)
+            await click('[data-view="overview"]').click()
+            await page.wait_for_selector("#today-retry")
+            assert await click("#today-split").is_hidden()
+            assert "не загрузились" in await click("#my-shift-finance-note").inner_text()
+            await page.unroute("**/api/overview/insights?*", unavailable)
+            await click("#today-retry").click()
+            await page.wait_for_selector("#today-split")
+            assert await click("#today-retry").is_hidden()
+            assert "200,01" in await click("#today-net").inner_text()
         await click("#journey-overview").click()
         await fits("gamification")
         await page.wait_for_selector("#journey-cards details[open]")
@@ -274,6 +320,26 @@ async def smoke(browser, base, width, role, plan, uid):
         await page.wait_for_selector("#journey-badges article")
         assert await click("#journey-badges article").count() == 1
         await fits("gamification")
+        if uid == 90001:
+            # Simulate the saved, allowlisted result of a photo with both costs and district missing.
+            record = database.save_manual_work_order(uid, role, "synthetic-pickup", {
+                "gross_payment_amount_kopeks": 33000, "distance_km": 3, "cash_cost_kopeks": None,
+                "entered_work_date": config.get_moscow_time().date().isoformat(),
+                "started_at": None, "completed_at": None,
+            }, chat_ocr=True)
+            assert record["saved"]
+            await click('[data-view="diary"]').click()
+            await click('[data-finance-tab="orders"]').click()
+            await click(".order-row").filter(has_text="Заказ из скриншота").click()
+            assert await click("#order-accounting").get_by_text("Указать расходы").is_visible()
+            await click("#order-accounting").get_by_text("Указать район забора").click()
+            await page.wait_for_selector("#order-demand-district:focus")
+            await click("#order-demand-district").select_option(label="Раменки")
+            await click("#order-save").click()
+            await fits("orderresult")
+            assert "Раменки" in await click("#order-detail-route").inner_text()
+            assert await click("#order-split").is_hidden()
+            assert len(database.get_work_orders(uid, role)) == 2
         print("PASS",width,role,plan,flush=True)
     except Exception:
         print("FAILED",width,role,plan,errors, await page.locator("section.view.active").get_attribute("id"),

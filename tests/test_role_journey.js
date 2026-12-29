@@ -22,6 +22,7 @@ const ctx = vm.createContext({
 vm.runInContext(
   part("async function loadAdminUsers(", "async function savePartnerAdminAction(")
   + part("function marketReading(", "function coefficientColor(")
+  + part("function incomeSplit(", "function renderIncomeSplit(")
   + part("function myShiftNextAction(", "function renderMyShift(")
   + part("function calculateIncomeRates(", '$("offer-form").addEventListener('), ctx);
 assert.equal(ctx.marketReading(1.8), "+80%");
@@ -58,3 +59,12 @@ const shareContext = vm.createContext({ URLSearchParams, tg: null,
   }}});
 vm.runInContext(part("function inviteColleague(", 'document.querySelectorAll("[data-invite]")'), shareContext);
 shareContext.inviteColleague();
+
+assert.equal(ctx.incomeSplit(10000, null), null);
+assert.equal(ctx.incomeSplit(0, 0), null);
+assert.equal(ctx.incomeSplit(10000, 0).retained, 100);
+assert.equal(ctx.incomeSplit(10000, 10000).retained, 0);
+assert.equal(ctx.incomeSplit(10000, 10001).loss, 0.01);
+assert.equal(ctx.incomeSplit(22426, 2425).retained, 20001 / 22426 * 100);
+assert.equal(ctx.offerMinimum(900, 40, 100), 70000);
+assert.equal(ctx.offerMinimum(100.01, 1, 0.01), 168);

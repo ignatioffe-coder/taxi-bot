@@ -44,6 +44,7 @@
   let availableWorkTypes = [];
   let period = "day";
   let financeTab = "summary";
+  let reviewOrders = false;
   let dashboardRequest = 0;
   let ordersRequest = 0;
   let mapLayer = "forecast";
@@ -1691,6 +1692,7 @@
   }
 
   function renderView(view) {
+    if (view !== "overview") $("offer-calculator").open = false;
     const page = $(`view-${view}`);
     ++sectionRequest;
     shell.dataset.activeView = view;
@@ -1970,6 +1972,7 @@
       ++reportsRequest;
       ++ordersRequest;
       showMissingPickup = false;
+      reviewOrders = false;
       $("pulse-pick").textContent = "Выбрать район";
       $("map-manual-district").value = "";
       schemeInitialized = false;
@@ -2010,6 +2013,7 @@
       updateShiftPreview();
       prepareOrderEditor("manual");
       lastOverview = null;
+      overviewFailed = false;
       renderWeeklyDiary();
       $("my-week-metrics").replaceChildren();
       $("my-week-note").textContent = "Загружаем ставки и смены для выбранной роли…";
@@ -2044,6 +2048,7 @@
   }
 
   function setPeriod(value) {
+    if (period !== value) reviewOrders = false;
     period = value;
     document.querySelectorAll(".period-button").forEach((button) => {
       const active = button.dataset.period === value;
@@ -4405,6 +4410,11 @@
     loadScreenshotOrders();
   });
 
+  $("orders-review").addEventListener("click", () => {
+    reviewOrders = !reviewOrders;
+    loadScreenshotOrders();
+  });
+
   async function loadScreenshotOrders() {
     const request = ++ordersRequest;
     const container = $("screenshot-orders-list");
@@ -4418,25 +4428,26 @@
     toggle.setAttribute("aria-pressed", String(pickupOnly));
     toggle.textContent = pickupOnly ? "Показать все заказы" : "Курьерские заказы без района";
     const selectedPeriod = period;
-    const today = getMoscowDateValue();
-    const start = new Date(`${today}T12:00:00Z`);
-    if (selectedPeriod === "week") start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
-    if (selectedPeriod === "month") start.setUTCDate(1);
-    const from = start.toISOString().slice(0, 10);
-    container.innerHTML = '<p class="loading">Загружаем подтверждённые заказы…</p>';
+    const review = shell.dataset.activeView === "diary" && reviewOrders;
+    const filter = $("orders-review");
+    filter.hidden = shell.dataset.activeView !== "diary";
+    filter.setAttribute("aria-pressed", String(review));
+    filter.textContent = review ? "Сбросить фильтр" : "Нужно уточнить";
+    const query = new URLSearchParams({ work_type: pickupOnly ? "courier" : workType, limit: "500", include_cancelled: "1" });
+    if (!pickupOnly) query.set("period", selectedPeriod);
+    if (review) query.set("review", "1");
+    container.innerHTML = '<p class="loading">Загружаем заказы…</p>';
     try {
-      const response = await api(
-        `/api/orders?${new URLSearchParams({ work_type: pickupOnly ? "courier" : workType, limit: "500", include_cancelled: "1" })}`,
-      );
+      const response = await api("/api/orders?" + query);
       const data = await response.json();
       if (request !== ordersRequest) return;
-      const orders = pickupOnly ? data.orders.filter(isMissingPickup)
-        : data.orders.filter(({ work_date }) => work_date >= from && work_date <= today);
+      const orders = pickupOnly ? data.orders.filter(isMissingPickup) : data.orders;
       container.replaceChildren();
       if (!orders.length) {
         const empty = document.createElement("p");
         empty.className = "empty-note";
-        empty.textContent = pickupOnly ? "В загруженной истории нет курьерских заказов без района."
+        empty.textContent = review ? "Нет заказов для сверки или уточнения расходов за этот период. Сбрось фильтр, чтобы посмотреть все записи."
+          : pickupOnly ? "В загруженной истории нет курьерских заказов без района."
           : "За выбранный период заказов нет. Запиши выполненный заказ вручную, и он появится в истории за дату заказа.";
         container.appendChild(empty);
         return;
@@ -4486,7 +4497,7 @@
         row.addEventListener("click", () => showOrderDetail(order).catch(showError));
         return row;
       }
-      const key = pickupOnly ? "courier:missing-pickup" : workType + ":" + selectedPeriod;
+      const key = pickupOnly ? "courier:missing-pickup" : workType + ":" + selectedPeriod + ":" + review;
       const size = 12;
       let shown = Math.min(orders.length, orderHistoryLimits.get(key) || size);
       container.append(...orders.slice(0, shown).map(makeOrderRow));
@@ -5222,7 +5233,7 @@
     $(id).addEventListener("input", updateOrderDate);
   }
 
-  function prepareOrderEditor(mode, record = {}) {
+  function prepareOrderEditor(mode, record = {}, focusPickup = false) {
     orderEditor = { mode, record, explicitDate: Boolean(record.entered_work_date), reviewedMatches: [], savedValues: null };
     orderForm.reset();
     $("order-editor-title").textContent = {
@@ -5274,9 +5285,12 @@
           $("order-demand-message").textContent += ` Предложение по скриншоту: ${record.pickup_suggestion}. Выбери район забора.`;
         }
         district.disabled = false;
+        if (focusPickup && shell.dataset.activeView === "order" && !orderForm.contains(document.activeElement)) {
+          district.focus();
+        }
       }).catch(() => {
         if (orderEditor.record === record) {
-          $("order-demand-message").textContent += " Справочник районов недоступен.";
+          $("order-editor-message").textContent = "Справочник районов недоступен. Сохранённый район не изменится.";
         }
       });
     }
@@ -5460,7 +5474,9 @@
     const gross = order.gross_payment_amount_kopeks;
     const hasGross = Number.isSafeInteger(gross) && gross >= 0;
     const net = hasCosts && hasGross ? (gross - costs) / 100 : null;
-    $("order-detail-finance").hidden = cancelled;
+    $("order-detail-finance").hidden = cancelled || !hasCosts;
+    $("order-detail-net").classList.toggle("negative", net < 0);
+    renderIncomeSplit($("order-split"), gross, costs, !cancelled && net != null);
     $("order-detail-expenses").textContent = hasCosts ? orderCurrency.format(costs / 100) : "—";
     $("order-detail-net").textContent = net == null ? "—" : orderCurrency.format(net);
 
@@ -5492,7 +5508,7 @@
     $("order-detail-title").textContent = order.source === "manual" ? "Ручная запись заказа" : "Заказ из скриншота";
     $("order-detail-gross").textContent = orderCurrency.format(order.gross_payment_amount_kopeks / 100);
     $("order-detail-status").textContent = cancelled ? "Отменён" : "Подтверждён";
-    $("order-detail-meta").textContent = order.work_date
+    $("order-detail-meta").textContent = order.work_date.split("-").reverse().join(".")
       + (order.work_date_source === "upload" ? " · дата загрузки" : "");
     $("order-detail-route").textContent = [
       order.pickup_district || order.courier_demand?.district,
@@ -5509,19 +5525,23 @@
     container.append(status);
     const path = `/api/orders/${order.id}`;
     if (!cancelled) {
-      const edit = document.createElement("button");
-      edit.type = "button";
-      edit.className = "text-button";
-      edit.textContent = isMissingPickup(order) ? "Указать район забора"
-        : !hasCosts ? "Указать расходы" : "Исправить заказ";
-      edit.addEventListener("click", () => {
-        if (!setView("order")) return;
-        prepareOrderEditor("edit", order);
-        if (isMissingPickup(order)) $("order-demand-district").focus();
-        else if (!hasCosts) $("order-cost").focus();
-        else $("order-editor-title").scrollIntoView({ block: "start" });
-      });
-      container.append(edit);
+      const editField = (label, field, primary) => {
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = primary ? "primary-button" : "text-button";
+        edit.textContent = label;
+        edit.addEventListener("click", () => {
+          if (!setView("order")) return;
+          prepareOrderEditor("edit", order, field === "order-demand-district");
+          if (field === "order-demand-district") $("order-pickup-field").scrollIntoView({ block: "center" });
+          else if (field) $(field).focus();
+          else $("order-editor-title").scrollIntoView({ block: "start" });
+        });
+        container.append(edit);
+      };
+      if (!hasCosts) editField("Указать расходы", "order-cost", true);
+      if (isMissingPickup(order)) editField("Указать район забора", "order-demand-district", hasCosts);
+      else if (hasCosts) editField("Исправить заказ", null, false);
     }
     const { history } = await (await api(path)).json();
     if (!container.contains(status)) return;
@@ -5549,7 +5569,11 @@
         } catch (error) { showError(error); }
         finally { cancel.disabled = false; }
       });
-      container.append(cancel);
+      const options = document.createElement("details");
+      const heading = document.createElement("summary");
+      heading.textContent = "Учёт и отмена заказа";
+      options.append(heading, cancel);
+      container.append(options);
       const { shifts } = await (await api(path + "/reconcile")).json();
       if (!container.contains(status)) return;
       const select = document.createElement("select");
@@ -5582,8 +5606,16 @@
         });
         return button;
       };
-      if (shifts.length) container.append(select, accountingButton("Входит в выручку смены", "included"));
-      container.append(accountingButton("Учитывать отдельно", "additional"));
+      const pending = order.accounting_status === "needs_reconciliation";
+      const actions = document.createElement("div");
+      if (shifts.length) actions.append(select, accountingButton("Входит в выручку смены", "included"));
+      // Counted auto orders may still be pinned as separate income before a shift is entered.
+      if (order.accounting_mode !== "additional") {
+        actions.append(accountingButton(pending || order.accounting_status === "included"
+          ? "Учитывать отдельно" : "Всегда отдельно от смены", "additional"));
+      }
+      if (pending) container.insertBefore(actions, options);
+      else options.insertBefore(actions, cancel);
     }
     if (history.length) {
       const log = document.createElement("details");
@@ -5811,14 +5843,15 @@
   $("finance-retry").addEventListener("click", () => loadDashboard().catch(showError));
   $("finance-cost-actions").addEventListener("click", (event) => {
     const button = event.target.closest("[data-cost-tab]");
-    if (button) openFinanceTab(button.dataset.costTab);
+    if (button) openFinanceTab(button.dataset.costTab, true);
   });
   document.querySelectorAll("[data-finance-jump]").forEach((button) => {
     button.addEventListener("click", () => openFinanceTab(button.dataset.financeJump));
   });
 
-  function openFinanceTab(tab) {
+  function openFinanceTab(tab, review = false) {
     financeTab = tab;
+    reviewOrders = tab === "orders" && review;
     renderFinanceTab();
     if (financeTab === "orders") loadScreenshotOrders();
     $("finance-tabs").querySelector('[aria-pressed="true"]')?.focus();
@@ -6047,6 +6080,33 @@
 
   let overviewRequest = 0;
   let lastOverview = null;
+  let overviewFailed = false;
+
+  function incomeSplit(gross, costs) {
+    if (!Number.isSafeInteger(gross) || gross < 0 || !Number.isSafeInteger(costs) || costs < 0) return null;
+    if (costs > gross) return { loss: (costs - gross) / 100 };
+    if (!gross) return null;
+    return { retained: (gross - costs) / gross * 100 };
+  }
+
+  function renderIncomeSplit(node, gross, costs, complete) {
+    const split = complete && incomeSplit(gross, costs);
+    node.hidden = !split;
+    node.replaceChildren();
+    if (!split) return;
+    if (split.loss) {
+      node.textContent = "Расходы выше выручки на " + orderCurrency.format(split.loss);
+      return;
+    }
+    const pct = split.retained;
+    const label = pct > 0 && pct < 0.1 ? "< 0,1" : pct > 99.9 && pct < 100 ? "> 99,9"
+      : pct.toLocaleString("ru-RU", {maximumFractionDigits: 1});
+    const track = document.createElement("span");
+    track.className = "income-track";
+    track.setAttribute("aria-hidden", "true");
+    track.style.setProperty("--kept", pct + "%");
+    node.append("Осталось " + label + "% выручки", track);
+  }
 
   function myShiftNextAction(active, totals) {
     if (active) return { label: "Завершить текущую смену", action: "complete" };
@@ -6067,13 +6127,21 @@
     $("today-gross").textContent = money(totals?.gross);
     $("today-expenses").textContent = money(totals?.expenses);
     $("today-net").textContent = money(totals?.net);
+    $("today-net").classList.toggle("negative", totals?.net < 0);
+    $("my-shift-today").classList.toggle("no-income", totals?.net == null);
+    renderIncomeSplit($("today-split"), Math.round(totals?.gross * 100), Math.round(totals?.expenses * 100),
+      [totals?.gross, totals?.expenses, totals?.net].every(Number.isFinite));
     $("my-shift-finance-note").textContent = totals?.pending_orders
       ? "Есть заказы, которые нужно сверить со сменой."
       : totals?.unknown_expense_records ? "Чистый доход пока неизвестен. Уточни расходы."
-        : totals?.records ? "Чистый доход по подтверждённым записям."
+        : totals?.records ? ""
           : lastOverview ? empty
-            ? "Сегодня ещё нет записей. Сравни выплату с расходами или добавь выполненный заказ."
+            ? "Сегодня ещё нет записей. Узнай, сколько останется после расходов."
             : "Сегодня ещё нет подтверждённых записей." : "Сегодняшние итоги появятся после загрузки.";
+    $("today-retry").hidden = !overviewFailed;
+    if (overviewFailed) {
+      $("my-shift-finance-note").textContent = "Итоги не загрузились. Можно добавить заказ вручную.";
+    }
     const goal = lastOverview?.week_goal;
     $("my-shift-goal").textContent = goal?.target
       ? goal.net == null ? "Прогресс недельной цели появится после подтверждения расходов."
@@ -6091,9 +6159,9 @@
     else if (action === "orders" || action === "edit-shifts") {
       if (!setView("diary")) return;
       if (period !== "day") setPeriod("day");
-      openFinanceTab(action === "orders" ? "orders" : "shifts");
+      openFinanceTab(action === "orders" ? "orders" : "shifts", true);
     }
-    else if (action === "diary") setView("diary");
+    else if (action === "diary" && setView("diary")) openFinanceTab("summary");
     else openManualShift();
   });
 
@@ -6178,6 +6246,8 @@
     previous.textContent = diary.previous.earned ? "Прошлая неделя · «Дневник собран»" : "";
   }
 
+  $("today-retry").addEventListener("click", loadOverviewInsights);
+
   async function loadOverviewInsights() {
     if (!hasTelegramAuth) {
       renderMyShift();
@@ -6186,22 +6256,31 @@
       return;
     }
     const request = ++overviewRequest;
+    $("today-retry").disabled = true;
+    $("today-retry").textContent = "Обновляем…";
     const role = workType;
     try {
       const result = await (await api("/api/overview/insights?work_type=" + encodeURIComponent(role))).json();
       if (request !== overviewRequest || workType !== role) return;
+      overviewFailed = false;
       lastOverview = result;
       renderMyShift();
       renderWeeklyComparison(result);
       renderWeeklyDiary(result.weekly_diary, "Дневник недели пока недоступен.");
     } catch (error) {
       if (request !== overviewRequest || workType !== role) return;
-      $("my-shift-finance-note").textContent = lastOverview ? "Последние загруженные итоги. Не удалось обновить."
-        : "Итоги не загрузились. Ручная запись остаётся доступна.";
-      $("my-week-note").textContent = lastOverview
-        ? "Показаны последние загруженные итоги. Не удалось обновить недельную сводку."
-        : "Недельная сводка недоступна. Открой Обзор позже, чтобы обновить данные.";
+      // An earlier day or an order total from before an edit is not a current balance.
+      overviewFailed = true;
+      lastOverview = null;
+      renderMyShift();
+      $("my-week-metrics").replaceChildren();
+      $("my-week-note").textContent = "Недельная сводка недоступна. Обнови итоги на Обзоре.";
       renderWeeklyDiary(null, "Не удалось обновить дневник. Открой раздел позже.");
+    } finally {
+      if (request === overviewRequest) {
+        $("today-retry").disabled = false;
+        $("today-retry").textContent = "Обновить итоги";
+      }
     }
   }
 
@@ -6259,6 +6338,10 @@
     };
   }
 
+  function offerMinimum(target, minutes, costs) {
+    return Math.ceil(Math.round(target * 100) * minutes / 60) + Math.round(costs * 100);
+  }
+
   $("offer-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const input = (name) => $(name).valueAsNumber;
@@ -6266,24 +6349,42 @@
       input("offer-distance"), input("offer-target"));
     if (!result) return;
     $("offer-output").hidden = false;
+    $("offer-wait").hidden = result.rate == null;
+    $("offer-scenario").textContent = "";
+    $("offer-wait").querySelectorAll("button").forEach(button => button.setAttribute("aria-pressed", "false"));
     $("offer-net").textContent = result.net == null ? "Расходы неизвестны" : orderCurrency.format(result.net);
     $("offer-net").classList.toggle("negative", result.net < 0);
+    $("offer-rate").parentElement.classList.toggle("negative", result.net < 0);
     $("offer-rate").textContent = result.rate == null ? "" : orderCurrency.format(result.rate) + "/ч";
     $("offer-km").textContent = result.perKm == null ? "" : orderCurrency.format(result.perKm) + "/км";
     const notes = [];
     if (result.net === null) notes.push("Введи расходы. Если их не было, укажи 0.");
     else if (result.rate == null) notes.push("Добавь минуты с ожиданием для расчёта за час.");
     if (result.reachesTarget != null) {
-      const minimum = Math.ceil(Math.round(input("offer-target") * 100) * input("offer-minutes") / 60)
-        + Math.round(input("offer-costs") * 100);
-      notes.push((result.reachesTarget ? "Твой минимум достигнут." : "Ниже твоего минимума.")
-        + " Для твоей цели нужна выплата от " + orderCurrency.format(minimum / 100) + ".");
+      const minimum = offerMinimum(input("offer-target"), input("offer-minutes"), input("offer-costs"));
+      notes.push("При " + input("offer-minutes") + " мин для цели нужно от " + orderCurrency.format(minimum / 100)
+        + (result.reachesTarget ? ". Минимум достигнут." : ". Не хватает " + orderCurrency.format(
+          (minimum - Math.round(input("offer-payout") * 100)) / 100) + "."));
     }
-    notes.push("Предварительный расчёт. Заказ ещё не записан.");
+    notes.push("Оценка без записи в историю.");
     $("offer-result").textContent = notes.join(" ");
     $("offer-output").scrollIntoView({ block: "nearest" });
   });
   $("offer-form").addEventListener("input", () => { $("offer-output").hidden = true; });
+
+  $("offer-wait").addEventListener("click", event => {
+    const button = event.target.closest("[data-extra]");
+    if (!button || $("offer-output").hidden || $("offer-wait").hidden) return;
+    const minutes = $("offer-minutes").valueAsNumber + Number(button.dataset.extra);
+    const costs = $("offer-costs").valueAsNumber;
+    const target = $("offer-target").valueAsNumber;
+    const result = calculateOffer($("offer-payout").valueAsNumber, costs, minutes, NaN, target);
+    if (result?.rate == null) return;
+    $("offer-wait").querySelectorAll("button").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
+    $("offer-scenario").textContent = minutes + " мин всего · " + orderCurrency.format(result.rate)
+      + "/ч при тех же расходах." + (result.reachesTarget == null ? ""
+        : " Для цели нужна выплата от " + orderCurrency.format(offerMinimum(target, minutes, costs) / 100) + ".");
+  });
 
   function openEstimator() {
     const calculator = $("offer-calculator");
@@ -6296,7 +6397,7 @@
     $("offer-form").reset();
     $("offer-output").hidden = true;
     $("offer-calculator").open = false;
-    for (const id of ["offer-net", "offer-rate", "offer-km", "offer-result"]) $(id).textContent = "";
+    for (const id of ["offer-net", "offer-rate", "offer-km", "offer-result", "offer-scenario"]) $(id).textContent = "";
   }
 
   $("offer-transfer").addEventListener("click", () => {
@@ -7546,6 +7647,7 @@
   $("refresh-location")?.addEventListener("click", detectCurrentDistrict);
   document.querySelectorAll("[data-finance-tab]").forEach((button) => {
     button.addEventListener("click", () => {
+      reviewOrders = false;
       financeTab = button.dataset.financeTab;
       renderFinanceTab();
       if (financeTab === "orders") loadScreenshotOrders();

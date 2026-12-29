@@ -26,11 +26,16 @@ const rows = [
 ];
 const context = vm.createContext({
   $: id => id === "orderlist-missing-pickup" ? toggle : list,
-  hasTelegramAuth: true, ordersRequest: 0, period: "day", workType: "taxi",
+  hasTelegramAuth: true, reviewOrders: false, ordersRequest: 0, period: "day", workType: "taxi",
   shell: {dataset: {activeView: "orderlist"}}, getMoscowDateValue: () => "2026-12-28",
   URLSearchParams, document: {createElement: element},
   orderCurrency: new Intl.NumberFormat("ru-RU", {style: "currency", currency: "RUB"}),
-  api: async url => { calls.push(url); return {json: async () => ({orders: rows})}; },
+  api: async url => {
+    calls.push(url);
+    const period = new URL(url, "https://example.test").searchParams.get("period");
+    const orders = period === "day" ? rows.filter(o => o.work_date === "2026-12-28") : rows;
+    return {json: async () => ({orders})};
+  },
   showOrderDetail: async order => { selected.push(order.id); },
   showError: error => { throw error; },
 });
@@ -46,6 +51,8 @@ vm.runInContext(source.slice(start, end) + "\nshowMissingPickup = true;", contex
   context.shell.dataset.activeView = "diary";
   await context.loadScreenshotOrders();
   assert.match(calls[1], /work_type=taxi/);
+  assert.match(calls[1], /period=day/);
+  assert.doesNotMatch(calls[0], /period=|review=/);
   assert.equal(toggle["aria-pressed"], "false");
   assert.equal(list.children.length, 3);
 })().catch(error => { console.error(error); process.exitCode = 1; });

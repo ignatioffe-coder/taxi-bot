@@ -741,6 +741,41 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
         profile = await self.client.get("/api/profile", headers=headers)
         self.assertEqual((await profile.json())["sections"], {"admin": False, "partner": False})
 
+    async def test_order_review_applies_moscow_period_and_cost_state_before_limit(self):
+        import uuid
+        headers = {"X-Telegram-Init-Data": self.init_data}
+        await self.complete_onboarding(headers, work_type="courier")
+        with patch.object(config, "get_moscow_time", return_value=datetime(2026, 12, 23, 12)):
+            async def add(day, amount, cost=None):
+                response = await self.client.post("/api/orders/manual", headers=headers, json={
+                    "work_type": "courier", "completed": True, "request_key": str(uuid.uuid4()),
+                    "entered_work_date": f"2026-12-{day}", "gross_payment_amount_kopeks": amount,
+                    "cash_cost_kopeks": cost,
+                })
+                self.assertEqual(response.status, 200)
+                return (await response.json())["order"]
+
+            async def ids(period, query=""):
+                path = "/api/orders?review=1&include_cancelled=1&period=" + period + query
+                response = await self.client.get(path, headers=headers)
+                self.assertEqual(response.status, 200)
+                return {o["id"] for o in (await response.json())["orders"]}
+
+            month = await add(20, 15000)
+            week = await add(21, 16000)
+            day = await add(23, 17000)
+            await add(23, 18000, 0)
+            await add(23, 19000, 500)
+            cancelled = await add(23, 20000)
+            response = await self.client.delete(f"/api/orders/{cancelled['id']}", headers=headers,
+                                                json={"confirm": True, "revision": cancelled["revision"]})
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await ids("day", "&limit=1&work_type=courier"), {day["id"]})
+            self.assertEqual(await ids("week"), {day["id"], week["id"]})
+            self.assertEqual(await ids("month"), {day["id"], week["id"], month["id"]})
+            self.assertEqual(await ids("month", "&work_type=taxi"), set())
+            self.assertEqual((await self.client.get("/api/orders?period=other", headers=headers)).status, 400)
+
     async def test_dashboard_counts_only_separate_orders_in_expense_coverage(self):
         import uuid
 
@@ -780,6 +815,11 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             })
             self.assertEqual(shift.status, 200)
             shift_id = (await shift.json())["shift_id"]
+            async def review_ids():
+                res = await self.client.get("/api/orders?period=day&review=1", headers=headers)
+                return [o["id"] for o in (await res.json())["orders"]]
+
+            self.assertEqual(await review_ids(), [separate["id"]])
             pending = await fetch_summary()
             self.assertEqual(pending["gross_income"], 600)
             self.assertEqual(pending["orders_needing_reconciliation"], 1)
@@ -790,6 +830,7 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
                 "mode": "included", "shift_id": shift_id, "revision": separate["revision"],
             })
             self.assertEqual(included.status, 200)
+            self.assertEqual(await review_ids(), [])
             reconciled = await fetch_summary()
             self.assertEqual((reconciled["gross_income"], reconciled["net_income"]), (600, 550))
             self.assertEqual(reconciled["expense_coverage"]["orders"], {"known": 0, "total": 0})
@@ -1765,7 +1806,6 @@ class MiniAppApiTests(unittest.IsolatedAsyncioTestCase):
             }))
 
         with patch.object(config, "get_moscow_time", return_value=test_today), patch.object(database, "get_moscow_time", return_value=test_today), patch.object(config, "LEGAL_DOCUMENTS_DIR", ""), patch.object(telegram, "_chat_ocr_sessions", chat_ocr_preview.Sessions()), \
-                patch.object(telegram, "ORDER_ALBUM_DEBOUNCE_SECONDS", 0.01), \
                 patch.object(types.Message, "answer", new_callable=AsyncMock) as answer, \
                 patch.object(types.Message, "edit_text", new_callable=AsyncMock), \
                 patch.object(types.CallbackQuery, "answer", new_callable=AsyncMock), \

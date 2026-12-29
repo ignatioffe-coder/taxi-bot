@@ -1169,12 +1169,18 @@ async def get_work_orders(request: web.Request) -> web.Response:
         limit = int(request.query.get("limit", "100"))
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(text="Invalid limit")
+    period = request.query.get("period")
+    if period is not None and period not in {"day", "week", "month"}:
+        raise web.HTTPBadRequest(text="Invalid order period")
+    dates = (_period_start(period).date().isoformat(), config.get_moscow_time().date().isoformat()) if period else None
     orders = await asyncio.to_thread(
         database.get_work_orders,
         user["id"],
         work_type,
         limit,
         include_cancelled=request.query.get("include_cancelled") == "1",
+        work_dates=dates,
+        review_only=request.query.get("review") == "1",
     )
     summary = await asyncio.to_thread(
         database.get_work_orders_summary,
