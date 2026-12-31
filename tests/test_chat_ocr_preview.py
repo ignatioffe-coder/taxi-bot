@@ -188,6 +188,31 @@ class TestPickupAddress(unittest.TestCase):
 
 
 class TestPickupDiagnostics(unittest.TestCase):
+    def test_public_building_and_ocr_latin_suffix(self):
+        from districts import MOSCOW_DISTRICTS
+        from pickup_districts import resolve_address, address_key
+        # Public municipal registry record, not order data.
+        for value in ("проспект Вернадского, 6с3", "проспект Вернадского, 6c3",
+                      "проспект Вернадского, вл. 6, стр. 3",
+                      "проспект Вернадского, владение 6, строение 3"):
+            self.assertEqual(resolve_address(value), ("Раменки", "resolved"))
+        self.assertEqual(address_key("улица Тестовая, д. 4k2"), "тестовая улица,4к2")
+        self.assertEqual(address_key("улица Тестовая, 4c2"), "тестовая улица,4с2")
+        self.assertEqual(resolve_address("проспект Вернадского, 6c999"), (None, "not_indexed"))
+        self.assertEqual(ocr.merge_evidence([ocr.financial_evidence(
+            "Куда: проспект Вернадского, 6c3", MOSCOW_DISTRICTS)])["district"], None)
+        with patch("pickup_districts._addresses", return_value=(
+                {"вернадского проспект,6с3":"Ломоносовский"}, frozenset())):
+            self.assertEqual(resolve_address("проспект Вернадского, 6c3"), (None, "conflict"))
+
+    def test_optional_amount_recovery_failure_preserves_evidence(self):
+        with patch.object(ocr, "recognize_image", return_value="Оплата за заказ 12345 ?\nРасстояние 2,5 км"), \
+             patch.object(ocr, "_prepare_image", return_value=Image.new("L", (100, 100), 255)), \
+             patch.object(ocr, "_recover_gross", side_effect=ocr.subprocess.TimeoutExpired("ocr", 25)):
+            result = ocr.merge_evidence([ocr.recognize_evidence(b"synthetic")])
+            self.assertEqual(result["distance"], 2.5)
+            self.assertEqual(result["missing"], ["gross"])
+
     def test_category_contains_no_raw_address(self):
         from districts import MOSCOW_DISTRICTS
         cases = [
@@ -364,7 +389,7 @@ class TestTelegramChatPath(unittest.IsolatedAsyncioTestCase):
                 await bot.handle_order_screenshot(photo(1))
                 await asyncio.gather(*tuple(bot._pending_order_album_tasks.values()))
             get_file.assert_not_awaited()
-            self.assertIn("chat-ocr-9", answer.await_args.args[0])
+            self.assertIn(ocr.CHAT_OCR_VERSION, answer.await_args.args[0])
             key = answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
             await callback(key)
             self.assertEqual((get_file.await_count, download.await_count), (2, 2))

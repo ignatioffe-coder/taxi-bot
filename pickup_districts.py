@@ -7,7 +7,15 @@ from pathlib import Path
 
 from districts import MOSCOW_DISTRICTS
 
-_ADDRESS = re.compile(r"^([^,;:\n]{3,100}),\s*(?:д(?:ом)?\.?\s*)?(\d{1,4}[а-яa-z]?(?:/\d{1,4}[а-яa-z]?)?(?:\s*(?:к(?:орп(?:ус)?)?\.?|с(?:тр(?:оение)?)?\.?)\s*\d{1,3}[а-яa-z]?)?)$", re.I)
+# Building suffixes are often recognized as Latin c/k by OCR. Accept
+# them only in the building-number grammar, never in the street or recipient.
+_ADDRESS = re.compile(r"^([^,;:\n]{3,100}),\s*(?:(?:д(?:ом)?|вл(?:адение)?)\.?\s*)?(\d{1,4}[а-яa-z]?(?:/\d{1,4}[а-яa-z]?)?(?:(?:\s*,)?\s*(?:[кk](?:орп(?:ус)?)?\.?|[сc](?:тр(?:оение)?)?\.?)\s*\d{1,3}[а-яa-z]?)?)$", re.I)
+
+# Public municipal address supplement; source: Moscow official registry,
+# annex 4, p.493, row 36421 (владение 6, строение 3; ЗАО, Раменки).
+# https://www.mos.ru/upload/documents/files/1934/Prilojenie_4.pdf#page=493
+# This is a public address reference, not a customer's order or destination.
+_PUBLIC_PICKUP_ADDRESSES = {"вернадского проспект,6с3": "Раменки"}
 _STREET_TYPES = (
     (r"(?:пр-т|просп\.?|проспект)", "проспект"),
     (r"(?:ул\.?|улица)", "улица"),
@@ -26,9 +34,9 @@ def address_key(value):
     for prefix, canonical in _STREET_TYPES:
         street = re.sub(rf"^{prefix}\s+(.+)$", rf"\1 {canonical}", street)
         street = re.sub(rf"\s+{prefix}$", f" {canonical}", street)
-    number = re.sub(r"(?:корпус|корп\.?|к\.)", "к", number)
-    number = re.sub(r"(?:строение|стр\.?|с\.)", "с", number)
-    return f"{street.strip()},{number.replace(' ', '')}"
+    number = re.sub(r"(?:корпус|корп\.?|[кk]\.?(?=\s*\d))", "к", number)
+    number = re.sub(r"(?:строение|стр\.?|[сc]\.?(?=\s*\d))", "с", number)
+    return f"{street.strip()},{number.replace(' ', '').replace(',', '')}"
 
 
 @lru_cache(maxsize=1)
@@ -41,7 +49,7 @@ def _addresses():
 
 def address_index_count():
     addresses, _ = _addresses()
-    return len(addresses)
+    return len(addresses.keys() | _PUBLIC_PICKUP_ADDRESSES.keys())
 
 
 def resolve_address(value):
@@ -55,6 +63,10 @@ def resolve_address(value):
     if key in ambiguous:
         return None, "conflict"
     district = addresses.get(key)
+    public = _PUBLIC_PICKUP_ADDRESSES.get(key)
+    if district and public and district != public:
+        return None, "conflict"
+    district = district or public
     if district in MOSCOW_DISTRICTS:
         return district, "resolved"
     return None, "not_indexed"

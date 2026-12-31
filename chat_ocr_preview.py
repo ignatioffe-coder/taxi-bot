@@ -25,7 +25,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_PIXELS = 12_000_000
 TTL = 600
 LIMIT = 128
-CHAT_OCR_VERSION = "chat-ocr-9"
+CHAT_OCR_VERSION = "chat-ocr-10"
 
 @dataclass(frozen=True)
 class Upload:
@@ -192,7 +192,7 @@ def _timestamp(value):
 
 _PICKUP_UI = re.compile(r"^(?:[•·©®⌃∧^]+|точка забора|адрес забора|показать на карте)$", re.I)
 _STREET_PREFIX = re.compile(r"^(?:ул(?:ица|\.)|проспект|пр-т|шоссе|переулок|бульвар|набережная|проезд)\s+", re.I)
-_HOUSE_LINE = re.compile(r"^(?:д(?:ом)?\.?\s*)?\d{1,4}[а-яa-z]?(?:/\d{1,4}[а-яa-z]?)?(?:\s*(?:к(?:орп(?:ус)?)?\.?|с(?:тр(?:оение)?)?\.?)\s*\d{1,3}[а-яa-z]?)?$", re.I)
+_HOUSE_LINE = re.compile(r"^(?:(?:д(?:ом)?|вл(?:адение)?)\.?\s*)?\d{1,4}[а-яa-z]?(?:/\d{1,4}[а-яa-z]?)?(?:\s*(?:[кk](?:орп(?:ус)?)?\.?|[сc](?:тр(?:оение)?)?\.?)\s*\d{1,3}[а-яa-z]?)?$", re.I)
 
 
 def _pickup_district(value, following, known):
@@ -590,5 +590,8 @@ def recognize_evidence(data, districts=(), *, tessdata_dir=None):
     # A payment label is present, but the normal OCR reading was damaged by the
     # right-hand UI glyph. Avoid additional passes on detail-only screenshots.
     if not evidence["gross"] and payment:
-        evidence["gross"].update(_recover_gross(data,tessdata_dir=tessdata_dir))
+        try:
+            evidence["gross"].update(_recover_gross(data,tessdata_dir=tessdata_dir))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass  # Optional recovery failure must not discard recognized fields.
     return evidence
